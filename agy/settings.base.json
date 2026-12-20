@@ -1,0 +1,14 @@
+{
+  "agentMode": "auto",
+  "altScreenMode": "always",
+  "copyOnSelect": true,
+  "notifications": true,
+  "usageIndicators": ["context", "quota", "reset"],
+  "statusLine": {
+    "type": "command",
+    "command": "bash __HOME__/.local/bin/agy-statusline.sh",
+    "enabled": true,
+    "padding": 0,
+    "stack_with_default": false
+  }
+}

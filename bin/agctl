@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Short launcher for agent-deck sessions across Antigravity (agy), Claude Code
+# (personal + work profiles), and Codex.
+#
+# Usage:
+#   agctl                           Open agent-deck TUI
+#   agctl agy [--bg] [title]        Start & attach Antigravity (agy) session in $PWD
+#   agctl claude [--bg] [title]     Auto-pick work profile under $AGENT_CTL_WORK_DIR, else personal
+#   agctl work [--bg] [title]       Start & attach work Claude Code profile
+#   agctl personal [--bg] [title]   Start & attach personal Claude Code profile
+#   agctl codex [--bg] [title]      Start & attach Codex
+#   agctl <agent-deck subcmd>       Pass through (e.g. agctl ls, agctl attach <id>, agctl rm <id>)
+#
+# Optional env overrides (also loaded from ~/.config/agent-ctl/config.env if present):
+#   AGENT_CTL_WORK_DIR      Path prefix that auto-selects the work Claude profile (default: $HOME/dev/work)
+#   AGENT_CTL_WORK_ACCOUNT  agent-deck account slot for work Claude (default: work)
+set -euo pipefail
+
+# shellcheck disable=SC1090
+[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/agent-ctl/config.env" ] && \
+    source "${XDG_CONFIG_HOME:-$HOME/.config}/agent-ctl/config.env"
+
+WORK_DIR="${AGENT_CTL_WORK_DIR:-$HOME/dev/work}"
+WORK_ACCOUNT="${AGENT_CTL_WORK_ACCOUNT:-work}"
+
+[ "$#" -eq 0 ] && exec agent-deck
+
+sub="$1"
+case "$sub" in
+    agy|antigravity|claude|work|personal|codex) shift ;;
+    attach) shift; exec agent-deck session attach "$@" ;;
+    *)      exec agent-deck "$@" ;;
+esac
+
+bg=0
+title=""
+extra=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --bg) bg=1 ;;
+        -*)   extra+=("$1") ;;
+        *)    if [ -z "$title" ]; then title="$1"; else extra+=("$1"); fi ;;
+    esac
+    shift
+done
+
+args=(.)
+[ -n "$title" ] && args+=(-t "$title")
+
+case "$sub" in
+    agy|antigravity) args+=(-c antigravity) ;;
+    work)            args+=(-c claude --account "$WORK_ACCOUNT" --auto-mode) ;;
+    personal)        args+=(-c claude --account personal --auto-mode) ;;
+    claude)
+        case "$PWD" in
+            "$WORK_DIR"*) acct="$WORK_ACCOUNT" ;;
+            *)            acct="personal" ;;
+        esac
+        args+=(-c claude --account "$acct" --auto-mode)
+        ;;
+    codex)           args+=(-c codex) ;;
+esac
+
+[ "${#extra[@]}" -gt 0 ] && args+=("${extra[@]}")
+
+if [ "$bg" -eq 1 ]; then
+    exec agent-deck launch "${args[@]}"
+else
+    exec agent-deck add --attach "${args[@]}"
+fi

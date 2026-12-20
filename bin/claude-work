@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export CLAUDE_CONFIG_DIR="${CLAUDE_WORK_CONFIG_DIR:-$HOME/.claude-work}"
+exec "${CLAUDE_BIN:-claude}" "$@"

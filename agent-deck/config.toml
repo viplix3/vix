@@ -1,0 +1,13 @@
+# Shared Agent Deck configuration
+
+# Use Claude Code's native peerProtocol 1 messaging socket when available, falling back to tmux.
+send_transport = "auto"
+
+[web]
+phone_view = true
+
+[profiles.personal.claude]
+config_dir = "~/.claude"
+
+[profiles.work.claude]
+config_dir = "~/.claude-work"

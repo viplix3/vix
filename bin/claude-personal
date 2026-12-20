@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unset CLAUDE_CONFIG_DIR
+exec "${CLAUDE_BIN:-claude}" "$@"
