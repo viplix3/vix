@@ -74,11 +74,11 @@ NAME="$1"
 TARGET="$2"
 AD_PATH="$3"
 
-ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 "$TARGET" \
+ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 "$TARGET" \
     "test -x '$AD_PATH' && '$AD_PATH' version"
 
-"$HOME/.local/bin/agent-deck" remote rm "$NAME" >/dev/null 2>&1 || true
-"$HOME/.local/bin/agent-deck" remote add "$NAME" "$TARGET" --agent-deck-path "$AD_PATH"
+"$HOME/.local/bin/agent-deck" remote rm "$NAME" </dev/null >/dev/null 2>&1 || true
+"$HOME/.local/bin/agent-deck" remote add "$NAME" "$TARGET" --agent-deck-path "$AD_PATH" </dev/null
 
 UNIT="$HOME/.config/systemd/user/agent-deck-web.service"
 if [ -f "$UNIT" ]; then
