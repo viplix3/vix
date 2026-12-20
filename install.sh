@@ -101,8 +101,25 @@ link_item "$REPO_DIR/claude/CLAUDE.md" "$HOME/.gemini/config/GEMINI.md"
 link_item "$REPO_DIR/tmux/tmux.conf" "$HOME/.tmux.conf"
 
 mkdir -p -m 700 "$HOME/.config/agent-deck"
-chmod 600 "$REPO_DIR/agent-deck/config.toml"
-link_item "$REPO_DIR/agent-deck/config.toml" "$HOME/.config/agent-deck/config.toml"
+AD_CFG="$HOME/.config/agent-deck/config.toml"
+# agent-deck mutates config.toml at runtime (e.g. trusted_folders), so keep a
+# machine-local copy rather than symlinking into this git repo.
+if [ -L "$AD_CFG" ]; then
+    tmp_cfg="$(mktemp)"
+    cat "$AD_CFG" > "$tmp_cfg"
+    rm -f "$AD_CFG"
+    mv "$tmp_cfg" "$AD_CFG"
+    chmod 600 "$AD_CFG"
+    echo "  detached symlink $AD_CFG into machine-local copy"
+elif [ ! -f "$AD_CFG" ]; then
+    cp "$REPO_DIR/agent-deck/config.toml" "$AD_CFG"
+    chmod 600 "$AD_CFG"
+    echo "  installed $AD_CFG"
+fi
+if ! grep -q 'show_only_installed_tools' "$AD_CFG"; then
+    printf '\n[ui]\nshow_only_installed_tools = true\n' >> "$AD_CFG"
+    echo "  enabled show_only_installed_tools in $AD_CFG"
+fi
 
 for skill_dir in "$REPO_DIR/skills/agy/"*; do
     [ -d "$skill_dir" ] || continue
