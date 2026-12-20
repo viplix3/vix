@@ -9,6 +9,7 @@
 #   agctl work [--bg] [title]       Start & attach work Claude Code profile
 #   agctl personal [--bg] [title]   Start & attach personal Claude Code profile
 #   agctl codex [--bg] [title]      Start & attach Codex
+#   agctl token                     Print this machine's local web URL and bearer token
 #   agctl <agent-deck subcmd>       Pass through (e.g. agctl ls, agctl attach <id>, agctl rm <id>)
 #
 # Optional env overrides (also loaded from ~/.config/agent-ctl/config.env if present):
@@ -29,6 +30,21 @@ sub="$1"
 case "$sub" in
     agy|antigravity|claude|work|personal|codex) shift ;;
     attach) shift; exec agent-deck session attach "$@" ;;
+    token)
+        tok="${XDG_DATA_HOME:-$HOME/.local/share}/agent-deck/web-default-token"
+        [ -f "$tok" ] || { echo "No web token yet — start agent-deck-web first." >&2; exit 1; }
+        ts_bin="$(command -v tailscale || true)"
+        if [ -z "$ts_bin" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
+            ts_bin="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+        fi
+        ts_dns=""
+        if [ -n "$ts_bin" ] && command -v jq >/dev/null 2>&1; then
+            ts_dns="$("$ts_bin" status --self --json 2>/dev/null | jq -r '.Self.DNSName // "" | rtrimstr(".")' || true)"
+        fi
+        [ -n "$ts_dns" ] && echo "URL:   https://${ts_dns}/"
+        printf 'Token: %s\n' "$(tr -d '\r\n' < "$tok")"
+        exit 0
+        ;;
     *)      exec agent-deck "$@" ;;
 esac
 
@@ -38,6 +54,10 @@ extra=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --bg) bg=1 ;;
+        -g|--group|-t|--title|-p|--parent|-w|--worktree|-c|--cmd|--model|--effort|--account|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--ssh|--extra-arg)
+            extra+=("$1" "${2:?$1 requires a value}")
+            shift
+            ;;
         -*)   extra+=("$1") ;;
         *)    if [ -z "$title" ]; then title="$1"; else extra+=("$1"); fi ;;
     esac

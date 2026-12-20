@@ -128,6 +128,20 @@ if [ ! -e "$WORK_CONFIG_DIR/settings.json" ] || [ -L "$WORK_CONFIG_DIR/settings.
 fi
 merge_json "$REPO_DIR/agy/settings.base.json" "$HOME/.gemini/antigravity-cli/settings.json"
 
+if [ "$(uname -s)" = "Darwin" ]; then
+    echo "==> Ensuring non-interactive SSH PATH in ~/.zshenv (macOS)"
+    ZSENV="$HOME/.zshenv"
+    touch "$ZSENV"
+    if ! grep -qF "# agent-ctl non-interactive PATH" "$ZSENV"; then
+        cat >> "$ZSENV" <<'EOF'
+
+# agent-ctl non-interactive PATH (ensures tmux and agent-deck resolve over SSH)
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+EOF
+        echo "  added Homebrew + ~/.local/bin PATH to $ZSENV"
+    fi
+fi
+
 if [ "$INSTALL_PLUGINS" -eq 1 ]; then
     echo "==> Installing curated plugins"
     if command -v claude >/dev/null 2>&1; then
@@ -177,9 +191,19 @@ if [ "$INSTALL_PLUGINS" -eq 1 ]; then
         fi
     fi
 
-    if [ -x "$HOME/.local/bin/agent-deck" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-        mkdir -p "$HOME/.config/systemd/user"
-        cat > "$HOME/.config/systemd/user/agent-deck-notify.service" <<EOF
+    if [ -x "$HOME/.local/bin/agent-deck" ]; then
+        TS_BIN="$(command -v tailscale || true)"
+        if [ -z "$TS_BIN" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
+            TS_BIN="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+        fi
+        TS_DNS=""
+        if [ -n "$TS_BIN" ]; then
+            TS_DNS="$("$TS_BIN" status --self --json 2>/dev/null | jq -r '.Self.DNSName // "" | rtrimstr(".")' || true)"
+        fi
+
+        if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+            mkdir -p "$HOME/.config/systemd/user"
+            cat > "$HOME/.config/systemd/user/agent-deck-notify.service" <<EOF
 [Unit]
 Description=Agent Deck Transition & Completion Notify Daemon
 After=network.target
@@ -194,9 +218,115 @@ Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 [Install]
 WantedBy=default.target
 EOF
-        systemctl --user daemon-reload
-        systemctl --user enable --now agent-deck-notify.service
-        echo "  enabled systemd user service: agent-deck-notify.service"
+            ALLOWED_HOST_ARG=""
+            [ -n "$TS_DNS" ] && ALLOWED_HOST_ARG=" --allowed-host $TS_DNS"
+            cat > "$HOME/.config/systemd/user/agent-deck-web.service" <<EOF
+[Unit]
+Description=Agent Deck Headless Web UI (phone + remote control)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=$HOME/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420${ALLOWED_HOST_ARG}
+Restart=on-failure
+RestartSec=3
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target
+EOF
+            systemctl --user daemon-reload
+            systemctl --user enable agent-deck-notify.service agent-deck-web.service
+            systemctl --user restart agent-deck-notify.service agent-deck-web.service
+            echo "  enabled systemd user services: agent-deck-notify.service, agent-deck-web.service"
+        elif [ "$(uname -s)" = "Darwin" ]; then
+            mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+            (umask 077; touch "$HOME/Library/Logs/agent-deck-web.log" "$HOME/Library/Logs/agent-deck-notify.log")
+            chmod 600 "$HOME/Library/Logs/agent-deck-web.log" "$HOME/Library/Logs/agent-deck-notify.log"
+            ALLOWED_HOST_XML=""
+            if [ -n "$TS_DNS" ]; then
+                ALLOWED_HOST_XML="    <string>--allowed-host</string>
+    <string>$TS_DNS</string>"
+            fi
+            cat > "$HOME/Library/LaunchAgents/com.agentdeck.web.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agentdeck.web</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$HOME/.local/bin/agent-deck</string>
+    <string>web</string>
+    <string>--no-tui</string>
+    <string>--phone-view</string>
+    <string>--push</string>
+    <string>--listen</string>
+    <string>127.0.0.1:8420</string>
+${ALLOWED_HOST_XML}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+  <key>StandardErrorPath</key>
+  <string>$HOME/Library/Logs/agent-deck-web.log</string>
+</dict>
+</plist>
+EOF
+            cat > "$HOME/Library/LaunchAgents/com.agentdeck.notify.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agentdeck.notify</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$HOME/.local/bin/agent-deck</string>
+    <string>notify-daemon</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+  <key>StandardErrorPath</key>
+  <string>$HOME/Library/Logs/agent-deck-notify.log</string>
+</dict>
+</plist>
+EOF
+            UID_NUM="$(id -u)"
+            for label in com.agentdeck.web com.agentdeck.notify; do
+                plist="$HOME/Library/LaunchAgents/${label}.plist"
+                launchctl bootout "gui/${UID_NUM}/${label}" 2>/dev/null || true
+                launchctl bootstrap "gui/${UID_NUM}" "$plist" || \
+                    echo "  warn: launchctl bootstrap failed for $label (run inside a logged-in macOS session)"
+            done
+            echo "  enabled macOS LaunchAgents: com.agentdeck.web, com.agentdeck.notify"
+        fi
+
+        if [ -n "$TS_BIN" ] && [ -n "$TS_DNS" ]; then
+            if "$TS_BIN" serve --bg 8420 >/dev/null 2>&1; then
+                echo "  exposed local web UI over Tailscale Serve: https://${TS_DNS}/ (run 'agctl token' to sign in)"
+            else
+                echo "  note: run 'sudo tailscale serve --bg 8420' once to expose https://${TS_DNS}/ to your tailnet (keep Funnel OFF)"
+            fi
+        fi
     fi
 fi
 

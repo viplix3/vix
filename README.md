@@ -3,10 +3,11 @@
 A portable, multi-PC, multi-agent control setup for **Google Antigravity (`agy`)**, **Claude Code** (personal + work profiles), and **Codex** — unified under [`agent-deck`](https://github.com/asheshgoplani/agent-deck) over `tmux` and exposed privately to your phone via an always-on **GCP `e2-micro` hub + Tailscale Serve** (zero public ports, zero third-party cloud relays).
 
 ```text
-Phone PWA / Browser ──(Tailscale HTTPS)──► GCP Always-On Hub (agent-deck-web, ~50 MB RAM)
-                                               ├── SSH over Tailscale ──► Workstation (PC 1)
-                                               ├── SSH over Tailscale ──► Laptop (PC 2)
-                                               └── ...any additional PC via ./join-hub.sh
+Phone PWA / Browser
+  ├──(Tailscale HTTPS)──► GCP Always-On Hub (24/7 Fleet overview: online/offline PCs + sessions)
+  │                          ├── SSH over Tailscale ──► Workstation (PC 1)
+  │                          └── SSH over Tailscale ──► Laptop (PC 2)
+  └──(Tailscale HTTPS)──► Each PC's agent-deck web UI (full clickable interactive terminals)
 ```
 
 ## What's included
@@ -76,15 +77,19 @@ agy login && claude-personal auth login && claude-work auth login
 ```bash
 agctl                         # Open agent-deck TUI
 agctl agy [title]             # Launch & attach Antigravity session (visible on phone)
+agctl agy -g "project"        # Launch into a named project/feature group
 agctl claude [title]          # Auto-picks work profile under $AGENT_CTL_WORK_DIR, else personal
 agctl work [title]            # Explicit work Claude profile (--auto-mode)
 agctl personal [title]        # Explicit personal Claude profile (--auto-mode)
 agctl codex [title]           # Launch & attach Codex
 agctl agy --bg [title]        # Launch in background without attaching
+agctl token                   # Print this PC's Tailscale web URL + bearer token (local only)
 agctl ls                      # List sessions
 agctl attach <name>           # Re-attach local terminal to a running session
 agctl rm [--force] <name>     # Stop and remove a session
 ```
+
+> **Hub vs. per-PC URLs:** Your cloud hub (`https://<hub>.<tailnet>.ts.net/`) is your 24/7 Fleet dashboard showing which PCs are online/offline and what's running across them. To open a clickable interactive terminal from your phone or another browser, bookmark each PC's own Tailscale Serve URL (`https://<pc>.<tailnet>.ts.net/`, auto-configured by `install.sh`; run `agctl token` on that PC once to sign in).
 
 ## Hub management
 
