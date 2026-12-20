@@ -6,6 +6,9 @@ send_transport = "auto"
 [web]
 phone_view = true
 
+[ui]
+show_only_installed_tools = true
+
 [profiles.personal.claude]
 config_dir = "~/.claude"
 
