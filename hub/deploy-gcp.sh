@@ -153,9 +153,9 @@ test -f "$HOME/.ssh/id_ed25519" || ssh-keygen -t ed25519 -N "" -C "agent-deck-hu
 sudo loginctl enable-linger "$USER"'
 
 echo "==> Connecting $VM_NAME to Tailscale (click the link if prompted)"
-gssh 'sudo tailscale up --ssh'
+gssh 'sudo tailscale up --ssh && sudo tailscale set --auto-update'
 
-echo "==> Starting agent-deck-web.service and enabling private Tailscale Serve"
+echo "==> Starting agent-deck-web.service, daily auto-update timer, and private Tailscale Serve"
 HUB_META=$(gssh 'set -euo pipefail
 TS_HOST=$(tailscale status --self --json | jq -r ".Self.DNSName | rtrimstr(\".\")")
 mkdir -p "$HOME/.config/systemd/user"
@@ -176,6 +176,7 @@ WantedBy=default.target
 EOF
 systemctl --user daemon-reload
 systemctl --user enable --now agent-deck-web.service
+"$HOME/.local/bin/agent-deck" update --install-timer >/dev/null 2>&1 || true
 sleep 2
 systemctl --user is-active agent-deck-web.service >/dev/null
 sudo tailscale serve --bg 8420 >/dev/null

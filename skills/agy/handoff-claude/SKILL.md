@@ -26,21 +26,20 @@ Use the executable wrappers in `~/.local/bin/` so profile isolation works reliab
 When `agent-deck` is installed (with `agent-deck notify-daemon` running) and the user wants you to spin up and coordinate a live Claude session visible on the web/phone hub:
 
 ```bash
-ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-agent-deck launch . -c claude --account work --auto-mode \
+agent-deck launch . -c claude --account work --auto-mode --trust-folder \
   -t "<short-task-title>" \
   -m "<clear task, relevant file paths, constraints, and expected output>"
-agent-deck session wait "<short-task-title>" --since "$ts"
+# Wait until the worker returns to "waiting" (idle at prompt)
+while [ "$(agent-deck session show "<short-task-title>" --json | jq -r '.status')" = "running" ]; do sleep 2; done
 agent-deck session output "<short-task-title>" --json
 ```
 
 - Pass `-w <branch> -b` on `launch` when editing in parallel with your own changes (git worktree isolation).
-- Do not instruct Claude to omit extra lines (e.g., avoid "reply with ONLY one word") when using `session wait`, because `agent-deck` appends a completion marker (`===AGENTDECK_DONE===`) that `session wait` tracks.
 - For follow-up rounds in the same Claude session:
   ```bash
-  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   agent-deck session send "<short-task-title>" --defer-if-busy "<follow-up instructions>"
-  agent-deck session wait "<short-task-title>" --since "$ts"
+  sleep 2
+  while [ "$(agent-deck session show "<short-task-title>" --json | jq -r '.status')" = "running" ]; do sleep 2; done
   agent-deck session output "<short-task-title>" --json
   ```
 - When finished: stop temporary workers (`agent-deck session stop "<short-task-title>"`) or leave open if the user wants to inspect/attach on their phone.

@@ -17,21 +17,19 @@ Delegate tasks to the local Antigravity CLI (`agy`) from the target repository d
 When `agent-deck` is installed (with `agent-deck notify-daemon` running) and the user wants you to spin up and coordinate a live Antigravity session visible on the web/phone hub:
 
 ```bash
-ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-agent-deck launch . -c antigravity --assert-done \
+agent-deck launch . -c antigravity --trust-folder \
   -t "<short-task-title>" \
   -m "<clear task, relevant file paths, constraints, and expected output>"
-agent-deck session wait "<short-task-title>" --since "$ts"
+while [ "$(agent-deck session show "<short-task-title>" --json | jq -r '.status')" = "running" ]; do sleep 2; done
 agent-deck session output "<short-task-title>" --json
 ```
 
 - Pass `-w <branch> -b` on `launch` when editing in parallel with your own changes (git worktree isolation).
-- Do not instruct `agy` to omit extra lines when using `session wait` (the `===AGENTDECK_DONE===` marker is required for `session wait`).
 - For follow-up rounds in the same Antigravity session:
   ```bash
-  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   agent-deck session send "<short-task-title>" --defer-if-busy "<follow-up instructions>"
-  agent-deck session wait "<short-task-title>" --since "$ts"
+  sleep 2
+  while [ "$(agent-deck session show "<short-task-title>" --json | jq -r '.status')" = "running" ]; do sleep 2; done
   agent-deck session output "<short-task-title>" --json
   ```
 - When finished: stop temporary workers (`agent-deck session stop "<short-task-title>"`) or leave open if the user wants to inspect it on their phone.
