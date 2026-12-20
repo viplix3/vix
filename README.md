@@ -30,7 +30,7 @@ Phone PWA / Browser ──(Tailscale HTTPS)──► GCP Always-On Hub (agent-de
 ### 1. Set up your first PC
 
 ```bash
-git clone <this-repo-url> ~/agent-ctl
+git clone https://github.com/viplix3/agent-ctl.git ~/agent-ctl
 ~/agent-ctl/install.sh --enable-auto-sync
 agy login && claude-personal auth login && claude-work auth login
 ```
@@ -66,7 +66,7 @@ Then:
 *(On macOS, enable **System Settings → General → Sharing → Remote Login** first.)*
 
 ```bash
-git clone <your-fork-or-repo-url> ~/agent-ctl
+git clone https://github.com/viplix3/agent-ctl.git ~/agent-ctl
 ~/agent-ctl/install.sh --enable-auto-sync --join-hub
 agy login && claude-personal auth login && claude-work auth login
 ```
