@@ -14,9 +14,10 @@ Phone PWA / Browser ──(Tailscale HTTPS)──► GCP Always-On Hub (agent-de
 - **`bin/agctl`** — single short launcher (`agctl`, `agctl agy`, `agctl claude`, `agctl work`, `agctl personal`, `agctl codex`, `--bg`, `agctl ls`, `agctl rm`). Automatically picks your `work` Claude profile inside `$AGENT_CTL_WORK_DIR` (default `~/dev/work`) and `personal` elsewhere.
 - **`bin/claude-personal` & `bin/claude-work`** — executable `CLAUDE_CONFIG_DIR` wrappers so non-interactive shells and agent-to-agent handoffs never mix personal and work accounts.
 - **`bin/agy-statusline.sh` & `claude/statusline-command.sh`** — portable Linux/macOS Powerline status bars (`cwd`, `git`, `model`, `effort`, `ctx%`, `5h%`, `7d%`).
-- **`skills/agy/handoff-claude` & `skills/claude/handoff-agy`** — bidirectional handoff & multi-turn orchestration skills (`agent-deck launch/wait/output/send`, `-p` one-shots, and `.handoff/current.md`).
+- **`skills/agy/handoff-claude` & `skills/claude/handoff-agy`** — bidirectional handoff & multi-turn orchestration skills (`agent-deck launch/show/output/send`, `-p` one-shots, and `.handoff/current.md`).
+- **`skills/shared/fleet-dispatch`** — cross-PC parallelization skill (available to both `agy` and `claude`): discovers online PCs on your hub, syncs exact git SHAs, shards tests/simulations across machines in parallel, monitors completion, and aggregates results.
 - **`tmux/tmux.conf`** — TrueColor (`*:RGB`), `allow-passthrough`, mouse scrolling, clipboard, and `extended-keys`.
-- **`hub/deploy-gcp.sh`** — one-command GCP `e2-micro` (Always-Free-eligible) cloud hub deployment, token retrieval/rotation, remote PC removal, and teardown.
+- **`hub/deploy-gcp.sh`** — one-command GCP `e2-micro` (Always-Free-eligible) cloud hub deployment with **auto-updates enabled by default** (`agent-deck-autoupdate.timer` + automatic `agent-deck-web.service` restart drop-in, `tailscale set --auto-update`, and Ubuntu `unattended-upgrades`), plus token retrieval/rotation, remote PC removal, and teardown.
 - **`join-hub.sh` & `sync.sh`** — one-command PC onboarding to your hub + optional 5-minute conflict-safe two-way git auto-sync.
 
 ## Prerequisites

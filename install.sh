@@ -113,6 +113,13 @@ for skill_dir in "$REPO_DIR/skills/claude/"*; do
     link_item "$skill_dir" "$HOME/.claude/skills/$name"
     link_item "$skill_dir" "$WORK_CONFIG_DIR/skills/$name"
 done
+for skill_dir in "$REPO_DIR/skills/shared/"*; do
+    [ -d "$skill_dir" ] || continue
+    name="$(basename "$skill_dir")"
+    link_item "$skill_dir" "$HOME/.gemini/config/skills/$name"
+    link_item "$skill_dir" "$HOME/.claude/skills/$name"
+    link_item "$skill_dir" "$WORK_CONFIG_DIR/skills/$name"
+done
 
 echo "==> Merging non-secret base settings"
 merge_json "$REPO_DIR/claude/settings.base.json" "$HOME/.claude/settings.json"

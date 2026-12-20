@@ -147,8 +147,17 @@ if [ ! -x "$HOME/.local/bin/agent-deck" ]; then
 fi
 grep -qF "\$HOME/.local/bin" "$HOME/.bashrc" || echo "export PATH=\"\$HOME/.local/bin:\$PATH\"" >> "$HOME/.bashrc"
 mkdir -p -m 700 "$HOME/.config/agent-deck"
-printf "[web]\nphone_view = true\n" > "$HOME/.config/agent-deck/config.toml"
-chmod 600 "$HOME/.config/agent-deck/config.toml"
+if [ ! -f "$HOME/.config/agent-deck/config.toml" ]; then
+    cat > "$HOME/.config/agent-deck/config.toml" <<TOML
+[web]
+phone_view = true
+
+[updates]
+auto_install = true
+auto_restart = true
+TOML
+    chmod 600 "$HOME/.config/agent-deck/config.toml"
+fi
 test -f "$HOME/.ssh/id_ed25519" || ssh-keygen -t ed25519 -N "" -C "agent-deck-hub" -f "$HOME/.ssh/id_ed25519" >/dev/null
 sudo loginctl enable-linger "$USER"'
 
@@ -158,7 +167,7 @@ gssh 'sudo tailscale up --ssh && sudo tailscale set --auto-update'
 echo "==> Starting agent-deck-web.service, daily auto-update timer, and private Tailscale Serve"
 HUB_META=$(gssh 'set -euo pipefail
 TS_HOST=$(tailscale status --self --json | jq -r ".Self.DNSName | rtrimstr(\".\")")
-mkdir -p "$HOME/.config/systemd/user"
+mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/systemd/user/agent-deck-autoupdate.service.d"
 cat > "$HOME/.config/systemd/user/agent-deck-web.service" <<EOF
 [Unit]
 Description=Agent Deck Cloud Hub
@@ -174,9 +183,14 @@ Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 [Install]
 WantedBy=default.target
 EOF
+# Restart the headless web service automatically whenever agent-deck self-updates
+cat > "$HOME/.config/systemd/user/agent-deck-autoupdate.service.d/restart-web.conf" <<EOF
+[Service]
+ExecStartPost=-/usr/bin/systemctl --user try-restart agent-deck-web.service
+EOF
+"$HOME/.local/bin/agent-deck" update --install-timer >/dev/null 2>&1 || true
 systemctl --user daemon-reload
 systemctl --user enable --now agent-deck-web.service
-"$HOME/.local/bin/agent-deck" update --install-timer >/dev/null 2>&1 || true
 sleep 2
 systemctl --user is-active agent-deck-web.service >/dev/null
 sudo tailscale serve --bg 8420 >/dev/null
