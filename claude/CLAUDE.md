@@ -1,3 +1,7 @@
+# Git commits: always include Co-Authored-By trailer
+
+Whenever you create a git commit, always include an accurate `Co-Authored-By:` trailer at the end of the commit message identifying the assistant/model that authored or co-authored the change (for example, `Co-Authored-By: Claude <noreply@anthropic.com>` or `Co-Authored-By: Antigravity <noreply@google.com>`). Keep the human user as the primary git author.
+
 # Cross-session messages: always send a read receipt
 
 When a message from another Claude session arrives, send that session a short receipt with `SendMessage` before starting work on it.

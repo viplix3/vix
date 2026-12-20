@@ -94,9 +94,10 @@ for l in "$HOME/.local/bin/"*; do
 done
 link_item "$REPO_DIR/claude/statusline-command.sh" "$HOME/.claude/statusline-command.sh"
 
-echo "==> Linking shared CLAUDE.md, tmux.conf, agent-deck config & handoff skills"
+echo "==> Linking shared CLAUDE.md, GEMINI.md, tmux.conf, agent-deck config & handoff skills"
 link_item "$REPO_DIR/claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
 link_item "$REPO_DIR/claude/CLAUDE.md" "$WORK_CONFIG_DIR/CLAUDE.md"
+link_item "$REPO_DIR/claude/CLAUDE.md" "$HOME/.gemini/config/GEMINI.md"
 link_item "$REPO_DIR/tmux/tmux.conf" "$HOME/.tmux.conf"
 
 mkdir -p -m 700 "$HOME/.config/agent-deck"
