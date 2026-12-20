@@ -1,6 +1,9 @@
-# Git commits: always include Co-Authored-By trailer
+# Git commits: confirm Co-Authored-By policy per project
 
-Whenever you create a git commit, always include an accurate `Co-Authored-By:` trailer at the end of the commit message identifying the assistant/model that authored or co-authored the change (for example, `Co-Authored-By: Claude <noreply@anthropic.com>` or `Co-Authored-By: Antigravity <noreply@google.com>`). Keep the human user as the primary git author.
+Before creating a git commit in a repository, check the repository's project rules (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, or `.claude/CLAUDE.md`) for a `Co-Authored-By:` trailer policy.
+
+- If the project specifies a policy, follow it (keeping the human user as the primary git author).
+- If no policy is recorded for the repository yet, ask the user once whether commits in this repo should include a `Co-Authored-By:` trailer (for example, `Co-Authored-By: Claude <noreply@anthropic.com>` or `Co-Authored-By: Antigravity <noreply@google.com>`), then record their decision in the project's rule file (or repo-local `.git/info/exclude`-ignored note if it's an external upstream fork) so future sessions follow it without asking again.
 
 # Cross-session messages: always send a read receipt
 
