@@ -183,18 +183,24 @@ for bad_peer in \
     "user@100.64.1" \
     "user@1681915905" \
     "user@0x64400001"; do
-    if PATH="$STUB_BIN:$PATH" "$MEM_BIN" sync --peer "$bad_peer" >/dev/null 2>&1; then
+    bad_err=""
+    if bad_err="$(PATH="$STUB_BIN:$PATH" "$MEM_BIN" sync --dry-run --peer "$bad_peer" 2>&1)"; then
         fail "vix memory sync must refuse peer '$bad_peer'"
     fi
+    grep -Eq 'invalid peer|refusing' <<<"$bad_err" || fail "unexpected error for peer '$bad_peer': $bad_err"
 done
-if PATH="$STUB_BIN:$PATH" VIX_HUB_SSH="u@env-hub.tailnet.ts.net" HUB_URL="https://port-hub.tailnet.ts.net:8443/" \
-    "$MEM_BIN" sync --peer "user@env-hub.tailnet.ts.net" >/dev/null 2>&1; then
+bad_err=""
+if bad_err="$(PATH="$STUB_BIN:$PATH" VIX_HUB_SSH="u@env-hub.tailnet.ts.net" HUB_URL="https://port-hub.tailnet.ts.net:8443/" \
+    "$MEM_BIN" sync --dry-run --peer "user@env-hub.tailnet.ts.net" 2>&1)"; then
     fail "vix memory sync must exclude inherited VIX_HUB_SSH"
 fi
-if PATH="$STUB_BIN:$PATH" HUB_URL="https://port-hub.tailnet.ts.net:8443/" \
-    "$MEM_BIN" sync --peer "user@port-hub.tailnet.ts.net" >/dev/null 2>&1; then
+grep -qF 'refusing' <<<"$bad_err" || fail "expected refusal for inherited VIX_HUB_SSH: $bad_err"
+bad_err=""
+if bad_err="$(PATH="$STUB_BIN:$PATH" HUB_URL="https://port-hub.tailnet.ts.net:8443/" \
+    "$MEM_BIN" sync --dry-run --peer "user@port-hub.tailnet.ts.net" 2>&1)"; then
     fail "vix memory sync must exclude inherited HUB_URL host with :port"
 fi
+grep -qF 'refusing' <<<"$bad_err" || fail "expected refusal for HUB_URL host with :port: $bad_err"
 
 # Corrupt hub.env must fail closed instead of silently bypassing hub checks
 cp "$XDG_CONFIG_HOME/vix/hub.env" "$TMP/hub.env.bak"
@@ -475,10 +481,13 @@ for tool in bash sh git date mkdir rm rmdir chmod touch cat tr sed awk grep base
     tpath="$(command -v "$tool" || true)"
     [ -n "$tpath" ] && ln -s "$tpath" "$NOFLOCK_BIN/$tool"
 done
-# Seed a stale lock dir with a dead PID to verify automatic recovery
+# Seed a stale lock dir with a reaped dead child PID to verify automatic recovery
 tier_app="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp"
 mkdir -p "$tier_app/.mem.lock.d"
-printf '999999\n' > "$tier_app/.mem.lock.d/pid"
+(true) &
+dead_pid=$!
+wait "$dead_pid"
+printf '%s\n' "$dead_pid" > "$tier_app/.mem.lock.d/pid"
 (cd "$HOME/personal/app" && PATH="$NOFLOCK_BIN" VIX_HOST_ID="pc-a" "$MEM_BIN" add "Added via mkdir lock fallback") >/dev/null
 grep -qF "Added via mkdir lock fallback" "$proj_file" || fail "mkdir lock fallback failed to add note"
 [ ! -d "$tier_app/.mem.lock.d" ] || fail "mkdir lock fallback did not clean up .mem.lock.d"
