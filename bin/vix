@@ -111,12 +111,40 @@ discover_hub_host() {
 }
 
 # toml_slot_status <file> <name> <tool>:
-#   returns 0 if profile/tool already exists, 2 if a conflicting inline/root table prevents
-#   safely appending [profiles.<name>.<tool>], or 1 if safe to append.
+#   returns 0 if profile/tool already exists, 2 if a conflicting/unsupported TOML construct
+#   prevents safely appending [profiles.<name>.<tool>], 3 if existing TOML is invalid, or 1 if safe.
 toml_slot_status() {
     local file="$1" name="$2" tool="$3"
+    if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
+        python3 -I -c '
+import sys, tomllib
+path, name, tool = sys.argv[1], sys.argv[2], sys.argv[3]
+raw = open(path, "rb").read().decode("utf-8")
+try:
+    data = tomllib.loads(raw)
+except Exception:
+    sys.exit(3)
+profiles = data.get("profiles")
+if isinstance(profiles, dict):
+    entry = profiles.get(name)
+    if isinstance(entry, dict) and tool in entry:
+        sys.exit(0)
+    if entry is not None and not isinstance(entry, dict):
+        sys.exit(2)
+elif profiles is not None:
+    sys.exit(2)
+probe = raw + ("\n" if raw and not raw.endswith("\n") else "") + f"\n[profiles.{name}.{tool}]\n"
+try:
+    tomllib.loads(probe)
+except Exception:
+    sys.exit(2)
+sys.exit(1)
+' "$file" "$name" "$tool"
+        return $?
+    fi
     awk -v target_p="$name" -v target_t="$tool" '
         function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        function has_escape(s) { return (s ~ /^".*\\.*"$/) }
         function unquote(s) {
             s = trim(s)
             if ((s ~ /^".*"$/) || (s ~ /^\047.*\047$/)) {
@@ -124,7 +152,7 @@ toml_slot_status() {
             }
             return s
         }
-        function split_keys(s, out,    i, c, q, tok, n) {
+        function split_keys(s, out,    i, c, q, tok, n, raw) {
             n = 0; q = ""; tok = ""
             for (i = 1; i <= length(s); i++) {
                 c = substr(s, i, 1)
@@ -134,16 +162,23 @@ toml_slot_status() {
                 } else if (c == "\"" || c == "\047") {
                     q = c; tok = tok c
                 } else if (c == ".") {
-                    out[++n] = unquote(tok); tok = ""
+                    raw = trim(tok)
+                    if (has_escape(raw)) { escape_err = 1; return -1 }
+                    out[++n] = unquote(raw); tok = ""
                 } else {
                     tok = tok c
                 }
             }
-            if (trim(tok) != "") out[++n] = unquote(tok)
+            raw = trim(tok)
+            if (raw != "") {
+                if (has_escape(raw)) { escape_err = 1; return -1 }
+                out[++n] = unquote(raw)
+            }
             return n
         }
-        BEGIN { in_root = 1; status = 1 }
+        BEGIN { in_root = 1; status = 1; escape_err = 0 }
         {
+            if ($0 ~ /"""|\047\047\047/) { status = 2; exit 2 }
             line = trim($0)
             if (line == "" || line ~ /^#/) next
             if (line ~ /^\[\[[^][]+\]\][[:space:]]*(#.*)?$/) {
@@ -155,6 +190,7 @@ toml_slot_status() {
                 sub(/\][[:space:]]*(#.*)?$/, "", line)
                 sub(/^\[/, "", line)
                 n = split_keys(line, segs)
+                if (n < 0) { status = 2; exit 2 }
                 if (n == 3 && segs[1] == "profiles" && segs[2] == target_p && segs[3] == target_t) {
                     status = 0; exit 0
                 } else if (n == 2 && segs[1] == "profiles" && segs[2] == target_p) {
@@ -168,6 +204,7 @@ toml_slot_status() {
             if (eq > 1) {
                 lhs = substr(line, 1, eq - 1)
                 n = split_keys(lhs, segs)
+                if (n < 0) { status = 2; exit 2 }
                 if (in_root && n >= 1 && segs[1] == "profiles") {
                     status = 2; exit 2
                 }
@@ -411,60 +448,81 @@ for p, t, d in rows:
 
             mkdir -p "$ad_dir"
             chmod 700 "$ad_dir"
-            _vix_tmp="${ad_cfg}.tmp.$$"
-            trap '[ -n "${_vix_tmp:-}" ] && rm -f "$_vix_tmp"' EXIT
-            if [ -f "$ad_cfg" ]; then
-                cp "$ad_cfg" "$_vix_tmp"
-            else
-                (umask 077; : > "$_vix_tmp")
-            fi
-            chmod 600 "$_vix_tmp"
 
-            local t key dir added=0 slot_rc
-            local notes=()
-            for t in "${tools[@]}"; do
-                slot_rc=0
-                toml_slot_status "$_vix_tmp" "$name" "$t" || slot_rc=$?
-                if [ "$slot_rc" -eq 0 ]; then
-                    notes+=("  exists: [profiles.${name}.${t}]")
-                    continue
-                elif [ "$slot_rc" -eq 2 ]; then
-                    echo "Error: ${ad_cfg} defines profiles using an inline or root-level table that conflicts with [profiles.${name}.${t}]; edit ${ad_cfg} directly." >&2
-                    return 1
-                elif [ "$slot_rc" -ne 1 ]; then
-                    echo "Error: failed to inspect ${ad_cfg} (status ${slot_rc})." >&2
-                    return 1
+            _write_account_slots() {
+                _vix_tmp="${ad_cfg}.tmp.$$"
+                trap '[ -n "${_vix_tmp:-}" ] && rm -f "$_vix_tmp"' EXIT
+                if [ -f "$ad_cfg" ]; then
+                    cp "$ad_cfg" "$_vix_tmp"
+                else
+                    (umask 077; : > "$_vix_tmp")
                 fi
-                case "$t" in
-                    claude)      key="config_dir"; dir="${custom_dir:-~/.claude-${name}}" ;;
-                    antigravity) key="data_dir";   dir="${custom_dir:-~/.gemini-${name}}" ;;
-                    codex)       key="config_dir"; dir="${custom_dir:-~/.codex-${name}}" ;;
-                esac
-                if [ -s "$_vix_tmp" ]; then
-                    if [ "$(tail -c 1 "$_vix_tmp" | wc -l)" -eq 0 ]; then
+                chmod 600 "$_vix_tmp"
+
+                local t key dir added=0 slot_rc
+                local notes=()
+                for t in "${tools[@]}"; do
+                    slot_rc=0
+                    toml_slot_status "$_vix_tmp" "$name" "$t" || slot_rc=$?
+                    if [ "$slot_rc" -eq 0 ]; then
+                        notes+=("  exists: [profiles.${name}.${t}]")
+                        continue
+                    elif [ "$slot_rc" -eq 2 ]; then
+                        echo "Error: ${ad_cfg} uses an inline, escaped, multiline, or root-level TOML form that conflicts with [profiles.${name}.${t}]; edit ${ad_cfg} directly." >&2
+                        return 1
+                    elif [ "$slot_rc" -eq 3 ]; then
+                        echo "Error: refusing to modify invalid TOML in ${ad_cfg}; original file left unchanged." >&2
+                        return 1
+                    elif [ "$slot_rc" -ne 1 ]; then
+                        echo "Error: failed to inspect ${ad_cfg} (status ${slot_rc})." >&2
+                        return 1
+                    fi
+                    case "$t" in
+                        claude)      key="config_dir"; dir="${custom_dir:-~/.claude-${name}}" ;;
+                        antigravity) key="data_dir";   dir="${custom_dir:-~/.gemini-${name}}" ;;
+                        codex)       key="config_dir"; dir="${custom_dir:-~/.codex-${name}}" ;;
+                    esac
+                    if [ -s "$_vix_tmp" ]; then
+                        if [ "$(tail -c 1 "$_vix_tmp" | wc -l)" -eq 0 ]; then
+                            printf '\n' >> "$_vix_tmp"
+                        fi
                         printf '\n' >> "$_vix_tmp"
                     fi
-                    printf '\n' >> "$_vix_tmp"
-                fi
-                printf '[profiles.%s.%s]\n%s = "%s"\n' "$name" "$t" "$key" "$dir" >> "$_vix_tmp"
-                notes+=("  added:  [profiles.${name}.${t}] (${key} = ${dir})")
-                added=$((added + 1))
-            done
+                    printf '[profiles.%s.%s]\n%s = "%s"\n' "$name" "$t" "$key" "$dir" >> "$_vix_tmp"
+                    notes+=("  added:  [profiles.${name}.${t}] (${key} = ${dir})")
+                    added=$((added + 1))
+                done
 
-            if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
-                if ! python3 -I -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$_vix_tmp" 2>/dev/null; then
-                    echo "Error: refusing to write invalid TOML to ${ad_cfg}; original file left unchanged." >&2
-                    return 1
+                if [ "$added" -gt 0 ]; then
+                    if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
+                        if ! python3 -I -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$_vix_tmp" 2>/dev/null; then
+                            echo "Error: refusing to write invalid TOML to ${ad_cfg}; original file left unchanged." >&2
+                            return 1
+                        fi
+                    fi
+                    mv -f "$_vix_tmp" "$ad_cfg"
+                    _vix_tmp=""
+                else
+                    rm -f "$_vix_tmp"
+                    _vix_tmp=""
+                    [ -f "$ad_cfg" ] && chmod 600 "$ad_cfg"
                 fi
-            fi
+                if [ "${#notes[@]}" -gt 0 ]; then
+                    printf '%s\n' "${notes[@]}"
+                fi
+                if [ "$added" -gt 0 ]; then
+                    echo "Updated ${ad_cfg}. Sign in on first run with: vix <tool> -p ${name}"
+                fi
+            }
 
-            mv -f "$_vix_tmp" "$ad_cfg"
-            _vix_tmp=""
-            if [ "${#notes[@]}" -gt 0 ]; then
-                printf '%s\n' "${notes[@]}"
-            fi
-            if [ "$added" -gt 0 ]; then
-                echo "Updated ${ad_cfg}. Sign in on first run with: vix <tool> -p ${name}"
+            local lock_file="${ad_dir}/.config.toml.lock"
+            if command -v flock >/dev/null 2>&1; then
+                (
+                    flock 9
+                    _write_account_slots
+                ) 9>"$lock_file"
+            else
+                _write_account_slots
             fi
             ;;
         *)

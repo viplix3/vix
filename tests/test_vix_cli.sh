@@ -396,7 +396,37 @@ if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/n
     assert_eq "$(cat "$AD_CFG")" "[broken" "invalid TOML refusal must leave original untouched"
 fi
 
-# 13e. Validation, TOML-injection, symlink, and legacy-config guards fail closed
+# Escaped quoted key & multiline string handling: tomllib decodes accurately; awk fallback refuses safely
+printf '[profiles."\\u0064emo".claude]\nconfig_dir = "~/.claude-demo"\n' > "$AD_CFG"
+before_toml="$(cat "$AD_CFG")"
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
+    out="$("$VIX_BIN" account add demo claude)" || fail "tomllib should recognize escaped key as existing"
+    grep -qF "exists: [profiles.demo.claude]" <<<"$out" || fail "expected exists for escaped key: $out"
+    assert_eq "$(cat "$AD_CFG")" "$before_toml" "escaped key must leave file unchanged"
+fi
+if PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add demo claude >/dev/null 2>&1; then
+    fail "awk fallback must refuse escaped quoted key rather than writing duplicate TOML"
+fi
+assert_eq "$(cat "$AD_CFG")" "$before_toml" "awk fallback refusal must leave escaped key file untouched"
+
+printf 'note = """\n[profiles.ml.claude]\n"""\n' > "$AD_CFG"
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
+    "$VIX_BIN" account add ml claude >/dev/null || fail "tomllib should add ml despite multiline string"
+    grep -qxF '[profiles.ml.claude]' "$AD_CFG" || fail "missing [profiles.ml.claude] after multiline string"
+fi
+
+# Concurrent vix account add calls must both persist without lost updates
+rm -f "$AD_CFG"
+"$VIX_BIN" account add conc1 claude >/dev/null &
+pid1=$!
+"$VIX_BIN" account add conc2 claude >/dev/null &
+pid2=$!
+wait "$pid1" "$pid2"
+grep -qxF '[profiles.conc1.claude]' "$AD_CFG" || fail "concurrent add lost conc1"
+grep -qxF '[profiles.conc2.claude]' "$AD_CFG" || fail "concurrent add lost conc2"
+
+# 13e. Validation, TOML-injection, symlink, and legacy-config guards fail closed (clean config state)
+rm -f "$AD_CFG"
 for bad_name in "" "bad.name" "bad name" "bad]x" "../evil" $'bad\nline'; do
     if "$VIX_BIN" account add "$bad_name" >/dev/null 2>&1; then
         fail "vix account add must reject invalid profile name '$bad_name'"
