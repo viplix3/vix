@@ -59,8 +59,13 @@ for key in ("name", "description"):
         val="$(printf '%s' "$val" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
         if [ -z "$val" ] || [ "$val" = "null" ] || [ "$val" = "~" ]; then
             errors+=("${rel}: frontmatter '${key}' must be a non-empty string")
-        elif [[ "$val" == \[* && "$val" != *\] ]] || [[ "$val" == \{* && "$val" != *\} ]]; then
-            errors+=("${rel}: frontmatter '${key}' has malformed YAML syntax")
+        else
+            case "$val" in
+                \[*\]) ;;
+                \[*)   errors+=("${rel}: frontmatter '${key}' has malformed YAML syntax") ;;
+                \{*\}) ;;
+                \{*)   errors+=("${rel}: frontmatter '${key}' has malformed YAML syntax") ;;
+            esac
         fi
     done
 }
