@@ -98,9 +98,13 @@ merge_json() {
 
 install_claude_tool_guard_hook() {
     local dst="$1"
-    local guard_cmd="bash ${HOME}/.local/bin/vix-tool-guard"
+    if ! jq -e 'type == "object"' "$dst" >/dev/null 2>&1; then
+        echo "  warn: skipping PreToolUse tool-guard hook for invalid JSON in $dst" >&2
+        return 0
+    fi
+    local guard_cmd="bash \"${HOME}/.local/bin/vix-tool-guard\""
     local tmp="${dst}.tmp.$$"
-    jq --arg cmd "$guard_cmd" '
+    if ! jq --arg cmd "$guard_cmd" '
         .hooks = (.hooks // {})
         | .hooks.PreToolUse = (
             ((.hooks.PreToolUse // [])
@@ -108,7 +112,11 @@ install_claude_tool_guard_hook() {
               | map(select((.hooks | length) > 0)))
             + [{"matcher": "Bash", "hooks": [{"type": "command", "command": $cmd}]}]
           )
-    ' "$dst" > "$tmp"
+    ' "$dst" > "$tmp"; then
+        rm -f "$tmp"
+        echo "  warn: failed to update PreToolUse tool-guard hook in $dst" >&2
+        return 1
+    fi
     mv -f "$tmp" "$dst"
     echo "  registered PreToolUse tool-guard hook -> $dst"
 }

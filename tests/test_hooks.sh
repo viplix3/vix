@@ -157,7 +157,13 @@ run push_line "refs/heads/x $SHA refs/heads/main-fix $Z"; expect 0 "main-fix is 
 for b in main master; do
     run push_line "refs/heads/x $SHA refs/heads/$b $Z"; expect 1 "push to $b"
     run push_line "(delete) $Z refs/heads/$b $SHA"; expect 1 "delete of $b"
+    run push_line "HEAD@{1 day ago} $SHA refs/heads/$b $Z"; expect 1 "spaced local ref to $b"
 done
+export VIX_REQUIRE_REVIEW=1
+printf 'sha=%s\ndirty=0\n' "$SHA" > .git/vix-reviewed-sha
+run push_line "HEAD@{1 day ago} $SHA refs/heads/feat $Z"; expect 0 "spaced local ref with valid review"
+rm -f .git/vix-reviewed-sha
+unset VIX_REQUIRE_REVIEW
 export VIX_ALLOW_MAIN_PUSH=1
 run push_line "refs/heads/x $SHA refs/heads/main $Z"; expect 0 "VIX_ALLOW_MAIN_PUSH"
 unset VIX_ALLOW_MAIN_PUSH
@@ -253,6 +259,9 @@ EOF
 blocked $'echo hi\ngit push origin main'
 blocked $'git push \\\n  origin main'
 blocked $'cat <<EOF > f\nbody\nEOF\ngit push origin main'
+blocked $'cat <<"E F" > f\nbody\nE F\ngit push origin main'
+blocked "timeout -s KILL 30 git push origin main"
+blocked "eval 'git push origin main'"
 
 while IFS= read -r c; do allowed "$c"; done <<'EOF'
 git push -u origin feat/main-fix
@@ -288,6 +297,8 @@ claude-personal --resume
 /opt/bin/claude-personal -p hi
 cd sub && claude-personal
 bash -c 'claude-personal'
+timeout -s KILL 30 claude-personal
+eval claude-personal
 vix claude -p personal
 vix claude --bg -w x --profile personal title
 vix claude --account personal
@@ -380,6 +391,7 @@ run git config --global core.hooksPath; expect 1 "core.hooksPath still set"
 
 git config --global core.hooksPath /other
 run "$INSTALLER" install --global; expect 1 "must refuse a foreign core.hooksPath"
+run "$INSTALLER" install --repo; expect 1 "must refuse --repo when foreign global core.hooksPath is set"
 run "$INSTALLER" uninstall --global; expect 0 "uninstall leaves foreign value"
 [ "$(git config --global core.hooksPath)" = /other ] || fail "foreign core.hooksPath changed"
 run "$INSTALLER" install --global --force; expect 0 "global --force"

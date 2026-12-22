@@ -68,7 +68,7 @@ function dquote(   c) {
         else if (!subst(c)) put(c)
     }
 }
-function redirect(c,   delim) {
+function redirect(c,   delim, q) {
     if (W[d] ~ /^[0-9]+$/) { W[d] = ""; H[d] = 0 }
     endword()
     if (c == "<" && substr(s, p, 1) == "<" && substr(s, p + 1, 1) != "<") {
@@ -77,9 +77,19 @@ function redirect(c,   delim) {
         QT[d, NQ[d]] = (substr(s, p, 1) == "-")
         if (QT[d, NQ[d]]) p++
         while (substr(s, p, 1) ~ /[ \t]/) p++
-        while (p <= n && (c = substr(s, p, 1)) !~ /[ \t\n;|&<>()]/) {
-            if (c !~ /[\047"\\]/) delim = delim c
-            p++
+        q = ""
+        while (p <= n) {
+            c = substr(s, p, 1)
+            if (q != "") {
+                if (c == q) { q = ""; p++; continue }
+                if (q == "\"" && c == "\\") { p++; if (p <= n) { delim = delim substr(s, p, 1); p++ }; continue }
+                delim = delim c; p++
+            } else {
+                if (c ~ /[ \t\n;|&<>()]/) break
+                if (c == "\047" || c == "\"") { q = c; p++; continue }
+                if (c == "\\") { p++; if (p <= n) { delim = delim substr(s, p, 1); p++ }; continue }
+                delim = delim c; p++
+            }
         }
         QD[d, NQ[d]] = delim
         return
@@ -129,7 +139,7 @@ function reparse(text,   s0, p0, n0) {
     s = s0; p = p0; n = n0
 }
 function base(w) { sub(/^.*\//, "", w); return w }
-function check(words,   a, k, i, w, remote, dest) {
+function check(words,   a, k, i, j, w, rest, remote, dest) {
     k = split(words, a, SEP) - 1
     # Skip assignments, shell keywords, and wrappers with their options.
     for (i = 1; i <= k; i++) {
@@ -140,11 +150,16 @@ function check(words,   a, k, i, w, remote, dest) {
         while (i < k && a[i + 1] ~ /^(-.*|[0-9.]+[smhd]?)$/) {
             i++
             if (w == "command" && a[i] ~ /^-[vV]/) return
-            if (a[i] == "-u") i++
+            if (a[i] ~ /^(-u|-s|-k|-n|-g|-C|--signal|--kill-after|--user)$/) i++
         }
     }
     if (i > k) return
-    if (w ~ /^(ba|z|da|k)?sh$/) {
+    if (w == "eval") {
+        rest = ""
+        for (j = i + 1; j <= k; j++) rest = rest (rest == "" ? "" : " ") a[j]
+        reparse(rest)
+        return
+    } else if (w ~ /^(ba|z|da|k)?sh$/) {
         while (++i < k) if (a[i] ~ /^-[a-z]*c$/) { reparse(a[i + 1]); return }
     } else if (w == "claude-personal") {
         print "personal"
