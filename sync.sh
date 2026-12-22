@@ -5,39 +5,78 @@
 # retries install.sh on the next run if a previous install failed).
 set -euo pipefail
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
 LOG_FILE="$LOG_DIR/vix-sync.log"
 STAMP_FILE="$LOG_DIR/vix-sync.installed-sha"
-LOCK_DIR="${XDG_RUNTIME_DIR:-/tmp}/vix-sync-${USER:-$(id -u)}.lock"
+LOCK_BASE="${XDG_RUNTIME_DIR:-/tmp}/vix-sync-${USER:-$(id -u)}"
 
-mkdir -p "$LOG_DIR" "$(dirname "$LOCK_DIR")"
+mkdir -p "$LOG_DIR" "$(dirname "$LOCK_BASE")"
 log() { printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$LOG_FILE"; }
 
 dir_mtime() {
     stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0
 }
 
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    now="$(date +%s)"
-    mtime="$(dir_mtime "$LOCK_DIR")"
-    if [ "$mtime" -gt 0 ] && [ $((now - mtime)) -ge 1800 ]; then
-        rmdir "$LOCK_DIR" 2>/dev/null || true
-        if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"${LOCK_BASE}.lock"
+    if ! flock -n 9; then
+        log "skip: sync lock held (${LOCK_BASE}.lock)"
+        exit 0
+    fi
+else
+    LOCK_DIR="${LOCK_BASE}.lockdir"
+    acquire_lockdir() {
+        if mkdir "$LOCK_DIR" 2>/dev/null; then
+            printf '%s\n' "$$" > "$LOCK_DIR/pid"
+            return 0
+        fi
+        return 1
+    }
+    if ! acquire_lockdir; then
+        owner_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+        stale=0
+        if [ -n "$owner_pid" ]; then
+            if ! kill -0 "$owner_pid" 2>/dev/null; then
+                stale=1
+            fi
+        else
+            now="$(date +%s)"
+            mtime="$(dir_mtime "$LOCK_DIR")"
+            if [ "$mtime" -gt 0 ] && [ $((now - mtime)) -ge 60 ]; then
+                stale=1
+            fi
+        fi
+        if [ "$stale" -eq 1 ]; then
+            stale_tmp="${LOCK_DIR}.stale.$$"
+            if mv "$LOCK_DIR" "$stale_tmp" 2>/dev/null; then
+                rm -rf "$stale_tmp"
+                if ! acquire_lockdir; then
+                    log "skip: sync lock held ($LOCK_DIR)"
+                    exit 0
+                fi
+                log "warn: recovered stale sync lock ($LOCK_DIR)"
+            else
+                log "skip: sync lock held ($LOCK_DIR)"
+                exit 0
+            fi
+        else
             log "skip: sync lock held ($LOCK_DIR)"
             exit 0
         fi
-        log "warn: cleared stale sync lock ($LOCK_DIR)"
-    else
-        log "skip: sync lock held ($LOCK_DIR)"
-        exit 0
     fi
+    cleanup_lockdir() {
+        if [ "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
+            rm -rf "$LOCK_DIR" 2>/dev/null || true
+        fi
+    }
+    trap cleanup_lockdir EXIT
 fi
-trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
 
 cd "$REPO_DIR"
-if [ ! -d .git ] && ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    log "skip: $REPO_DIR is not a git checkout (re-run bootstrap.sh to update release installs)"
+git_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$git_top" ] || [ "$(cd -P "$git_top" && pwd)" != "$REPO_DIR" ]; then
+    log "skip: $REPO_DIR is not a git checkout root (re-run bootstrap.sh to update release installs)"
     exit 0
 fi
 
@@ -46,7 +85,8 @@ if ! git remote get-url origin >/dev/null 2>&1; then
     exit 0
 fi
 
-if [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ] || [ -f .git/MERGE_HEAD ]; then
+git_dir="$(git rev-parse --git-dir)"
+if [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ] || [ -f "$git_dir/MERGE_HEAD" ]; then
     log "warn: unresolved rebase/merge in $REPO_DIR; skipping"
     exit 0
 fi
@@ -78,14 +118,21 @@ remote_head="$(git rev-parse "@{u}")"
 need_install=0
 if [ "$local_head" != "$remote_head" ]; then
     if git merge --ff-only --quiet "$remote_head" 2>>"$LOG_FILE"; then
-        local_head="$(git rev-parse HEAD)"
-        need_install=1
-        log "fast-forwarded main to ${local_head:0:7}"
+        new_head="$(git rev-parse HEAD)"
+        if [ "$new_head" != "$local_head" ]; then
+            local_head="$new_head"
+            need_install=1
+            log "fast-forwarded main to ${local_head:0:7}"
+        else
+            log "skip: local main (${local_head:0:7}) is ahead of origin (${remote_head:0:7})"
+        fi
     else
         log "warn: local main diverged from origin (${remote_head:0:7}); skipping — sync manually"
         exit 0
     fi
-elif [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" != "$local_head" ]; then
+fi
+
+if [ "$need_install" -eq 0 ] && [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" != "$local_head" ]; then
     need_install=1
 fi
 

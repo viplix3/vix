@@ -11,10 +11,13 @@ VIX_CFG_DIR="${CFG_BASE}/vix"
 HUB_ENV="${VIX_CFG_DIR}/hub.env"
 LEGACY_HUB_ENV="${CFG_BASE}/agent-ctl/hub.env"
 
-# shellcheck disable=SC1090,SC1091
-[ -f "$LEGACY_HUB_ENV" ] && source "$LEGACY_HUB_ENV"
-# shellcheck disable=SC1090,SC1091
-[ -f "$HUB_ENV" ] && source "$HUB_ENV"
+if [ -f "$HUB_ENV" ]; then
+    # shellcheck disable=SC1090,SC1091
+    source "$HUB_ENV"
+elif [ -f "$LEGACY_HUB_ENV" ]; then
+    # shellcheck disable=SC1090,SC1091
+    source "$LEGACY_HUB_ENV"
+fi
 
 SAVED_HUB_SSH="${HUB_SSH:-}"
 HUB_SSH="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:-}}}"
@@ -84,7 +87,8 @@ elif [ -z "$HUB_PUBKEY" ]; then
     HUB_PUBKEY="$(ssh -o StrictHostKeyChecking=accept-new "$HUB_SSH" 'cat ~/.ssh/id_ed25519.pub' | tr -d '\r\n')"
 fi
 
-if ! printf '%s\n' "$HUB_PUBKEY" | grep -Eq '^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[[:space:]]+[A-Za-z0-9+/=]+'; then
+if [[ "$HUB_PUBKEY" == *$'\n'* ]] || [[ "$HUB_PUBKEY" == *$'\r'* ]] \
+    || ! [[ "$HUB_PUBKEY" =~ ^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[[:space:]]+[A-Za-z0-9+/=]+([[:space:]][^[:cntrl:]]*)?$ ]]; then
     echo "Error: invalid SSH public key fetched/provided for hub." >&2
     exit 1
 fi
@@ -92,7 +96,7 @@ fi
 TS_DNS="$("$TS_BIN" status --self --json | jq -r '.Self.DNSName // "" | rtrimstr(".")')"
 [ -n "$TS_DNS" ] || { echo "Error: Tailscale is not connected on this machine." >&2; exit 1; }
 [ -n "$REMOTE_NAME" ] || REMOTE_NAME="${TS_DNS%%.*}"
-if ! printf '%s\n' "$REMOTE_NAME" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+if [[ "$REMOTE_NAME" == *$'\n'* ]] || ! [[ "$REMOTE_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
     echo "Error: invalid machine name '${REMOTE_NAME}' (allowed: A-Z, a-z, 0-9, ., _, -)." >&2
     exit 1
 fi

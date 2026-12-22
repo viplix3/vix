@@ -18,10 +18,13 @@ Load hub config (`HUB_SSH` from `~/.config/vix/hub.env` with legacy fallback `~/
 
 ```bash
 CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/agent-ctl/hub.env" ] && source "${CFG_BASE}/agent-ctl/hub.env"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/vix/hub.env" ] && source "${CFG_BASE}/vix/hub.env"
+if [ -f "${CFG_BASE}/vix/hub.env" ]; then
+    # shellcheck disable=SC1090,SC1091
+    source "${CFG_BASE}/vix/hub.env"
+elif [ -f "${CFG_BASE}/agent-ctl/hub.env" ]; then
+    # shellcheck disable=SC1090,SC1091
+    source "${CFG_BASE}/agent-ctl/hub.env"
+fi
 HUB_SSH="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:?Set HUB_SSH or run join-hub.sh / hub/deploy-gcp.sh}}}"
 
 # List registered PCs and check who is online

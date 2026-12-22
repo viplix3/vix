@@ -52,8 +52,15 @@ agent-deck launch . -c claude --account personal --auto-mode --trust-folder \
   -t "vix-<slice>" \
   -m "<task, owned files, TDD requirement, and required Empirical Proof Block>"
 
-# Wait until worker returns to idle ("waiting")
-while [ "$(agent-deck session show "vix-<slice>" --json | jq -r '.status')" = "running" ]; do sleep 2; done
+# Wait until worker returns to idle ("waiting"); fail closed on errors or unexpected states
+while true; do
+  status="$(agent-deck session show "vix-<slice>" --json | jq -er '.status')" || exit 1
+  case "$status" in
+    running|starting) sleep 2 ;;
+    waiting) break ;;
+    *) echo "Unexpected worker status: $status" >&2; exit 1 ;;
+  esac
+done
 agent-deck session output "vix-<slice>" --json
 ```
 

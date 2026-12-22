@@ -62,12 +62,15 @@ done
 command -v gcloud >/dev/null 2>&1 || { echo "Error: gcloud CLI is required." >&2; exit 1; }
 command -v jq     >/dev/null 2>&1 || { echo "Error: jq is required." >&2; exit 1; }
 
-# Load saved hub metadata when managing an existing hub
+# Load saved hub metadata when managing an existing hub (legacy fallback only when current is absent)
 if [ "$ACTION" != "deploy" ]; then
-    # shellcheck disable=SC1090,SC1091
-    [ -f "$LEGACY_HUB_ENV_FILE" ] && source "$LEGACY_HUB_ENV_FILE"
-    # shellcheck disable=SC1090,SC1091
-    [ -f "$HUB_ENV_FILE" ] && source "$HUB_ENV_FILE"
+    if [ -f "$HUB_ENV_FILE" ]; then
+        # shellcheck disable=SC1090,SC1091
+        source "$HUB_ENV_FILE"
+    elif [ -f "$LEGACY_HUB_ENV_FILE" ]; then
+        # shellcheck disable=SC1090,SC1091
+        source "$LEGACY_HUB_ENV_FILE"
+    fi
     [ -z "$PROJECT" ] && PROJECT="${GCP_PROJECT:-}"
     [ "$ZONE_SET" -eq 0 ] && [ -n "${GCP_ZONE:-}" ] && ZONE="$GCP_ZONE"
     [ "$VM_NAME_SET" -eq 0 ] && [ -n "${GCP_VM_NAME:-}" ] && VM_NAME="$GCP_VM_NAME"
@@ -117,12 +120,19 @@ fi
         flags=()
         [ "$YES" -eq 1 ] && flags+=(--quiet)
         gcloud compute instances delete "$VM_NAME" --project="$PROJECT" --zone="$ZONE" ${flags[@]+"${flags[@]}"}
-        if [ -f "$HUB_ENV_FILE" ] \
-            && [ "$PROJECT" = "${GCP_PROJECT:-}" ] \
-            && [ "$ZONE" = "${GCP_ZONE:-}" ] \
-            && [ "$VM_NAME" = "${GCP_VM_NAME:-}" ]; then
-            rm -f "$HUB_ENV_FILE"
-        fi
+        for env_file in "$HUB_ENV_FILE" "$LEGACY_HUB_ENV_FILE"; do
+            [ -f "$env_file" ] || continue
+            if (
+                GCP_PROJECT="" GCP_ZONE="" GCP_VM_NAME=""
+                # shellcheck disable=SC1090,SC1091
+                source "$env_file"
+                [ "$PROJECT" = "${GCP_PROJECT:-}" ] \
+                    && [ "$ZONE" = "${GCP_ZONE:-}" ] \
+                    && [ "$VM_NAME" = "${GCP_VM_NAME:-}" ]
+            ); then
+                rm -f "$env_file"
+            fi
+        done
         echo "==> Deleted $VM_NAME in $PROJECT ($ZONE)."
         exit 0
         ;;
