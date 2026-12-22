@@ -56,7 +56,7 @@ TS_DNS=$(tailscale status --self --json | jq -r '.Self.DNSName // "" | rtrimstr(
 REMOTE_TARGET="${USER}@${TS_DNS}"
 AGENT_DECK_PATH="$HOME/.local/bin/agent-deck"
 
-mkdir -p "$HOME/.ssh"
+(umask 077; mkdir -p "$HOME/.ssh")
 chmod 700 "$HOME/.ssh"
 touch "$HOME/.ssh/authorized_keys"
 chmod 600 "$HOME/.ssh/authorized_keys"

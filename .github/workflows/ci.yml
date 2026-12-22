@@ -57,7 +57,7 @@ jobs:
       - name: Run repo verification harness (when present)
         run: |
           set -euo pipefail
-          if [ -x checks/run.sh ]; then
+          if [ -e checks/run.sh ]; then
             ./checks/run.sh
           else
             echo "checks/run.sh not present yet (will be enforced once added)."
