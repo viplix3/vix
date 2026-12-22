@@ -7,7 +7,7 @@ VIX_BIN="$REPO_DIR/bin/vix"
 
 # Isolate from caller environment overrides
 unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
-      VIX_WORK_DIR VIX_WORK_ACCOUNT AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
+      AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
       CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
 
@@ -59,11 +59,11 @@ grep -qxF "ARGS=add --attach . -t my-task -c antigravity " <<<"$out" || fail "vi
 out="$(cd "$HOME/personal/proj" && "$VIX_BIN" agy --bg bg-task -g ml)"
 grep -qxF "ARGS=launch . -t bg-task -c antigravity -g ml " <<<"$out" || fail "vix agy --bg args: $out"
 
-# 3. vix claude inside $VIX_WORK_DIR -> --account work --auto-mode
+# 3. vix claude inside default auto-profile dir (~/dev/work) -> --account work --auto-mode
 out="$(cd "$HOME/dev/work/proj" && "$VIX_BIN" claude work-task)"
 grep -qxF "ARGS=add --attach . -t work-task -c claude --account work --auto-mode " <<<"$out" || fail "vix claude in work dir: $out"
 
-# 4. vix claude outside $VIX_WORK_DIR -> unsets CLAUDE_CONFIG_DIR, personal profile
+# 4. vix claude outside default auto-profile dir -> unsets CLAUDE_CONFIG_DIR, default profile
 out="$(cd "$HOME/personal/proj" && CLAUDE_CONFIG_DIR=/should/clear "$VIX_BIN" claude oss-task)"
 grep -qxF "ENV_CLAUDE_CONFIG_DIR=<unset>" <<<"$out" || fail "vix claude outside work dir did not unset CLAUDE_CONFIG_DIR: $out"
 grep -qxF "ARGS=add --attach . -t oss-task -c claude --auto-mode " <<<"$out" || fail "vix claude outside work dir args: $out"
@@ -87,17 +87,14 @@ mkdir -p "$HOME/custom-corp/repo"
 out="$(cd "$HOME/custom-corp/repo" && "$VIX_BIN" claude corp-task)"
 grep -qxF "ARGS=add --attach . -t corp-task -c claude --account corp --auto-mode " <<<"$out" || fail "legacy config.env fallback failed: $out"
 
-# 6. ~/.config/vix/config.env takes precedence over legacy config.env
-mkdir -p "$XDG_CONFIG_HOME/vix"
-cat > "$XDG_CONFIG_HOME/vix/config.env" <<EOF
-VIX_WORK_DIR="$HOME/vix-corp"
-VIX_WORK_ACCOUNT="vixwork"
-EOF
-mkdir -p "$HOME/vix-corp/repo"
-out="$(cd "$HOME/vix-corp/repo" && "$VIX_BIN" claude vix-task)"
-grep -qxF "ARGS=add --attach . -t vix-task -c claude --account vixwork --auto-mode " <<<"$out" || fail "vix config.env override failed: $out"
+# 6. Removed VIX_WORK_DIR / VIX_WORK_ACCOUNT names are ignored (no longer supported)
+mkdir -p "$XDG_CONFIG_HOME/vix" "$HOME/vix-corp/repo"
+out="$(cd "$HOME/vix-corp/repo" && VIX_WORK_DIR="$HOME/vix-corp" VIX_WORK_ACCOUNT="vixwork" "$VIX_BIN" claude vix-task)"
+grep -qxF "ARGS=add --attach . -t vix-task -c claude --auto-mode " <<<"$out" || fail "removed VIX_WORK_DIR must be ignored: $out"
+out="$(cd "$HOME/custom-corp/repo" && VIX_WORK_ACCOUNT="vixwork" "$VIX_BIN" claude vix-acct)"
+grep -qxF "ARGS=add --attach . -t vix-acct -c claude --account corp --auto-mode " <<<"$out" || fail "removed VIX_WORK_ACCOUNT must be ignored: $out"
 
-# 6b. Generic VIX_AUTO_PROFILE_DIR / VIX_AUTO_PROFILE win over the legacy names, with the same path guards
+# 6b. Generic VIX_AUTO_PROFILE_DIR / VIX_AUTO_PROFILE in ~/.config/vix/config.env win over legacy config.env, with the same path guards
 assert_line() {
     grep -qxF -- "$2" <<<"$1" || fail "$3 (want line: '$2', got: $1)"
 }
@@ -105,7 +102,7 @@ assert_env_cleared() {
     assert_line "$1" "ENV_CLAUDE_CONFIG_DIR=<unset>" "$2"
     assert_line "$1" "ENV_CLAUDE_SECURESTORAGE_CONFIG_DIR=<unset>" "$2"
 }
-cat >> "$XDG_CONFIG_HOME/vix/config.env" <<EOF
+cat > "$XDG_CONFIG_HOME/vix/config.env" <<EOF
 VIX_AUTO_PROFILE_DIR="$HOME/auto"
 VIX_AUTO_PROFILE="team"
 EOF

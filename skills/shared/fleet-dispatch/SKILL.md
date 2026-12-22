@@ -49,7 +49,7 @@ Never run distributed tests or edits on mismatched commits:
 
 ## 3. Choose the Right Account Profile (Guardrail)
 
-- Inside `$VIX_WORK_DIR` (or `$AGENT_CTL_WORK_DIR`, default `~/dev/work`) or any proprietary/work repository: **always pass `--account work`** for Claude workers. Never route proprietary repos to `--account personal`.
+- Inside `$VIX_AUTO_PROFILE_DIR` (default `~/dev/work`) or any proprietary/work repository: **always pass `--account work`** for Claude workers. Never route proprietary repos to `--account personal`.
 - Outside work repos: default to `--account personal` unless the user specifies otherwise.
 
 ## 4. Launch Independent Shards in Parallel

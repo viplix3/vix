@@ -21,7 +21,7 @@ Prefer a different model/CLI than the one that wrote the code:
   claude-personal -p "<diff/branch + proof block + /vix-verify checklist>" \
     --permission-mode plan --output-format json
 
-  # Work / proprietary repo (under $VIX_WORK_DIR)
+  # Work / proprietary repo (under $VIX_AUTO_PROFILE_DIR)
   claude-work -p "<diff/branch + proof block + /vix-verify checklist>" \
     --permission-mode plan --output-format json
   ```

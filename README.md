@@ -58,7 +58,7 @@ VIX_AUTO_PROFILE_DIR="$HOME/dev/<dir>"   # default: ~/dev/work
 VIX_AUTO_PROFILE="<name>"                # default: work
 ```
 
-An explicit `-p` always wins; outside that directory `vix claude` uses your default Claude login. The older `VIX_WORK_DIR` / `VIX_WORK_ACCOUNT` names still work.
+An explicit `-p` always wins; outside that directory `vix claude` uses your default Claude login.
 
 ### 2. Add another PC to an existing hub (Linux or macOS)
 

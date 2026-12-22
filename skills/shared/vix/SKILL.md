@@ -21,7 +21,7 @@ Coordinate implementation across subscriptions (`agy`, `claude-personal`, `claud
    - 2+ independent modules/files -> parallel workers in isolated git worktrees (`vix <tool> --bg --parent <id> -w <branch> -b ...`) with **disjoint file ownership**.
    - Heavy tests/simulations/builds -> shard across online PCs via `fleet-dispatch`.
 3. **Subscription routing guardrail:**
-   - Inside `$VIX_WORK_DIR` (or `$AGENT_CTL_WORK_DIR`, default `~/dev/work`) or any proprietary repo -> **only `claude-work` (`--account work`), `agy`, or `codex`**. Never send proprietary code to `claude-personal`.
+   - Inside `$VIX_AUTO_PROFILE_DIR` (default `~/dev/work`) or any proprietary repo -> **only `claude-work` (`--account work`), `agy`, or `codex`**. Never send proprietary code to `claude-personal`.
    - Personal / public repos -> `agy`, `claude-personal`, or `codex`.
 
 ## 2. Worker Contract (Include in Every Worker Prompt)
