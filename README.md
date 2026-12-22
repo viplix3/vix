@@ -122,7 +122,7 @@ vix --help                    # Show usage
 
 ## Verification-first orchestration (`/vix` & `/vix-verify`)
 
-- **`/vix` (Orchestrator):** Decomposes tasks into worktree-isolated subagents across `agy`, `claude`, `codex`, and remote PCs (`fleet-dispatch`), enforcing strict **TDD (Red → Green → Refactor)** and a mandatory **Empirical Proof Block** on every handback.
+- **`/vix` (Orchestrator, active by default via `rules/AGENTS.md`):** On non-trivial features, refactors, and bugfixes, automatically decomposes independent work into worktree-isolated subagents across `agy`, `claude`, `codex`, and remote PCs (`fleet-dispatch`), enforcing strict **TDD (Red → Green → Refactor)** and a mandatory **Empirical Proof Block** on every handback.
 - **`/vix-verify` (Independent Verifier):** Strictly read-only, cross-model verification pass auditing diff scope, TDD coverage, real proof output, edge cases, and security hygiene (`PASS` / `CHANGES_REQUIRED`).
 - **Strike-2 Rule (`checks/`):** Any mistake seen twice graduates into an executable deterministic check under `checks/rules/` with positive & negative TDD tests in `tests/test_checks.sh`, enforced automatically by `vix verify` and CI.
 

@@ -4,8 +4,8 @@ description: >-
   Orchestrate multi-agent, cross-subscription, and multi-PC engineering tasks
   with strict TDD, worktree isolation, empirical proof blocks, independent
   cross-model verification (/vix-verify), and Strike-2 deterministic checks.
-  Use whenever the user invokes /vix or asks to orchestrate a feature, bugfix,
-  or multi-agent workflow.
+  Use automatically on non-trivial features, refactors, or bugfixes (per
+  rules/AGENTS.md), or whenever the user invokes /vix.
 ---
 
 # `vix` Orchestrator
