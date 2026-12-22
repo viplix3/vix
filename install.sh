@@ -86,12 +86,20 @@ merge_json() {
     mkdir -p "$(dirname "$dst")"
     local rendered
     rendered=$(sed "s|__HOME__|$HOME|g" "$tmpl")
-    local tmp="${dst}.tmp.$$"
+    local tmp
+    tmp="$(umask 077 && mktemp "${dst}.tmp.XXXXXX")"
     if [ -f "$dst" ] && jq -e 'type == "object"' "$dst" >/dev/null 2>&1; then
-        jq -s '.[0] * .[1]' "$dst" <(printf '%s' "$rendered") > "$tmp"
+        if ! jq -s '.[0] * .[1]' "$dst" <(printf '%s' "$rendered") > "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
     else
-        printf '%s\n' "$rendered" | jq '.' > "$tmp"
+        if ! printf '%s\n' "$rendered" | jq '.' > "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
     fi
+    chmod 600 "$tmp"
     mv -f "$tmp" "$dst"
     echo "  merged settings -> $dst"
 }
@@ -103,7 +111,8 @@ install_claude_tool_guard_hook() {
         return 0
     fi
     local guard_cmd="bash \"${HOME}/.local/bin/vix-tool-guard\""
-    local tmp="${dst}.tmp.$$"
+    local tmp
+    tmp="$(umask 077 && mktemp "${dst}.tmp.XXXXXX")"
     if ! jq --arg cmd "$guard_cmd" '
         .hooks = (.hooks // {})
         | .hooks.PreToolUse = (
@@ -117,6 +126,7 @@ install_claude_tool_guard_hook() {
         echo "  warn: skipping PreToolUse tool-guard hook for unexpected JSON shape in $dst" >&2
         return 0
     fi
+    chmod 600 "$tmp"
     mv -f "$tmp" "$dst"
     echo "  registered PreToolUse tool-guard hook -> $dst"
 }

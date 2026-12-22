@@ -40,11 +40,14 @@ while IFS= read -r line || [ -n "${line:-}" ]; do
     esac
     if [ "${VIX_REQUIRE_REVIEW:-}" = 1 ]; then
         stamp="$git_dir/vix-reviewed-sha"
-        if ! grep -qxF "sha=${local_sha}" "$stamp" 2>/dev/null; then
-            echo "pre-push: no current review for ${local_sha}. Run 'vix review' first" >&2
+        if ! commit_sha="$(git rev-parse --verify --quiet "${local_sha}^{commit}" 2>/dev/null)"; then
+            echo "pre-push: pushed object ${local_sha} does not resolve to a commit" >&2
+            failed=1
+        elif ! grep -qxF "sha=${commit_sha}" "$stamp" 2>/dev/null; then
+            echo "pre-push: no current review for ${commit_sha}. Run 'vix review' first" >&2
             failed=1
         elif grep -qxF "dirty=1" "$stamp" 2>/dev/null; then
-            echo "pre-push: review for ${local_sha} was run on a dirty working tree. Commit cleanly and run 'vix review' again" >&2
+            echo "pre-push: review for ${commit_sha} was run on a dirty working tree. Commit cleanly and run 'vix review' again" >&2
             failed=1
         fi
     fi
