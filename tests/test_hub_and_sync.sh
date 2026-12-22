@@ -353,6 +353,9 @@ trusted_domains = [
 ["a.example"]
 ]
 
+[remotes."my.pc"]
+host = "u@my-pc.tailnet.ts.net"
+
 [updates]
 auto_install = true
 auto_restart = true
@@ -428,9 +431,11 @@ grep -qF 'NEW_FORK_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "new fork 
 cfg_vm="$FAKE_VM_HOME/.config/agent-deck/config.toml"
 [ "$(grep -c '^remote_control = true$' "$cfg_vm")" -eq 1 ] || fail "expected exactly one remote_control = true: $(cat "$cfg_vm")"
 [ "$(grep -c '^\[ *web *\]' "$cfg_vm")" -eq 1 ] || fail "spaced [ web ] header caused duplicate [web] table: $(cat "$cfg_vm")"
-# Verify remote_control = true was placed AFTER the closing ']' of trusted_domains, NOT inside the array!
+# Verify remote_control = true was placed inside [ web ], before [remotes."my.pc"] and NOT inside the array!
 awk '/^trusted_domains = \[/ { in_arr=1; next } in_arr && /^\]/ { in_arr=0; next } in_arr && /remote_control/ { exit 1 }' "$cfg_vm" \
     || fail "set_toml_key inserted remote_control inside nested array: $(cat "$cfg_vm")"
+awk '/^\[remotes\./ { in_rem=1; next } /^\[/ { in_rem=0 } in_rem && /remote_control/ { exit 1 }' "$cfg_vm" \
+    || fail "set_toml_key inserted remote_control inside quoted [remotes.\"my.pc\"] table: $(cat "$cfg_vm")"
 [ "$(grep -c '^auto_install = false$' "$cfg_vm")" -eq 1 ] || fail "expected exactly one auto_install = false: $(cat "$cfg_vm")"
 grep -qF 'config_dir = "~/.claude-work"' "$cfg_vm" || fail "unrelated profile section clobbered in hub config.toml"
 case "$(ls -l "$cfg_vm")" in -rw-------*) ;; *) fail "hub config.toml must remain mode 600" ;; esac

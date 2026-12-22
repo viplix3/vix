@@ -139,7 +139,7 @@ set_toml_key() {
                 done = 1
             }
         }
-        /^[[:space:]]*\[(\[)?[[:space:]]*[A-Za-z0-9._-]+[[:space:]]*(\])?\][[:space:]]*(#.*)?$/ {
+        /^[[:space:]]*\[(\[)?[[:space:]]*[A-Za-z0-9_-][A-Za-z0-9._"\047 -]*(\])?\][[:space:]]*(#.*)?$/ {
             flush_sec()
             in_sec = ($0 ~ "^[[:space:]]*\\[[[:space:]]*" sec "[[:space:]]*\\][[:space:]]*(#.*)?$")
             print
@@ -171,7 +171,7 @@ toml_is_false() {
     sec="$1"; key="$2"; file="$3"
     [ -f "$file" ] || return 1
     awk -v sec="$sec" -v key="$key" '\''
-        /^[[:space:]]*\[(\[)?[[:space:]]*[A-Za-z0-9._-]+[[:space:]]*(\])?\][[:space:]]*(#.*)?$/ {
+        /^[[:space:]]*\[(\[)?[[:space:]]*[A-Za-z0-9_-][A-Za-z0-9._"\047 -]*(\])?\][[:space:]]*(#.*)?$/ {
             in_sec = ($0 ~ "^[[:space:]]*\\[[[:space:]]*" sec "[[:space:]]*\\][[:space:]]*(#.*)?$")
             next
         }
@@ -207,14 +207,16 @@ systemctl --user disable --now agent-deck-autoupdate.timer 2>/dev/null || true
 if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
     echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
 fi
-systemctl --user restart agent-deck-web.service
+systemctl --user restart agent-deck-web.service || true
 sleep 2
 if ! systemctl --user is-active agent-deck-web.service >/dev/null 2>&1; then
     if [ -f \"\$PREV_BIN\" ]; then
         mv -f \"\$PREV_BIN\" \"\$CUR_BIN\"
         systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
+        echo 'Error: agent-deck-web.service failed to become active after binary update; rolled back binary (config.toml left updated).' >&2
+    else
+        echo 'Error: agent-deck-web.service failed to become active after binary update (no previous binary to roll back).' >&2
     fi
-    echo 'Error: agent-deck-web.service failed to become active after binary update; rolled back.' >&2
     exit 1
 fi
 rm -f \"\$PREV_BIN\"
