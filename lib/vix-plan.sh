@@ -77,6 +77,7 @@ lock_plan() {
                 RECLAIM_FILE=""
                 [ "$reclaimed" -eq 0 ] || continue
             elif [ -f "$reclaim" ]; then
+                # shortcut: stale-reclaim cleanup is best-effort check-then-rm (only reachable if a waiter crashes mid-reclaim without flock).
                 rholder="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
                 if [[ "$rholder" =~ ^[0-9]+$ ]] && ! kill -0 "$rholder" 2>/dev/null; then
                     rholder2="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"

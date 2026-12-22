@@ -272,6 +272,7 @@ blocked $'cat <<EOF\n$(git push origin main)\nEOF'
 blocked $'cat <<EOF\n`git push origin main`\nEOF'
 blocked $'cat <<EOF\n\\\\$(git push origin main)\nEOF'
 blocked $'cat <<EOF\n$\\\n(git push origin main)\nEOF'
+blocked $'cat <<EOF\n$(git pu\\\nsh origin main)\nEOF'
 blocked $'cat <<EOF\n$(echo hi)\nEOF\ngit push origin main'
 blocked "timeout -s KILL 30 git push origin main"
 blocked "sudo -n git push origin main"

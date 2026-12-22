@@ -887,3 +887,18 @@ grep -qF 'TIMER_FAIL_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "ti
 [ "$(grep -c '^SYSTEMCTL --user restart agent-deck-web\.service$' "$SC_LOG")" -ge 2 ] \
     || fail "timer restore failure skipped web-service recovery restart: $(cat "$SC_LOG")"
 rm -rf "$t_preserved_dir"
+
+# (xiv) Inline table (web = { phone_view = true }) fails closed with an explicit actionable error
+printf '#!/usr/bin/env bash\necho INLINE_TBL_GOOD_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf 'web = { phone_view = true }\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+cp "$cfg_vm" "$TMP/inline-cfg.orig"
+inline_err=""
+if inline_err="$(FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" 2>&1)"; then
+    fail "--update-binary must fail closed on inline [web] table"
+fi
+grep -qF 'inline table' <<<"$inline_err" || fail "inline table error should explain the cause: $inline_err"
+grep -qF 'INLINE_TBL_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "inline table failure replaced binary"
+cmp -s "$TMP/inline-cfg.orig" "$cfg_vm" || fail "inline table failure mutated config.toml"

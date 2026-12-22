@@ -931,6 +931,7 @@ legacy_proj_dir="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-upgrad
 legacy_feat_dir="$legacy_proj_dir/features/feat-upgrade-case"
 mkdir -p "$legacy_proj_dir/hosts" "$legacy_feat_dir/hosts"
 printf '# vix Memory (Project)\n\n- legacy project note\n' > "$legacy_proj_dir/PROJECT.md"
+printf -- '- [2026-12-22 01:00Z] legacy host pc-a note\n' > "$legacy_proj_dir/hosts/pc-a.md"
 printf '# vix Memory (Feature)\n\n- legacy feature note\n' > "$legacy_feat_dir/FEATURE.md"
 upg_err="$TMP/upgrade.err"
 upg_paths="$(cd "$UPG_REPO" && "$MEM_BIN" paths 2>"$upg_err")"
@@ -938,13 +939,21 @@ grep -qxF "$legacy_proj_dir/PROJECT.md" <<<"$upg_paths" || fail "upgrade fallbac
 grep -qxF "$legacy_feat_dir/FEATURE.md" <<<"$upg_paths" || fail "upgrade fallback missed legacy FEATURE.md: $upg_paths"
 grep -qF "$legacy_proj_dir/PROJECT.md" "$upg_err" || fail "upgrade fallback did not warn naming legacy PROJECT.md: $(cat "$upg_err")"
 grep -qF "$legacy_feat_dir/FEATURE.md" "$upg_err" || fail "upgrade fallback did not warn naming legacy FEATURE.md: $(cat "$upg_err")"
+if grep -qF "move hosts/*.md" "$upg_err"; then
+    fail "upgrade warning must not advise moving hosts/*.md (could clobber same-host notes): $(cat "$upg_err")"
+fi
+grep -qF "every synced PC" "$upg_err" || fail "upgrade warning should remind removing legacy dir on every synced PC: $(cat "$upg_err")"
 upg_show="$(cd "$UPG_REPO" && "$MEM_BIN" show 2>/dev/null)"
 grep -qF "legacy project note" <<<"$upg_show" || fail "show did not display legacy project note: $upg_show"
 grep -qF "legacy feature note" <<<"$upg_show" || fail "show did not display legacy feature note: $upg_show"
-# Adding new notes preserves visibility of BOTH legacy and new notes until legacy dir is removed
+# Adding new notes under the SAME host-id preserves legacy hosts/pc-a.md intact and shows BOTH legacy and new notes
 add_proj_err="$TMP/add-proj.err"
 (cd "$UPG_REPO" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Migrated project note" >/dev/null 2>"$add_proj_err")
 grep -qF "$legacy_proj_dir/PROJECT.md" "$add_proj_err" || fail "add did not warn about existing legacy PROJECT.md: $(cat "$add_proj_err")"
+if grep -qF "migrate hosts/*.md" "$add_proj_err"; then
+    fail "add warning must not advise moving hosts/*.md: $(cat "$add_proj_err")"
+fi
+grep -qF "legacy host pc-a note" "$legacy_proj_dir/hosts/pc-a.md" || fail "add clobbered legacy same-host file"
 (cd "$UPG_REPO" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "Migrated feature note") >/dev/null 2>&1
 : > "$upg_err"
 upg_both_paths="$(cd "$UPG_REPO" && "$MEM_BIN" paths 2>"$upg_err")"

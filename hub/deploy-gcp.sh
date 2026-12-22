@@ -254,6 +254,7 @@ in_sec = False
 found_sec = False
 sec_insert_idx = None
 root_dotted_idx = None
+inline_table_seen = False
 replace_span = None
 replace_line = None
 
@@ -284,12 +285,18 @@ for start, end in stmts:
             break
     elif in_root and sec in parsed and isinstance(parsed[sec], dict):
         rhs = stmt_text.split("=", 1)[1].lstrip() if "=" in stmt_text else ""
-        if not rhs.startswith("{"):
+        if rhs.startswith("{"):
+            inline_table_seen = True
+        else:
             root_dotted_idx = end
             if key in parsed[sec] and len(parsed) == 1 and len(parsed[sec]) == 1:
                 replace_span = (start, end)
                 replace_line = f"{sec}.{key} = {val}\n"
                 break
+
+if replace_span is None and not found_sec and root_dotted_idx is None and inline_table_seen:
+    sys.stderr.write(f"Error: [{sec}] in {path} is defined as an inline table ({sec} = {{ ... }}); convert it to a standard [{sec}] table before updating.\n")
+    sys.exit(1)
 
 new_lines = list(lines)
 if replace_span is not None:

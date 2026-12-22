@@ -308,6 +308,7 @@ with_tier_lock() {
                 fi
                 rm -f "$reclaim" 2>/dev/null || true
             elif [ -f "$reclaim" ]; then
+                # shortcut: stale-reclaim cleanup is best-effort check-then-rm (only reachable if a waiter crashes mid-reclaim without flock).
                 rpid="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
                 if [[ "$rpid" =~ ^[0-9]+$ ]] && ! kill -0 "$rpid" 2>/dev/null; then
                     rpid2="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
@@ -681,7 +682,7 @@ cmd_add() {
         legacy_check="${MEM_ROOT}/${profile}/${legacy_slug}/PROJECT.md"
     fi
     if [ -n "$legacy_check" ]; then
-        echo "warn: legacy unhashed memory still exists at ${legacy_check}; it stays readable alongside ${tier_dir}/${out_name} until you migrate hosts/*.md and remove the legacy dir" >&2
+        echo "warn: legacy unhashed memory still exists at ${legacy_check}; it stays readable alongside ${tier_dir}/${out_name}. Re-save needed notes with 'vix memory add' and remove the legacy dir on every synced PC to finish migrating" >&2
     fi
 }
 
@@ -724,7 +725,7 @@ cmd_paths() {
         if [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ]; then
             legacy_proj="${MEM_ROOT}/${profile}/${legacy_slug}/PROJECT.md"
             if [ -s "$legacy_proj" ]; then
-                echo "warn: reading legacy unhashed memory at ${legacy_proj}; move hosts/*.md into ${MEM_ROOT}/${profile}/${slug}/hosts/ (or re-save notes) and remove the legacy dir to migrate" >&2
+                echo "warn: reading legacy unhashed memory at ${legacy_proj}; re-save needed notes with 'vix memory add' and remove the legacy dir on every synced PC to finish migrating" >&2
                 printf '%s\n' "$legacy_proj"
             fi
         fi
@@ -761,7 +762,7 @@ cmd_paths() {
                 fi
             fi
             if [ -n "$legacy_feat" ]; then
-                echo "warn: reading legacy unhashed feature memory at ${legacy_feat}; move hosts/*.md into ${MEM_ROOT}/${profile}/${slug}/features/${fslug}/hosts/ (or re-save notes) and remove the legacy dir to migrate" >&2
+                echo "warn: reading legacy unhashed feature memory at ${legacy_feat}; re-save needed notes with 'vix memory add --feature' and remove the legacy dir on every synced PC to finish migrating" >&2
                 printf '%s\n' "$legacy_feat"
             fi
         fi
@@ -1153,6 +1154,7 @@ with_tier_lock() {
                 esac
                 rm -f "$_wtl_reclaim" 2>/dev/null || true
             elif [ -f "$_wtl_reclaim" ]; then
+                # shortcut: stale-reclaim cleanup is best-effort check-then-rm (only reachable if a waiter crashes mid-reclaim without flock).
                 _wtl_rpid="$(tr -d '[:space:]' 2>/dev/null < "$_wtl_reclaim" || true)"
                 case "$_wtl_rpid" in
                     ''|*[!0-9]*) ;;

@@ -23,7 +23,8 @@ if ! cmd="$(printf '%s' "$input" | jq -r 'select(.tool_name == "Bash") | .tool_i
     echo "Blocked by vix tool-guard: could not parse the tool call (invalid JSON, or jq is missing)." >&2
     exit 2
 fi
-case "$cmd" in
+prefilter="${cmd//\\$'\n'/}"
+case "$prefilter" in
     *push*|*personal*) ;;
     *) exit 0 ;;
 esac
