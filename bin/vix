@@ -9,9 +9,9 @@ CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
 
-# VIX_WORK_* and AGENT_CTL_WORK_* are the legacy names for the same settings.
-AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${VIX_WORK_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}}"
-AUTO_PROFILE="${VIX_AUTO_PROFILE:-${VIX_WORK_ACCOUNT:-${AGENT_CTL_WORK_ACCOUNT:-work}}}"
+# AGENT_CTL_WORK_* are the legacy names from pre-rename agent-ctl/config.env.
+AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
+AUTO_PROFILE="${VIX_AUTO_PROFILE:-${AGENT_CTL_WORK_ACCOUNT:-work}}"
 
 usage() {
     cat <<'EOF'
