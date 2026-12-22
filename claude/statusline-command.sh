@@ -80,6 +80,7 @@ if [ -n "$cwd" ] && git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&
     fi
 fi
 
+bg_ctx="" fg_ctx="" bg_5h="" fg_5h="" bg_7d="" fg_7d=""
 if [ -n "$used_pct" ]; then
     pct_int=$(printf '%.0f' "$used_pct")
     pct_color "$pct_int" bg_ctx fg_ctx
