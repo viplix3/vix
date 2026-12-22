@@ -31,6 +31,12 @@ Usage:
   vix memory sync [--peer <user@host> ...] [--dry-run]      P2P rsync across Tailscale PCs
   vix memory rebuild                                        Recompile PROJECT.md / FEATURE.md
   vix memory enable-sync | disable-sync                     Install/remove 5m P2P sync timer
+
+Settings (~/.config/vix/memory.env, mode 600):
+  VIX_MEMORY_SYNC_PROFILES  Comma/space-separated profiles allowed to sync (set on every PC)
+  VIX_MEMORY_DIR            Override memory root (default: ~/.local/state/vix/memory)
+  VIX_MEMORY_PEERS          Explicit space/comma-separated peer list (default: Tailscale auto)
+  VIX_HOST_ID               Explicit per-machine host ID (default: persisted in ~/.config/vix/host-id)
 EOF
 }
 
@@ -204,7 +210,7 @@ rebuild_all() {
         else
             compile_tier "$parent" "PROJECT.md" "Project: $(basename "$parent")"
         fi
-    done < <(find "$MEM_ROOT" -type d -name hosts -print0)
+    done < <(find "${MEM_ROOT%/}/" -type d -name hosts -print0)
 }
 
 find_tailscale() {
@@ -312,35 +318,40 @@ validate_peer() {
         return 1
     fi
     local host_part="${target##*@}"
-    local lower_host
+    local lower_host resolved_host="" check_host
     lower_host="$(printf '%s' "$host_part" | tr '[:upper:]' '[:lower:]')"
     lower_host="${lower_host%.}"
-    if [[ "$lower_host" =~ ^[0-9]+(\.[0-9]+)*$ ]] || [[ "$lower_host" =~ ^0x[0-9a-f]+(\.[0-9a-fx]+)*$ ]]; then
-        echo "Error: refusing raw IP peer '${target}'; use Tailscale MagicDNS hostname so hub/user checks apply." >&2
-        return 1
+    if command -v ssh >/dev/null 2>&1; then
+        resolved_host="$(ssh -G "$target" 2>/dev/null | awk '$1 == "hostname" { print tolower($2); exit }' || true)"
+        resolved_host="${resolved_host%.}"
     fi
-    local hub_rc=0
-    is_hub_host "$lower_host" || hub_rc=$?
-    if [ "$hub_rc" -eq 2 ]; then
-        return 1
-    elif [ "$hub_rc" -eq 0 ]; then
-        echo "Error: refusing to sync private memory to cloud hub '${target}' (P2P user PCs only)." >&2
-        return 1
-    fi
+    for check_host in "$lower_host" "$resolved_host"; do
+        [ -n "$check_host" ] || continue
+        if [[ "$check_host" =~ ^[0-9]+(\.[0-9]+)*$ ]] || [[ "$check_host" =~ ^0x[0-9a-f]+(\.[0-9a-fx]+)*$ ]]; then
+            echo "Error: refusing raw IP peer '${target}'; use Tailscale MagicDNS hostname so hub/user checks apply." >&2
+            return 1
+        fi
+        local hub_rc=0
+        is_hub_host "$check_host" || hub_rc=$?
+        if [ "$hub_rc" -eq 2 ]; then
+            return 1
+        elif [ "$hub_rc" -eq 0 ]; then
+            echo "Error: refusing to sync private memory to cloud hub '${target}' (P2P user PCs only)." >&2
+            return 1
+        fi
+    done
 }
 
 cmd_add() {
     local profile_arg="" use_feature=0 feature_arg="" note=""
+    local pos=() feat_pos_idx=-1
     while [ "$#" -gt 0 ]; do
         case "$1" in
             -p|--profile) profile_arg="${2:?$1 requires a value}"; shift ;;
             --feature)
                 use_feature=1
-                if { [ -n "$note" ] && [ "$#" -ge 2 ]; } || [ "$#" -gt 2 ]; then
-                    if [[ "${2:-}" != -* ]]; then
-                        feature_arg="$2"
-                        shift
-                    fi
+                if [ "$#" -ge 2 ] && [[ "${2:-}" != -* ]]; then
+                    feat_pos_idx="${#pos[@]}"
                 fi
                 ;;
             --feature=*)
@@ -349,10 +360,23 @@ cmd_add() {
                 ;;
             -h|--help) usage; return 0 ;;
             -*) echo "Unknown option: $1" >&2; return 1 ;;
-            *) note="${note:+${note} }$1" ;;
+            *) pos+=("$1") ;;
         esac
         shift
     done
+    if [ "$use_feature" -eq 1 ] && [ -z "$feature_arg" ] && [ "$feat_pos_idx" -ge 0 ] && [ "${#pos[@]}" -ge 2 ]; then
+        feature_arg="${pos[$feat_pos_idx]}"
+        local idx
+        for idx in "${!pos[@]}"; do
+            [ "$idx" -eq "$feat_pos_idx" ] && continue
+            note="${note:+${note} }${pos[$idx]}"
+        done
+    else
+        local word
+        for word in "${pos[@]}"; do
+            note="${note:+${note} }${word}"
+        done
+    fi
     [ -n "$note" ] || { echo "Error: memory note cannot be empty." >&2; return 1; }
     if grep -Eq "$SECRET_PATTERN" <<< "$note"; then
         echo "Error: refusing to store potential secret or private key in memory." >&2
@@ -540,19 +564,22 @@ cmd_sync() {
     mkdir -p "$MEM_ROOT"
     chmod 700 "$MEM_ROOT"
 
-    local synced=0 failed=0
+    local synced=0 failed=0 peer_idx=0
     local ssh_cmd="ssh -o BatchMode=yes -o ConnectTimeout=8"
+    SYNC_TMP="$(mktemp -d)"
+    trap 'rm -rf "${SYNC_TMP:-}"' EXIT
 
     for peer in "${peers[@]}"; do
+        peer_idx=$((peer_idx + 1))
         if [ "$dry_run" -eq 1 ]; then
             echo "DRY-RUN P2P sync: ${peer} (host_id=${hid}, root=${MEM_ROOT})"
             continue
         fi
         # Resolve remote absolute memory path over SSH first (modern rsync escapes $ in remote paths).
-        # Honors peer's ~/.config/vix/memory.env VIX_MEMORY_DIR when configured.
+        # Uses POSIX '.' (dash-safe) and reads config files in the same order as local commands.
         local remote_mem
         if ! remote_mem="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" \
-            'cfg="${XDG_CONFIG_HOME:-$HOME/.config}/vix/memory.env"; [ -f "$cfg" ] && source "$cfg"; d="${VIX_MEMORY_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/vix/memory}"; mkdir -p -m 700 "$d" && cd -P "$d" && pwd' 2>/dev/null)"; then
+            'cfg="${XDG_CONFIG_HOME:-$HOME/.config}"; [ -f "$cfg/agent-ctl/config.env" ] && . "$cfg/agent-ctl/config.env"; [ -f "$cfg/vix/config.env" ] && . "$cfg/vix/config.env"; [ -f "$cfg/vix/memory.env" ] && . "$cfg/vix/memory.env"; d="${VIX_MEMORY_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/vix/memory}"; mkdir -p -m 700 "$d" && cd -P "$d" && pwd' 2>/dev/null)"; then
             echo "warn: could not reach peer ${peer}; skipping" >&2
             failed=$((failed + 1))
             continue
@@ -565,12 +592,15 @@ cmd_sync() {
         fi
 
         local pull_args=(-rlptDz --no-links --update --prune-empty-dirs "--chmod=D700,F600" "--exclude=hosts/${hid}.md")
+        local stage_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=D700,F600")
         local push_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=D700,F600")
         if [ "${#profile_filters[@]}" -gt 0 ]; then
             pull_args+=("${profile_filters[@]}" "--exclude=/*/")
+            stage_args+=("${profile_filters[@]}" "--exclude=/*/")
             push_args+=("${profile_filters[@]}" "--exclude=/*/")
         fi
         pull_args+=(--include='*/' --include='hosts/' --include='hosts/*.md' --exclude='*' -e "$ssh_cmd")
+        stage_args+=(--include='*/' --include='hosts/' "--include=hosts/${hid}.md" --exclude='*' -e "$ssh_cmd")
         push_args+=(--include='*/' --include='hosts/' "--include=hosts/${hid}.md" --exclude='*' -e "$ssh_cmd")
 
         if ! rsync "${pull_args[@]}" "${peer}:${remote_mem}/" "${MEM_ROOT}/"; then
@@ -578,6 +608,48 @@ cmd_sync() {
             failed=$((failed + 1))
             continue
         fi
+
+        # Guard against destroying our own host history on the peer (e.g. wiped local store or cloned host-id).
+        local stage_dir="${SYNC_TMP}/peer-${peer_idx}"
+        mkdir -p "$stage_dir"
+        chmod 700 "$stage_dir"
+        if ! rsync "${stage_args[@]}" "${peer}:${remote_mem}/" "${stage_dir}/"; then
+            echo "warn: could not inspect remote own-host history on ${peer}; skipping push" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+        local push_blocked=0 rf rel lf remote_bytes local_bytes
+        while IFS= read -r -d '' rf; do
+            [ -f "$rf" ] && [ ! -L "$rf" ] || continue
+            rel="${rf#"${stage_dir}/"}"
+            lf="${MEM_ROOT}/${rel}"
+            if [ ! -f "$lf" ]; then
+                mkdir -p "$(dirname "$lf")"
+                chmod 700 "$(dirname "$lf")"
+                cp "$rf" "$lf"
+                chmod 600 "$lf"
+                echo "Restored missing local host history ${rel} from ${peer}"
+            else
+                remote_bytes="$(wc -c < "$rf" | tr -d '[:space:]')"
+                local_bytes="$(wc -c < "$lf" | tr -d '[:space:]')"
+                if [ "$local_bytes" -lt "$remote_bytes" ]; then
+                    echo "warn: refusing to overwrite ${rel} on ${peer} (peer has longer history for host '${hid}')" >&2
+                    push_blocked=1
+                    break
+                fi
+                head -c "$remote_bytes" "$lf" > "${stage_dir}/.prefix"
+                if ! cmp -s "$rf" "${stage_dir}/.prefix"; then
+                    echo "warn: refusing to overwrite ${rel} on ${peer} (local and peer histories diverged for host '${hid}')" >&2
+                    push_blocked=1
+                    break
+                fi
+            fi
+        done < <(find "${stage_dir}/" -type f -name "${hid}.md" -print0)
+        if [ "$push_blocked" -eq 1 ]; then
+            failed=$((failed + 1))
+            continue
+        fi
+
         if ! rsync "${push_args[@]}" "${MEM_ROOT}/" "${peer}:${remote_mem}/"; then
             echo "warn: push to ${peer} failed" >&2
             failed=$((failed + 1))
@@ -594,11 +666,39 @@ cmd_sync() {
     fi
 }
 
+check_unpersisted_timer_env() {
+    local var cur persisted missing=()
+    for var in VIX_MEMORY_SYNC_PROFILES VIX_MEMORY_DIR VIX_MEMORY_PEERS VIX_HOST_ID; do
+        cur="${!var:-}"
+        [ -n "$cur" ] || continue
+        persisted="$(
+            unset VIX_MEMORY_SYNC_PROFILES VIX_MEMORY_DIR VIX_MEMORY_PEERS VIX_HOST_ID
+            # shellcheck disable=SC1090,SC1091
+            [ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
+            # shellcheck disable=SC1090,SC1091
+            [ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
+            # shellcheck disable=SC1090,SC1091
+            [ -f "${CFG_BASE}/vix/memory.env" ] && source "${CFG_BASE}/vix/memory.env"
+            printf '%s' "${!var:-}"
+        )"
+        if [ "$cur" != "$persisted" ]; then
+            missing+=("$var")
+        fi
+    done
+    if [ "${#missing[@]}" -gt 0 ]; then
+        echo "Error: the following settings are set in your shell environment but not persisted in ${CFG_BASE}/vix/memory.env: ${missing[*]}" >&2
+        echo "Background timers do not inherit shell variables. Save them in ${CFG_BASE}/vix/memory.env (chmod 600) before running 'vix memory enable-sync'." >&2
+        return 1
+    fi
+}
+
 cmd_timer() {
     local mode="$1"
     local self_path
     self_path="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+    local timer_path="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
     if [ "$mode" = "enable" ]; then
+        check_unpersisted_timer_env || return 1
         if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
             local udir="$HOME/.config/systemd/user"
             mkdir -p "$udir"
@@ -608,6 +708,7 @@ Description=Pure P2P Tailscale memory sync for vix
 
 [Service]
 Type=oneshot
+Environment=PATH=${timer_path}
 ExecStart=${self_path} sync
 EOF
             cat > "$udir/vix-memory-sync.timer" <<'EOF'
@@ -627,7 +728,7 @@ EOF
             echo "Enabled systemd user timer: vix-memory-sync.timer (pure P2P, every 5m)"
         elif command -v crontab >/dev/null 2>&1; then
             local marker="# vix-memory-sync"
-            local line="*/5 * * * * ${self_path} sync ${marker}"
+            local line="*/5 * * * * PATH=${timer_path} ${self_path} sync ${marker}"
             local existing
             existing="$(crontab -l 2>/dev/null | grep -vF "$marker" || true)"
             if [ -n "$existing" ]; then

@@ -85,11 +85,13 @@ paths_feat="$(cd "$HOME/dev/work/corp-app" && "$MEM_BIN" paths)"
 assert_eq "$paths_feat" "${work_proj}
 ${work_feat}" "paths on feature branch must return PROJECT.md then FEATURE.md"
 
-# Trailing --feature <name> after the note writes to that explicit feature
+# Trailing --feature <name> after the note AND --feature "note" -p <profile> both parse cleanly
 (cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Trailing flag note" --feature trail-feat) >/dev/null
 trail_feat="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/features/trail-feat/FEATURE.md"
 [ -f "$trail_feat" ] || fail "trailing --feature <name> did not create FEATURE.md"
 grep -qF "Trailing flag note" "$trail_feat" || fail "trailing --feature <name> note missing"
+(cd "$HOME/dev/work/corp-app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "Option after note" -p work) >/dev/null
+grep -qF "Option after note" "$work_feat" || fail "add --feature 'note' -p work misparsed note as feature name"
 
 # External linked worktree of a work repo must still isolate memory under 'work' profile
 git -C "$HOME/dev/work/corp-app" config user.name t
@@ -226,8 +228,9 @@ PC_B_MEM="$TMP/pc-b-mem"
 mkdir -p "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts"
 printf -- '- [2026-12-22 07:00Z] Remote note from pc-b\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
 chmod 644 "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
-# Seed a stale copy of pc-a.md on pc-b to confirm pull NEVER overwrites existing local host file
-printf -- '- [2026-12-22 06:00Z] STALE pc-a note\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+# Seed pc-a's earlier prefix on pc-b so normal append-only sync succeeds and advances pc-b
+cp "$host_a_file" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Second pc-a note") >/dev/null
 
 # Seed a symlink on pc-b to confirm sync ignores symlinks (--no-links) and compile_tier skips symlinks
 ln -s /etc/hosts "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/evil-link.md"
@@ -237,6 +240,14 @@ ln -s /etc/hosts "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp
 cat > "$STUB_BIN/ssh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "${1:-}" = "-G" ]; then
+    h="${2##*@}"
+    case "$h" in
+        hub-alias) echo "hostname my-custom-hub.tailnet.ts.net" ;;
+        *)         echo "hostname $h" ;;
+    esac
+    exit 0
+fi
 echo "SSH_CALLED" >> "$TMP/ssh.log"
 mkdir -p -m 700 "$FAKE_REMOTE_MEM"
 printf '%s\n' "$FAKE_REMOTE_MEM"
@@ -272,6 +283,12 @@ exec /usr/bin/rsync "${args[@]}"
 EOF
 chmod +x "$STUB_BIN/ssh" "$STUB_BIN/rsync"
 
+# SSH alias whose resolved HostName is a configured hub must be refused
+if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
+    "$MEM_BIN" sync --peer "hub-alias" --dry-run >/dev/null 2>&1; then
+    fail "sync must refuse SSH alias resolving to a hub hostname"
+fi
+
 # Validate ALL peers before syncing ANY peer (second peer is a hub -> zero SSH calls made!)
 : > "$TMP/ssh.log"
 if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
@@ -284,8 +301,9 @@ fi
 TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
     env -u USER "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
 
-# After sync: pc-a has BOTH notes compiled, pulled file is mode 600, local pc-a.md was NOT overwritten, pc-b received pc-a.md
+# After sync: pc-a has BOTH notes compiled, pulled file is mode 600, pc-b received second pc-a note
 grep -qF "Use strict bash everywhere" "$proj_file" || fail "pc-a lost its own note after sync"
+grep -qF "Second pc-a note" "$proj_file" || fail "pc-a lost its second note after sync"
 grep -qF "Remote note from pc-b" "$proj_file" || fail "pc-a did not merge pc-b note after sync"
 if grep -qF "evil-link" "$proj_file" || grep -qF "local-link" "$proj_file"; then
     fail "memory compile or sync followed a symlink"
@@ -293,15 +311,34 @@ fi
 [ ! -e "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/evil-link.md" ] \
     || fail "rsync pulled a symlink from remote peer"
 case "$(ls -l "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-b.md")" in -rw-------*) ;; *) fail "pulled host file must be mode 600" ;; esac
-if grep -qF "STALE pc-a note" "$host_a_file"; then
-    fail "pull overwrote existing local host file hosts/pc-a.md"
-fi
-grep -qF "Use strict bash everywhere" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" \
+grep -qF "Second pc-a note" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" \
     || fail "push did not propagate pc-a.md to pc-b"
 # Profile filter kept 'work' profile strictly off the personal-only peer
 if [ -d "$PC_B_MEM/work" ]; then
     fail "VIX_MEMORY_SYNC_PROFILES=default leaked work profile to peer"
 fi
+
+# 6b. Data-loss protection: if peer has a LONGER/diverged copy of hosts/pc-a.md, sync must refuse push and preserve peer history!
+printf -- '- [2026-12-22 08:00Z] Precious peer history line\n' >> "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null 2>&1; then
+    fail "sync must refuse push when peer has longer own-host history"
+fi
+grep -qF "Precious peer history line" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" \
+    || fail "sync destroyed peer's longer own-host history"
+
+# 6c. Recovery: if local hosts/pc-a.md is wiped, sync restores it from peer instead of losing it
+rm -f "$host_a_file"
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
+grep -qF "Precious peer history line" "$host_a_file" || fail "sync did not restore missing local own-host history from peer"
+grep -qF "Precious peer history line" "$proj_file" || fail "restored history not recompiled into PROJECT.md"
+
+# 6d. Symlinked VIX_MEMORY_DIR still rebuilds PROJECT.md cleanly
+ln -s "$XDG_STATE_HOME/vix/memory" "$TMP/mem-symlink"
+rm -f "$proj_file"
+VIX_MEMORY_DIR="$TMP/mem-symlink" "$MEM_BIN" rebuild
+[ -s "$proj_file" ] || fail "rebuild did not descend into symlinked VIX_MEMORY_DIR"
 
 # 7. Repo with NO origin remote shares the exact same slug and PROJECT.md across linked worktrees
 NOREMOTE="$HOME/personal/no-remote"
@@ -336,7 +373,7 @@ if grep -qF "FEATURE.md" <<<"$main_override"; then
     fail "paths --branch main on a feature branch must not include FEATURE.md: $main_override"
 fi
 
-# 10. enable-sync / disable-sync: stubbed systemd and crontab idempotency & cleanup
+# 10. enable-sync / disable-sync: refuses unpersisted env-only sync settings; stubbed systemd and crontab idempotency & PATH
 SYSD_BIN="$TMP/sysd-bin"
 mkdir -p "$SYSD_BIN"
 cat > "$SYSD_BIN/systemctl" <<'EOF'
@@ -346,10 +383,16 @@ echo "SYSTEMCTL $*" >> "$TMP/timer.log"
 exit 0
 EOF
 chmod +x "$SYSD_BIN/systemctl"
+if TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="default" "$MEM_BIN" enable-sync >/dev/null 2>&1; then
+    fail "enable-sync must refuse when VIX_MEMORY_SYNC_PROFILES is only set in shell env and not persisted in memory.env"
+fi
+printf 'VIX_MEMORY_SYNC_PROFILES="default"\n' > "$XDG_CONFIG_HOME/vix/memory.env"
+chmod 600 "$XDG_CONFIG_HOME/vix/memory.env"
 : > "$TMP/timer.log"
-TMP="$TMP" PATH="$SYSD_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null
+TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="default" "$MEM_BIN" enable-sync >/dev/null
 [ -f "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync did not write systemd timer"
 [ -f "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "enable-sync did not write systemd service"
+grep -qF 'Environment=PATH=' "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing PATH"
 TMP="$TMP" PATH="$SYSD_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "disable-sync did not remove systemd timer"
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "disable-sync did not remove systemd service"
@@ -375,7 +418,9 @@ chmod +x "$CRON_BIN/systemctl" "$CRON_BIN/crontab"
 TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null
 TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null
 assert_eq "$(grep -c '# vix-memory-sync' "$TMP/fake-crontab")" "1" "enable-sync cron must be idempotent"
+grep -qF 'PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin' "$TMP/fake-crontab" || fail "cron job missing explicit PATH"
 grep -qF '/usr/local/bin/other-job' "$TMP/fake-crontab" || fail "enable-sync clobbered unrelated cron job"
 TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
 assert_eq "$(grep -c '# vix-memory-sync' "$TMP/fake-crontab" || true)" "0" "disable-sync did not remove cron job"
 grep -qF '/usr/local/bin/other-job' "$TMP/fake-crontab" || fail "disable-sync clobbered unrelated cron job"
+rm -f "$XDG_CONFIG_HOME/vix/memory.env"
