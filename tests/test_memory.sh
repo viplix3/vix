@@ -243,8 +243,9 @@ set -euo pipefail
 if [ "${1:-}" = "-G" ]; then
     h="${2##*@}"
     case "$h" in
-        hub-alias) echo "hostname my-custom-hub.tailnet.ts.net" ;;
-        *)         echo "hostname $h" ;;
+        hub-alias)  echo "hostname my-custom-hub.tailnet.ts.net" ;;
+        ipv6-alias) echo "hostname fd7a:115c:a1e0::1" ;;
+        *)          echo "hostname $h" ;;
     esac
     exit 0
 fi
@@ -267,6 +268,10 @@ for a in "$@"; do
         continue
     fi
     case "$a" in
+        --chmod=*[0-7]*)
+            echo "stub rsync: numeric --chmod is unsupported on stock macOS rsync 2.6.9: $a" >&2
+            exit 2
+            ;;
         *:*'$'*)
             echo "stub rsync: remote path must be pre-resolved absolute path without $: $a" >&2
             exit 2
@@ -283,11 +288,13 @@ exec /usr/bin/rsync "${args[@]}"
 EOF
 chmod +x "$STUB_BIN/ssh" "$STUB_BIN/rsync"
 
-# SSH alias whose resolved HostName is a configured hub must be refused
-if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
-    "$MEM_BIN" sync --peer "hub-alias" --dry-run >/dev/null 2>&1; then
-    fail "sync must refuse SSH alias resolving to a hub hostname"
-fi
+# SSH aliases resolving to a configured hub OR an IPv6 literal must be refused
+for bad_alias in hub-alias ipv6-alias; do
+    if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
+        "$MEM_BIN" sync --peer "$bad_alias" --dry-run >/dev/null 2>&1; then
+        fail "sync must refuse SSH alias '$bad_alias'"
+    fi
+done
 
 # Validate ALL peers before syncing ANY peer (second peer is a hub -> zero SSH calls made!)
 : > "$TMP/ssh.log"
@@ -297,9 +304,25 @@ if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
 fi
 [ ! -s "$TMP/ssh.log" ] || fail "sync contacted first peer before validating all peers"
 
-# Sync works even when USER is unset (cron environment)
-TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+# Safe default (VIX_MEMORY_SYNC_PROFILES unset) AND caller env overriding memory.env both keep 'work' off peer;
+# also verifies a third host's longer local file (pc-c.md) is preserved when peer has an older prefix.
+mkdir -p "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts"
+printf -- '- [2026-12-22 05:00Z] pc-c line 1\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-c.md"
+printf -- '- [2026-12-22 05:00Z] pc-c line 1\n- [2026-12-22 05:30Z] pc-c line 2\n' \
+    > "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-c.md"
+# Unset VIX_MEMORY_SYNC_PROFILES must still exclude work by default!
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" \
     env -u USER "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
+[ ! -d "$PC_B_MEM/work" ] || fail "default sync with VIX_MEMORY_SYNC_PROFILES unset leaked work profile to peer"
+grep -qF "pc-c line 2" "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-c.md" \
+    || fail "sync truncated longer local third-host file pc-c.md with peer's older prefix"
+# Explicit caller env VIX_MEMORY_SYNC_PROFILES=default overrides persisted memory.env containing default,work
+printf 'VIX_MEMORY_SYNC_PROFILES="default,work"\n' > "$XDG_CONFIG_HOME/vix/memory.env"
+chmod 600 "$XDG_CONFIG_HOME/vix/memory.env"
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
+[ ! -d "$PC_B_MEM/work" ] || fail "memory.env overrode caller's VIX_MEMORY_SYNC_PROFILES=default and leaked work"
+rm -f "$XDG_CONFIG_HOME/vix/memory.env"
 
 # After sync: pc-a has BOTH notes compiled, pulled file is mode 600, pc-b received second pc-a note
 grep -qF "Use strict bash everywhere" "$proj_file" || fail "pc-a lost its own note after sync"
@@ -468,4 +491,27 @@ grep -qF '/usr/local/bin/other-job' "$TMP/fake-crontab" || fail "enable-sync clo
 TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
 assert_eq "$(grep -c '# vix-memory-sync' "$TMP/fake-crontab" || true)" "0" "disable-sync did not remove cron job"
 grep -qF '/usr/local/bin/other-job' "$TMP/fake-crontab" || fail "disable-sync clobbered unrelated cron job"
+
+# Failing crontab -l (transient read error, not 'no crontab for') must abort enable-sync without overwriting crontab
+BADCRON_BIN="$TMP/badcron-bin"
+mkdir -p "$BADCRON_BIN"
+cat > "$BADCRON_BIN/systemctl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+cat > "$BADCRON_BIN/crontab" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "-l" ]; then
+    echo "crontab: permission denied" >&2
+    exit 1
+fi
+touch "$TMP/badcron-wrote"
+exit 1
+EOF
+chmod +x "$BADCRON_BIN/systemctl" "$BADCRON_BIN/crontab"
+if TMP="$TMP" PATH="$BADCRON_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null 2>&1; then
+    fail "enable-sync must refuse to overwrite crontab when crontab -l fails with an error"
+fi
+[ ! -e "$TMP/badcron-wrote" ] || fail "enable-sync wrote crontab despite crontab -l failure"
 rm -f "$XDG_CONFIG_HOME/vix/memory.env"

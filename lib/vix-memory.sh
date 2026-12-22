@@ -7,12 +7,24 @@ umask 077
 
 CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
 STATE_BASE="${XDG_STATE_HOME:-$HOME/.local/state}"
+_ENV_MEM_DIR="${VIX_MEMORY_DIR:-}"
+_ENV_MEM_PEERS="${VIX_MEMORY_PEERS:-}"
+_ENV_MEM_PROFILES="${VIX_MEMORY_SYNC_PROFILES:-}"
+_ENV_HOST_ID="${VIX_HOST_ID:-}"
+_ENV_AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-}"
+_ENV_AUTO_PROF="${VIX_AUTO_PROFILE:-}"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/vix/memory.env" ] && source "${CFG_BASE}/vix/memory.env"
+[ -n "$_ENV_MEM_DIR" ] && VIX_MEMORY_DIR="$_ENV_MEM_DIR"
+[ -n "$_ENV_MEM_PEERS" ] && VIX_MEMORY_PEERS="$_ENV_MEM_PEERS"
+[ -n "$_ENV_MEM_PROFILES" ] && VIX_MEMORY_SYNC_PROFILES="$_ENV_MEM_PROFILES"
+[ -n "$_ENV_HOST_ID" ] && VIX_HOST_ID="$_ENV_HOST_ID"
+[ -n "$_ENV_AUTO_DIR" ] && VIX_AUTO_PROFILE_DIR="$_ENV_AUTO_DIR"
+[ -n "$_ENV_AUTO_PROF" ] && VIX_AUTO_PROFILE="$_ENV_AUTO_PROF"
 
 MEM_ROOT="${VIX_MEMORY_DIR:-${STATE_BASE}/vix/memory}"
 AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
@@ -33,7 +45,8 @@ Usage:
   vix memory enable-sync | disable-sync                     Install/remove 5m P2P sync timer
 
 Settings (~/.config/vix/memory.env, mode 600):
-  VIX_MEMORY_SYNC_PROFILES  Comma/space-separated profiles allowed to sync (set on every PC)
+  VIX_MEMORY_SYNC_PROFILES  Comma/space-separated profiles allowed to sync (default: all except
+                            VIX_AUTO_PROFILE; list it explicitly on every work PC to sync work)
   VIX_MEMORY_DIR            Override memory root (default: ~/.local/state/vix/memory)
   VIX_MEMORY_PEERS          Explicit space/comma-separated peer list (default: Tailscale auto)
   VIX_HOST_ID               Explicit per-machine host ID (default: persisted in ~/.config/vix/host-id)
@@ -327,7 +340,9 @@ validate_peer() {
     fi
     for check_host in "$lower_host" "$resolved_host"; do
         [ -n "$check_host" ] || continue
-        if [[ "$check_host" =~ ^[0-9]+(\.[0-9]+)*$ ]] || [[ "$check_host" =~ ^0x[0-9a-f]+(\.[0-9a-fx]+)*$ ]]; then
+        if [[ "$check_host" == *:* ]] \
+            || [[ "$check_host" =~ ^[0-9]+(\.[0-9]+)*$ ]] \
+            || [[ "$check_host" =~ ^0x[0-9a-f]+(\.[0-9a-fx]+)*$ ]]; then
             echo "Error: refusing raw IP peer '${target}'; use Tailscale MagicDNS hostname so hub/user checks apply." >&2
             return 1
         fi
@@ -608,11 +623,15 @@ cmd_sync() {
             continue
         fi
 
-        local stage_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=D700,F600")
-        local push_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=D700,F600")
+        local stage_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=Du=rwx,Dgo-rwx,Fu=rw,Fgo-rwx")
+        local push_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=Du=rwx,Dgo-rwx,Fu=rw,Fgo-rwx")
         if [ "${#profile_filters[@]}" -gt 0 ]; then
             stage_args+=("${profile_filters[@]}" "--exclude=/*/")
             push_args+=("${profile_filters[@]}" "--exclude=/*/")
+        elif [ -n "$AUTO_PROFILE" ]; then
+            # Safe default: never sync the work/auto profile unless explicitly listed in VIX_MEMORY_SYNC_PROFILES.
+            stage_args+=("--exclude=/${AUTO_PROFILE}/")
+            push_args+=("--exclude=/${AUTO_PROFILE}/")
         fi
         stage_args+=(--include='*/' --include='hosts/' --include='hosts/*.md' --exclude='*' -e "$ssh_cmd")
         push_args+=(--include='*/' --include='hosts/' "--include=hosts/${hid}.md" --exclude='*' -e "$ssh_cmd")
@@ -754,8 +773,21 @@ EOF
         elif command -v crontab >/dev/null 2>&1; then
             local marker="# vix-memory-sync"
             local line="*/5 * * * * PATH=${timer_path} XDG_CONFIG_HOME='${CFG_BASE}' XDG_STATE_HOME='${STATE_BASE}' '${self_path}' sync ${marker}"
-            local existing
-            existing="$(crontab -l 2>/dev/null | grep -vF "$marker" || true)"
+            local cur_cron="" cron_rc=0 existing=""
+            cur_cron="$(crontab -l 2>&1)" || cron_rc=$?
+            if [ "$cron_rc" -eq 0 ]; then
+                existing="$(grep -vF "$marker" <<<"$cur_cron" || true)"
+            else
+                local lower_err
+                lower_err="$(printf '%s' "$cur_cron" | tr '[:upper:]' '[:lower:]')"
+                case "$lower_err" in
+                    *"no crontab for"*) existing="" ;;
+                    *)
+                        echo "Error: could not read existing crontab (${cur_cron}); refusing to overwrite." >&2
+                        return 1
+                        ;;
+                esac
+            fi
             if [ -n "$existing" ]; then
                 printf '%s\n%s\n' "$existing" "$line" | crontab -
             else
