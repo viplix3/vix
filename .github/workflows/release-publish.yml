@@ -1,0 +1,99 @@
+name: Publish Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
+jobs:
+  publish-release:
+    name: publish-release
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag and publish GitHub Release on release PR merge
+        run: |
+          set -euo pipefail
+
+          PREFIX="v"
+          CHANGELOG="CHANGELOG.md"
+          READ=".release/read-version.sh"
+          SECTION=".release/changelog-section.sh"
+
+          [ -f "$READ" ] || { echo "missing ${READ}" >&2; exit 1; }
+          [ -f "$CHANGELOG" ] || { echo "no ${CHANGELOG} yet; skipping."; exit 0; }
+
+          VERSION="$(bash "$READ")"
+          if [ "$VERSION" = "0.0.0" ]; then
+            echo "VERSION is 0.0.0 (initial bootstrap); nothing to publish."
+            exit 0
+          fi
+
+          TAG="${PREFIX}${VERSION}"
+          echo "repo declares ${VERSION}"
+
+          STATUS="$(curl -sS --retry 3 --retry-delay 1 -o release.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
+          case "$STATUS" in
+            200) echo "${TAG} is already released. Nothing to do."; exit 0 ;;
+            404) ;;
+            *) echo "could not check whether ${TAG} is released (HTTP ${STATUS})" >&2; exit 1 ;;
+          esac
+
+          bash "$SECTION" "$VERSION" < "$CHANGELOG" > release_notes.md
+          if [ ! -s release_notes.md ]; then
+            echo "No [${VERSION}] section in ${CHANGELOG}; not a release commit."
+            exit 0
+          fi
+
+          # Only the merge commit that introduced this changelog section may publish it.
+          if git cat-file -e "HEAD^1:${CHANGELOG}" 2>/dev/null \
+            && git show "HEAD^1:${CHANGELOG}" | bash "$SECTION" "$VERSION" | grep '[^[:space:]]' >/dev/null; then
+            echo "::warning::${TAG} is not published yet, and this commit is not its release commit. Re-run publish-release on the release merge commit."
+            exit 0
+          fi
+
+          bash .release/check-base.sh
+
+          # Do not publish a release that was subsequently reverted on main.
+          git fetch --quiet origin main
+          SINCE="$(git log --first-parent --format=%h -S"## [${VERSION}]" HEAD..FETCH_HEAD -- "$CHANGELOG")"
+          [ -z "$SINCE" ] || {
+            echo "this release was reverted on main (${SINCE}); refusing to publish." >&2
+            exit 1
+          }
+
+          TAGS="$(git ls-remote origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")"
+          TAGGED="$(printf '%s\n' "$TAGS" | tail -1 | cut -f1)"
+          [ -z "$TAGGED" ] || [ "$TAGGED" = "$GITHUB_SHA" ] || {
+            echo "${TAG} already exists on ${TAGGED}, not ${GITHUB_SHA}. Delete it and retry." >&2
+            exit 1
+          }
+
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --notes-file release_notes.md
+
+          echo "Published ${TAG}."
+
+      - name: Upload release notes artifact
+        if: always() && hashFiles('release_notes.md') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release_notes.md
+          retention-days: 30
