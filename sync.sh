@@ -9,78 +9,41 @@ REPO_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
 LOG_FILE="$LOG_DIR/vix-sync.log"
 STAMP_FILE="$LOG_DIR/vix-sync.installed-sha"
-LOCK_BASE="${XDG_RUNTIME_DIR:-/tmp}/vix-sync-${USER:-$(id -u)}"
+LOCK_FILE="${XDG_RUNTIME_DIR:-$LOG_DIR}/vix-sync.lock"
 
-mkdir -p "$LOG_DIR" "$(dirname "$LOCK_BASE")"
+mkdir -p "$LOG_DIR" "$(dirname "$LOCK_FILE")"
 log() { printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$LOG_FILE"; }
 
-dir_mtime() {
-    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0
-}
-
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"${LOCK_BASE}.lock"
-    if ! flock -n 9; then
-        log "skip: sync lock held (${LOCK_BASE}.lock)"
-        exit 0
-    fi
-else
-    LOCK_DIR="${LOCK_BASE}.lockdir"
-    RECOVER_DIR="${LOCK_BASE}.recover"
-    acquire_lockdir() {
-        if mkdir "$LOCK_DIR" 2>/dev/null; then
-            printf '%s\n' "$$" > "$LOCK_DIR/pid"
-            return 0
-        fi
-        return 1
-    }
-    if ! acquire_lockdir; then
-        # Serialize stale detection, removal, and re-acquisition under RECOVER_DIR
-        if ! mkdir "$RECOVER_DIR" 2>/dev/null; then
-            log "skip: sync lock held ($LOCK_DIR)"
+# Acquire a kernel-enforced, crash-released lock (flock on Linux; python3 fcntl.flock fallback on macOS).
+if [ "${VIX_SYNC_LOCKED:-0}" != "1" ]; then
+    if command -v flock >/dev/null 2>&1; then
+        (umask 077; : >> "$LOCK_FILE")
+        exec 9>"$LOCK_FILE"
+        if ! flock -n 9; then
+            log "skip: sync lock held ($LOCK_FILE)"
             exit 0
         fi
-        trap 'rmdir "$RECOVER_DIR" 2>/dev/null || true' EXIT
-        acquired=0
-        if [ ! -d "$LOCK_DIR" ]; then
-            if acquire_lockdir; then
-                acquired=1
-            fi
-        else
-            owner_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-            stale=0
-            if [ -n "$owner_pid" ]; then
-                if ! kill -0 "$owner_pid" 2>/dev/null; then
-                    stale=1
-                fi
-            else
-                now="$(date +%s)"
-                mtime="$(dir_mtime "$LOCK_DIR")"
-                if [ "$mtime" -gt 0 ] && [ $((now - mtime)) -ge 60 ]; then
-                    stale=1
-                fi
-            fi
-            if [ "$stale" -eq 1 ]; then
-                rm -rf "$LOCK_DIR"
-                if acquire_lockdir; then
-                    acquired=1
-                    log "warn: recovered stale sync lock ($LOCK_DIR)"
-                fi
-            fi
-        fi
-        rmdir "$RECOVER_DIR" 2>/dev/null || true
-        trap - EXIT
-        if [ "$acquired" -ne 1 ]; then
-            log "skip: sync lock held ($LOCK_DIR)"
+    elif command -v python3 >/dev/null 2>&1; then
+        rc=0
+        VIX_SYNC_LOCKED=1 python3 -c '
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_WRONLY, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(75)
+os.set_inheritable(fd, True)
+os.execvp("bash", ["bash", sys.argv[2], *sys.argv[3:]])
+' "$LOCK_FILE" "${BASH_SOURCE[0]}" "$@" || rc=$?
+        if [ "$rc" -eq 75 ]; then
+            log "skip: sync lock held ($LOCK_FILE)"
             exit 0
         fi
+        exit "$rc"
+    else
+        log "error: neither flock nor python3 available; cannot acquire sync lock"
+        exit 1
     fi
-    cleanup_lockdir() {
-        if [ "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
-            rm -rf "$LOCK_DIR" 2>/dev/null || true
-        fi
-    }
-    trap cleanup_lockdir EXIT
 fi
 
 cd "$REPO_DIR"

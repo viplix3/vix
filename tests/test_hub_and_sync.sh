@@ -227,6 +227,33 @@ cp "$REPO_DIR/sync.sh" "$NONGIT/sync.sh"
 chmod +x "$NONGIT/sync.sh"
 XDG_STATE_HOME="$SYNC_STATE" XDG_RUNTIME_DIR="$SYNC_RT" "$NONGIT/sync.sh"
 
+# Concurrent lock exclusion works under python3 fcntl.flock fallback (when flock is absent)
+NOFLOCK_BIN="$TMP/noflock-bin"
+mkdir -p "$NOFLOCK_BIN"
+for tool in bash git date mkdir dirname cat python3; do
+    tpath="$(command -v "$tool")"
+    ln -s "$tpath" "$NOFLOCK_BIN/$tool"
+done
+LOCK_RT="$TMP/lock-rt"
+LOCK_STATE="$TMP/lock-state"
+mkdir -p "$LOCK_RT" "$LOCK_STATE"
+python3 -c '
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_WRONLY, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print("LOCKED", flush=True)
+time.sleep(5)
+' "$LOCK_RT/vix-sync.lock" > "$TMP/lock-ready.txt" &
+LOCK_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -s "$TMP/lock-ready.txt" ] && break
+    sleep 0.1
+done
+PATH="$NOFLOCK_BIN" XDG_STATE_HOME="$LOCK_STATE" XDG_RUNTIME_DIR="$LOCK_RT" "$NONGIT/sync.sh"
+kill "$LOCK_PID" 2>/dev/null || true
+wait "$LOCK_PID" 2>/dev/null || true
+grep -qF "skip: sync lock held" "$LOCK_STATE/vix-sync.log" || fail "python3 fcntl.flock fallback did not skip while lock was held"
+
 # --- 3. bootstrap.sh verified offline install + negative checks ---
 mkdir -p "$TMP/rel/vix-v0.1.0" "$TMP/dist"
 cat > "$TMP/rel/vix-v0.1.0/install.sh" <<'EOF'
