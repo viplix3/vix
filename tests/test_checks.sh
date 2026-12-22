@@ -194,11 +194,16 @@ if em_link="$("$RULE_EMDASH" "$TMP/bad-emdash-link" 2>&1)"; then
 fi
 [[ "$em_link" == *"docs/note.md:2"* ]] || fail "04-no-em-dash.sh symlinked root missing path:line: $em_link"
 
-# 5b. Clean non-git fixture (ASCII hyphens, double hyphens, and binary NUL file) -> PASS
+# 5b. Clean non-git fixture (ASCII hyphens, double hyphens, and binary NUL files: early & late NUL) -> PASS
 GOOD_EM="$TMP/good-emdash"
 mkdir -p "$GOOD_EM"
 printf 'alpha - beta -- gamma\n' > "$GOOD_EM/ok.md"
 printf 'bin\000%s\n' "$EM_DASH" > "$GOOD_EM/blob.bin"
+{
+    printf '%s\n' "$EM_DASH"
+    dd if=/dev/zero bs=1024 count=1024 2>/dev/null | LC_ALL=C tr '\000' 'a'
+    printf '\000'
+} > "$GOOD_EM/late-nul.bin"
 "$RULE_EMDASH" "$GOOD_EM" >/dev/null || fail "04-no-em-dash.sh rejected clean non-git fixture"
 
 # 5c. Git repo fixture: catches tracked & unignored untracked files, skips gitignored files

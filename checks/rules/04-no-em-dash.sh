@@ -13,7 +13,7 @@ trap 'rm -f "$list_file"' EXIT
 hits=()
 
 record_file() {
-    local file="$1" rel lines_out match lineno rc=0
+    local file="$1" rel nul_count lines_out match lineno rc=0
     rel="${file#"$REAL_ROOT/"}"
     LC_ALL=C grep -q -I -F -- "$EM_DASH" "$file" || rc=$?
     if [ "$rc" -eq 1 ]; then
@@ -22,8 +22,13 @@ record_file() {
         echo "04-no-em-dash: grep failed with exit status ${rc} while scanning ${rel}" >&2
         exit 1
     fi
+    # Confirm no NUL byte appears later in the file (grep -q -I stops at the first match).
+    nul_count="$(LC_ALL=C tr -cd '\000' < "$file" | wc -c)"
+    if [ "${nul_count//[[:space:]]/}" -gt 0 ]; then
+        return 0
+    fi
     rc=0
-    lines_out="$(LC_ALL=C grep -n -a -F -- "$EM_DASH" "$file")" || rc=$?
+    lines_out="$(LC_ALL=C grep -n -F -- "$EM_DASH" "$file")" || rc=$?
     if [ "$rc" -eq 0 ]; then
         while IFS= read -r match; do
             [ -n "$match" ] || continue
