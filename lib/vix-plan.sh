@@ -39,15 +39,44 @@ default_plan_file() {
 PLAN_FILE="${VIX_PLAN_FILE:-$(default_plan_file)}"
 PLAN_DIR="$(dirname "$PLAN_FILE")"
 TMP_FILE=""
-trap '[ -z "$TMP_FILE" ] || rm -f "$TMP_FILE"' EXIT
+LOCK_DIR=""
+cleanup_plan() {
+    [ -z "$TMP_FILE" ] || rm -f "$TMP_FILE"
+    [ -z "$LOCK_DIR" ] || rm -rf "$LOCK_DIR"
+}
+trap cleanup_plan EXIT
 
 lock_plan() {
     (umask 077 && mkdir -p "$PLAN_DIR")
-    # shortcut: without flock (stock macOS) concurrent writers are last-write-wins, add a mkdir lock if that bites
     if command -v flock >/dev/null 2>&1; then
         exec 9>"${PLAN_DIR}/.plan.lock"
         flock 9
+        return 0
     fi
+    local ldir="${PLAN_DIR}/.plan.lock.d"
+    local reclaim="${PLAN_DIR}/.plan.reclaim.d"
+    local attempts=0 holder="" reclaimed=0
+    while ! mkdir "$ldir" 2>/dev/null; do
+        # Serialize stale-lock checks through a separate atomic mkdir so two waiters
+        # cannot both read a dead PID and have the second delete the first's fresh lock.
+        if [ -f "${ldir}/pid" ] && mkdir "$reclaim" 2>/dev/null; then
+            reclaimed=0
+            holder="$(tr -d '[:space:]' 2>/dev/null < "${ldir}/pid" || true)"
+            if [[ "$holder" =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
+                rm -rf "$ldir" 2>/dev/null || true
+                reclaimed=1
+            fi
+            rmdir "$reclaim" 2>/dev/null || true
+            [ "$reclaimed" -eq 0 ] || continue
+        fi
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 100 ]; then
+            die "timed out waiting for plan lock ${ldir} (remove it if no vix plan process is running)"
+        fi
+        sleep 0.05
+    done
+    LOCK_DIR="$ldir"
+    printf '%s\n' "$$" > "${ldir}/pid" 2>/dev/null || true
 }
 
 # write_plan <jq args...>: atomically replace the plan with jq's output (-e rejects empty output).

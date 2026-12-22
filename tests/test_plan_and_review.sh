@@ -192,13 +192,31 @@ for bad in '{broken' ''; do
     assert_eq "$(cat "$VIX_PLAN_FILE")" "$bad" "corrupt plan must be preserved"
 done
 
-# 8. Concurrent adds are serialized
+# 8. Concurrent adds are serialized (both with flock and with portable mkdir fallback when flock is absent)
 "$PLAN" init "Race" >/dev/null
 if command -v flock >/dev/null 2>&1; then
     for i in 1 2 3 4 5 6 7 8; do "$PLAN" add "p$i" >/dev/null & done
     wait
     assert_eq "$("$PLAN" show --json | jq '[.steps[].id] | unique | length')" "8" "concurrent adds lost updates"
 fi
+
+NOFLOCK_BIN="$TMP/noflock-bin"
+mkdir -p "$NOFLOCK_BIN"
+for tool in bash git jq date mkdir rm rmdir chmod mktemp mv cat tr cut basename dirname cksum sleep; do
+    tpath="$(type -P "$tool" || true)"
+    [ -n "$tpath" ] && ln -s "$tpath" "$NOFLOCK_BIN/$tool"
+done
+"$PLAN" init "NoFlockRace" >/dev/null
+# Seed a stale dead-PID lock dir to verify serialized stale reclamation
+mkdir -p "$(dirname "$VIX_PLAN_FILE")/.plan.lock.d"
+(true) &
+dead_pid=$!
+wait "$dead_pid"
+printf '%s\n' "$dead_pid" > "$(dirname "$VIX_PLAN_FILE")/.plan.lock.d/pid"
+for i in 1 2 3 4 5 6; do PATH="$NOFLOCK_BIN" "$PLAN" add "nf$i" >/dev/null & done
+wait
+assert_eq "$("$PLAN" show --json | jq '[.steps[].id] | unique | length')" "6" "no-flock mkdir lock lost concurrent updates"
+[ ! -d "$(dirname "$VIX_PLAN_FILE")/.plan.lock.d" ] || fail "no-flock mkdir lock left .plan.lock.d behind"
 
 # 9. clear
 "$PLAN" clear >/dev/null
