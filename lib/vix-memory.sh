@@ -6,7 +6,7 @@ set -euo pipefail
 umask 077
 
 CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
-DATA_BASE="${XDG_DATA_HOME:-$HOME/.local/share}"
+STATE_BASE="${XDG_STATE_HOME:-$HOME/.local/state}"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
 # shellcheck disable=SC1090,SC1091
@@ -14,7 +14,7 @@ DATA_BASE="${XDG_DATA_HOME:-$HOME/.local/share}"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/vix/memory.env" ] && source "${CFG_BASE}/vix/memory.env"
 
-MEM_ROOT="${VIX_MEMORY_DIR:-${DATA_BASE}/vix/memory}"
+MEM_ROOT="${VIX_MEMORY_DIR:-${STATE_BASE}/vix/memory}"
 AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
 AUTO_PROFILE="${VIX_AUTO_PROFILE:-${AGENT_CTL_WORK_ACCOUNT:-work}}"
 SECRET_PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant|proj)-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{16,}|tskey-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}'
@@ -82,16 +82,23 @@ resolve_profile() {
         printf '%s' "$explicit"
         return 0
     fi
-    local resolved_pwd resolved_auto
+    local resolved_pwd resolved_auto top="" root="" common_dir="" p
     resolved_pwd="$(pwd -P)"
+    if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
+        root="$(cd -P "$top" && pwd)"
+        common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+    fi
     resolved_auto="${AUTO_DIR%/}"
     if [ -d "$resolved_auto" ]; then
         resolved_auto="$(cd -P "$resolved_auto" && pwd)"
     fi
-    case "$resolved_pwd" in
-        "$resolved_auto"|"$resolved_auto"/*) printf '%s' "$AUTO_PROFILE" ;;
-        *) printf 'default' ;;
-    esac
+    for p in "$resolved_pwd" "$root" "$common_dir"; do
+        [ -n "$p" ] || continue
+        case "$p" in
+            "$resolved_auto"|"$resolved_auto"/*) printf '%s' "$AUTO_PROFILE"; return 0 ;;
+        esac
+    done
+    printf 'default'
 }
 
 resolve_project_slug() {
@@ -146,7 +153,7 @@ compile_tier_unlocked() {
     local f
     shopt -s nullglob
     for f in "$hosts_dir"/*.md; do
-        [ -f "$f" ] && [ -s "$f" ] && host_files+=("$f")
+        [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ] && host_files+=("$f")
     done
     shopt -u nullglob
     [ "${#host_files[@]}" -gt 0 ] || return 0
@@ -197,40 +204,56 @@ find_tailscale() {
     printf '%s' "$ts_bin"
 }
 
-load_hub_exclusions() {
-    local env_file
-    for env_file in "${CFG_BASE}/vix/hub.env" "${CFG_BASE}/agent-ctl/hub.env"; do
-        [ -f "$env_file" ] || continue
-        (
-            GCP_VM_NAME="" HUB_SSH="" HUB_URL="" VIX_HUB_SSH="" AGENT_CTL_HUB_SSH=""
-            # shellcheck disable=SC1090,SC1091
-            source "$env_file"
-            local h
-            for h in "${GCP_VM_NAME:-}" "${HUB_SSH##*@}" "${VIX_HUB_SSH##*@}" "${AGENT_CTL_HUB_SSH##*@}"; do
-                [ -n "$h" ] && printf '%s\n' "$h"
-            done
-            if [ -n "${HUB_URL:-}" ]; then
-                h="${HUB_URL#*://}"
-                h="${h%%/*}"
-                [ -n "$h" ] && printf '%s\n' "$h"
-            fi
-        )
-    done | tr '[:upper:]' '[:lower:]' | sed 's/\.$//' | sort -u
+emit_hub_hosts() {
+    local h_vm="${GCP_VM_NAME:-}" h_ssh="${HUB_SSH:-}" h_vix="${VIX_HUB_SSH:-}" h_actl="${AGENT_CTL_HUB_SSH:-}" h
+    for h in "$h_vm" "${h_ssh##*@}" "${h_vix##*@}" "${h_actl##*@}"; do
+        [ -n "$h" ] && printf '%s\n' "${h%%:*}"
+    done
+    if [ -n "${HUB_URL:-}" ]; then
+        h="${HUB_URL#*://}"
+        h="${h%%/*}"
+        h="${h%%:*}"
+        [ -n "$h" ] && printf '%s\n' "$h"
+    fi
 }
 
+load_hub_exclusions() {
+    local raw="" env_file chunk
+    raw="$(emit_hub_hosts)" || return 1
+    for env_file in "${CFG_BASE}/vix/hub.env" "${CFG_BASE}/agent-ctl/hub.env"; do
+        [ -f "$env_file" ] || continue
+        chunk="$(
+            GCP_VM_NAME="" HUB_SSH="" HUB_URL="" VIX_HUB_SSH="" AGENT_CTL_HUB_SSH=""
+            # shellcheck disable=SC1090,SC1091
+            source "$env_file" || exit 1
+            emit_hub_hosts || exit 1
+        )" || {
+            echo "Error: failed to read hub config ${env_file}; refusing to bypass hub exclusion." >&2
+            return 1
+        }
+        [ -n "$chunk" ] && raw="${raw:+${raw}$'\n'}${chunk}"
+    done
+    [ -n "$raw" ] || return 0
+    printf '%s\n' "$raw" | tr '[:upper:]' '[:lower:]' | sed 's/\.$//' | sort -u
+}
+
+# Returns 0 if host is a hub, 1 if not a hub, 2 if hub config could not be loaded (fail closed).
 is_hub_host() {
     local lower_host="$1"
     local short_host="${lower_host%%.*}"
     case "$lower_host" in
         agent-deck-hub*) return 0 ;;
     esac
-    local excluded
+    local excl excluded
+    if ! excl="$(load_hub_exclusions)"; then
+        return 2
+    fi
     while IFS= read -r excluded; do
         [ -n "$excluded" ] || continue
         if [ "$lower_host" = "$excluded" ] || [ "$short_host" = "${excluded%%.*}" ]; then
             return 0
         fi
-    done < <(load_hub_exclusions)
+    done <<< "$excl"
     return 1
 }
 
@@ -258,9 +281,12 @@ discover_peers() {
     ')" || return 1
     while IFS= read -r dns; do
         [ -n "$dns" ] || continue
-        local lower_dns
+        local lower_dns hub_rc=0
         lower_dns="$(printf '%s' "$dns" | tr '[:upper:]' '[:lower:]')"
-        if is_hub_host "$lower_dns"; then
+        is_hub_host "$lower_dns" || hub_rc=$?
+        if [ "$hub_rc" -eq 2 ]; then
+            return 1
+        elif [ "$hub_rc" -eq 0 ]; then
             continue
         fi
         printf '%s\n' "$dns"
@@ -269,7 +295,7 @@ discover_peers() {
 
 validate_peer() {
     local target="$1"
-    if [[ ! "$target" =~ ^[A-Za-z0-9._-]+(@[A-Za-z0-9._-]+)?$ ]]; then
+    if [[ ! "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._-]*)?$ ]]; then
         echo "Error: invalid peer target '${target}'." >&2
         return 1
     fi
@@ -277,11 +303,15 @@ validate_peer() {
     local lower_host
     lower_host="$(printf '%s' "$host_part" | tr '[:upper:]' '[:lower:]')"
     lower_host="${lower_host%.}"
-    if [[ "$lower_host" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+    if [[ "$lower_host" =~ ^[0-9]+(\.[0-9]+)*$ ]] || [[ "$lower_host" =~ ^0x[0-9a-f]+(\.[0-9a-fx]+)*$ ]]; then
         echo "Error: refusing raw IP peer '${target}'; use Tailscale MagicDNS hostname so hub/user checks apply." >&2
         return 1
     fi
-    if is_hub_host "$lower_host"; then
+    local hub_rc=0
+    is_hub_host "$lower_host" || hub_rc=$?
+    if [ "$hub_rc" -eq 2 ]; then
+        return 1
+    elif [ "$hub_rc" -eq 0 ]; then
         echo "Error: refusing to sync private memory to cloud hub '${target}' (P2P user PCs only)." >&2
         return 1
     fi
@@ -294,9 +324,11 @@ cmd_add() {
             -p|--profile) profile_arg="${2:?$1 requires a value}"; shift ;;
             --feature)
                 use_feature=1
-                if [ "$#" -gt 2 ] && [[ "${2:-}" != -* ]]; then
-                    feature_arg="$2"
-                    shift
+                if { [ -n "$note" ] && [ "$#" -ge 2 ]; } || [ "$#" -gt 2 ]; then
+                    if [[ "${2:-}" != -* ]]; then
+                        feature_arg="$2"
+                        shift
+                    fi
                 fi
                 ;;
             --feature=*)
@@ -430,16 +462,18 @@ cmd_sync() {
     command -v rsync >/dev/null 2>&1 || { echo "Error: rsync is required for P2P memory sync." >&2; return 1; }
 
     if [ "${#peers[@]}" -eq 0 ] && [ -n "${VIX_MEMORY_PEERS:-}" ]; then
-        local p
-        for p in $VIX_MEMORY_PEERS; do
-            peers+=("$p")
+        local raw_peers=() p
+        IFS=', ' read -r -a raw_peers <<< "$VIX_MEMORY_PEERS"
+        for p in "${raw_peers[@]}"; do
+            [ -n "$p" ] && peers+=("$p")
         done
     fi
     if [ "${#peers[@]}" -eq 0 ]; then
-        local discovered p
+        local discovered p ssh_user
+        ssh_user="${USER:-$(id -un)}"
         discovered="$(discover_peers)" || return 1
         while IFS= read -r p; do
-            [ -n "$p" ] && peers+=("${USER}@${p}")
+            [ -n "$p" ] && peers+=("${ssh_user}@${p}")
         done <<< "$discovered"
     fi
 
@@ -448,24 +482,38 @@ cmd_sync() {
         return 0
     fi
 
+    local profile_filters=()
+    if [ -n "${VIX_MEMORY_SYNC_PROFILES:-}" ]; then
+        local raw_profs=() prof
+        IFS=', ' read -r -a raw_profs <<< "$VIX_MEMORY_SYNC_PROFILES"
+        for prof in "${raw_profs[@]}"; do
+            [ -n "$prof" ] || continue
+            if [[ ! "$prof" =~ ^[A-Za-z0-9_-]+$ ]]; then
+                echo "Error: invalid profile '${prof}' in VIX_MEMORY_SYNC_PROFILES." >&2
+                return 1
+            fi
+            profile_filters+=("--include=/${prof}/")
+        done
+        if [ "${#profile_filters[@]}" -eq 0 ]; then
+            echo "Error: VIX_MEMORY_SYNC_PROFILES is set but contains no valid profiles." >&2
+            return 1
+        fi
+    fi
+
+    local peer
+    for peer in "${peers[@]}"; do
+        validate_peer "$peer" || return 1
+    done
+
     local hid
     hid="$(host_id)"
     mkdir -p "$MEM_ROOT"
     chmod 700 "$MEM_ROOT"
 
-    local peer synced=0 failed=0
+    local synced=0 failed=0
     local ssh_cmd="ssh -o BatchMode=yes -o ConnectTimeout=8"
 
-    local profile_filters=()
-    if [ -n "${VIX_MEMORY_SYNC_PROFILES:-}" ]; then
-        local prof
-        for prof in ${VIX_MEMORY_SYNC_PROFILES//,/ }; do
-            [ -n "$prof" ] && profile_filters+=("--include=/${prof}/")
-        done
-    fi
-
     for peer in "${peers[@]}"; do
-        validate_peer "$peer" || return 1
         if [ "$dry_run" -eq 1 ]; then
             echo "DRY-RUN P2P sync: ${peer} (host_id=${hid}, root=${MEM_ROOT})"
             continue
@@ -473,7 +521,7 @@ cmd_sync() {
         # Resolve remote absolute memory path over SSH first (modern rsync escapes $ in remote paths).
         local remote_mem
         if ! remote_mem="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" \
-            'd="${XDG_DATA_HOME:-$HOME/.local/share}/vix/memory"; mkdir -p -m 700 "$d" && cd -P "$d" && pwd' 2>/dev/null)"; then
+            'd="${XDG_STATE_HOME:-$HOME/.local/state}/vix/memory"; mkdir -p -m 700 "$d" && cd -P "$d" && pwd' 2>/dev/null)"; then
             echo "warn: could not reach peer ${peer}; skipping" >&2
             failed=$((failed + 1))
             continue
@@ -485,8 +533,8 @@ cmd_sync() {
             continue
         fi
 
-        local pull_args=(-az --update --prune-empty-dirs "--chmod=D700,F600" "--exclude=hosts/${hid}.md")
-        local push_args=(-az --prune-empty-dirs "--chmod=D700,F600")
+        local pull_args=(-rlptDz --no-links --update --prune-empty-dirs "--chmod=D700,F600" "--exclude=hosts/${hid}.md")
+        local push_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=D700,F600")
         if [ "${#profile_filters[@]}" -gt 0 ]; then
             pull_args+=("${profile_filters[@]}" "--exclude=/*/")
             push_args+=("${profile_filters[@]}" "--exclude=/*/")

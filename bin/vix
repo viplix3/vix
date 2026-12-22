@@ -28,6 +28,7 @@ Usage:
   vix review [--by claude|agy] [--base <ref>]            Run read-only cross-model /vix-verify
   vix fleet <status|run> [options]                       Run command across online Tailscale PCs
   vix hooks <install|uninstall|status> [--repo|--global] Manage deterministic git guardrail hooks
+  vix memory <add|show|paths|peers|sync|enable-sync>     Pure P2P cross-PC 2-tier memory store
   vix update [--no-plugins]                              Update vix (git sync or latest release)
   vix verify [args...]                                   Run the repo's ./checks/run.sh
   vix token                                              Print this PC's web URL and token
@@ -42,6 +43,7 @@ Options:
   -g, --group <group>                 Session group
       --parent <id>                   Parent session
       --bg                            Start without attaching
+      --no-memory                     Skip auto-injecting vix memory files
   Other flags are forwarded to agent-deck.
 
 Settings (~/.config/vix/config.env):
@@ -547,7 +549,7 @@ case "$sub" in
     claude|codex) tool="$sub"; shift ;;
     attach) shift; exec agent-deck session attach "$@" ;;
     account) shift; manage_accounts "$@"; exit $? ;;
-    plan|review|dispatch|fleet|hooks)
+    plan|review|dispatch|fleet|hooks|memory)
         self_dir="$(resolve_self_dir)"
         helper="${self_dir}/../lib/vix-${sub}.sh"
         [ -x "$helper" ] || { echo "Error: helper not found or not executable: ${helper}" >&2; exit 1; }
@@ -697,13 +699,16 @@ case "${1:-}" in
 esac
 
 bg=0
+no_memory=0
 title=""
 profile_set=0
+profile_val=""
 has_title_flag=0
 extra=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --bg) bg=1 ;;
+        --no-memory) no_memory=1 ;;
         -t|--title)
             has_title_flag=1
             extra+=("$1" "${2:?$1 requires a value}")
@@ -715,13 +720,14 @@ while [ "$#" -gt 0 ]; do
             ;;
         -p|--profile|--account)
             profile_set=1
-            extra+=(--account "${2:?$1 requires a value}")
+            profile_val="${2:?$1 requires a value}"
+            extra+=(--account "$profile_val")
             shift
             ;;
         -p=*|--profile=*|--account=*)
-            profile="${1#*=}"
+            profile_val="${1#*=}"
             profile_set=1
-            extra+=(--account "${profile:?${1%%=*} requires a value}")
+            extra+=(--account "${profile_val:?${1%%=*} requires a value}")
             ;;
         -g|--group|--parent|-w|--worktree|-c|--cmd|-m|--message|--message-file|--model|--effort|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--ssh|--extra-arg)
             extra+=("$1" "${2:?$1 requires a value}")
@@ -767,6 +773,19 @@ if [ "$tool" = claude ]; then
 fi
 
 [ "${#extra[@]}" -gt 0 ] && args+=("${extra[@]}")
+
+if [ "$no_memory" -eq 0 ] && [ "${VIX_MEMORY_AUTO_INJECT:-1}" != 0 ]; then
+    self_dir="$(resolve_self_dir)"
+    mem_helper="${self_dir}/../lib/vix-memory.sh"
+    if [ -x "$mem_helper" ]; then
+        mem_cmd=("$mem_helper" paths)
+        [ "$profile_set" -eq 1 ] && [ -n "$profile_val" ] && mem_cmd+=(-p "$profile_val")
+        mem_paths="$("${mem_cmd[@]}" 2>/dev/null || true)"
+        while IFS= read -r mpath; do
+            [ -n "$mpath" ] && args+=(--instructions-file "$mpath")
+        done <<< "$mem_paths"
+    fi
+fi
 
 if [ "$bg" -eq 1 ]; then
     exec agent-deck launch "${args[@]}"

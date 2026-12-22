@@ -9,7 +9,8 @@ VIX_BIN="$REPO_DIR/bin/vix"
 unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
       AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
-      CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
+      CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR \
+      VIX_MEMORY_DIR VIX_MEMORY_AUTO_INJECT XDG_STATE_HOME
 
 TMP="$(cd -P "$(mktemp -d)" && pwd)"
 trap 'rm -rf "$TMP"' EXIT
@@ -639,3 +640,37 @@ hooks_help="$("$VIX_BIN" hooks --help)"
 grep -q 'Usage: vix-hooks.sh' <<<"$hooks_help" || fail "vix hooks --help failed: $hooks_help"
 hooks_status="$(GIT_CONFIG_GLOBAL="$TMP/hooks-global.cfg" "$VIX_BIN" hooks status)"
 grep -q 'global core.hooksPath:' <<<"$hooks_status" || fail "vix hooks status output mismatch: $hooks_status"
+
+# 16. vix memory subcommand + automatic deterministic --instructions-file injection on tool launch
+MEM_PROJ="$TMP/mem-proj"
+mkdir -p "$MEM_PROJ"
+git -C "$MEM_PROJ" init -q -b feat/mem-inject
+git -C "$MEM_PROJ" remote add origin "git@github.com:ExampleOrg/MemInject.git"
+(cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Project wide rule") >/dev/null
+(cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add --feature "Feature specific rule") >/dev/null
+mem_proj_md="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-meminject/PROJECT.md"
+mem_feat_md="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-meminject/features/feat-mem-inject/FEATURE.md"
+[ -f "$mem_proj_md" ] && [ -f "$mem_feat_md" ] || fail "vix memory add did not create 2-tier memory files"
+
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" agy --bg mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c antigravity --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_md} " \
+    "vix agy must auto-inject PROJECT.md and FEATURE.md via --instructions-file"
+
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" codex --bg mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c codex --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_md} " \
+    "vix codex must auto-inject memory files"
+
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" claude --bg mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c claude --auto-mode --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_md} " \
+    "vix claude must auto-inject memory files"
+
+# Explicit -p <other-profile> must NOT leak default memory into that profile
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" claude --bg -p work mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c claude --auto-mode --account work " \
+    "explicit -p work must not inject default profile memory"
+
+# --no-memory and VIX_MEMORY_AUTO_INJECT=0 suppress auto-injection without leaking --no-memory to agent-deck
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" agy --bg --no-memory mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c antigravity " "--no-memory must disable memory injection and not forward flag"
+got="$(cd "$MEM_PROJ" && VIX_MEMORY_AUTO_INJECT=0 "$VIX_BIN" agy --bg mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c antigravity " "VIX_MEMORY_AUTO_INJECT=0 must disable memory injection"

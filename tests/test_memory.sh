@@ -9,7 +9,7 @@ unset VIX_MEMORY_DIR VIX_MEMORY_PEERS VIX_MEMORY_SYNC_PROFILES VIX_HOST_ID \
       VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       HUB_SSH HUB_URL GCP_VM_NAME VIX_HUB_SSH AGENT_CTL_HUB_SSH
 
-TMP="$(mktemp -d)"
+TMP="$(cd -P "$(mktemp -d)" && pwd)"
 trap 'rm -rf "$TMP"' EXIT
 
 fail() { echo "ASSERT FAILED: $*" >&2; exit 1; }
@@ -23,6 +23,7 @@ assert_eq() {
 export HOME="$TMP/home"
 export XDG_CONFIG_HOME="$HOME/.config"
 export XDG_DATA_HOME="$HOME/.local/share"
+export XDG_STATE_HOME="$HOME/.local/state"
 export VIX_AUTO_PROFILE_DIR="$HOME/dev/work"
 export VIX_AUTO_PROFILE="work"
 mkdir -p "$HOME/personal/app" "$HOME/dev/work/corp-app" "$HOME/dev/workshop/side" "$HOME/personal/atpass"
@@ -56,13 +57,14 @@ assert_eq "$hid1" "$hid2" "host-id must be stable across calls"
 [ -f "$XDG_CONFIG_HOME/vix/host-id" ] || fail "host-id file must be persisted in config dir"
 case "$hid1" in *-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; *) fail "host-id missing random hex suffix: $hid1" ;; esac
 
-# 2. Project-tier memory add & paths (default branch main -> PROJECT.md only, mode 600 inside 700 dir)
+# 2. Project-tier memory add & paths (stored under XDG_STATE_HOME so bootstrap updates never wipe it)
 (cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Use strict bash everywhere") >/dev/null
-proj_file="$XDG_DATA_HOME/vix/memory/default/github.com-exampleorg-myapp/PROJECT.md"
-host_a_file="$XDG_DATA_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+proj_file="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/PROJECT.md"
+host_a_file="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-a.md"
 [ -f "$proj_file" ] || fail "missing compiled PROJECT.md at $proj_file"
+[ ! -d "$XDG_DATA_HOME/vix/memory" ] || fail "memory must not default under XDG_DATA_HOME/vix (bootstrap wipes that dir)"
 [ -f "$host_a_file" ] || fail "missing host file at $host_a_file"
-case "$(ls -ld "$XDG_DATA_HOME/vix/memory")" in drwx------*) ;; *) fail "memory root must be mode 700" ;; esac
+case "$(ls -ld "$XDG_STATE_HOME/vix/memory")" in drwx------*) ;; *) fail "memory root must be mode 700" ;; esac
 case "$(ls -l "$proj_file")" in -rw-------*) ;; *) fail "PROJECT.md must be mode 600" ;; esac
 grep -qF "Use strict bash everywhere" "$proj_file" || fail "PROJECT.md missing added note"
 
@@ -72,8 +74,8 @@ assert_eq "$paths_main" "$proj_file" "paths on main must return only PROJECT.md"
 # 3. Work repo on feature branch -> isolated under 'work' profile + 2-tier PROJECT.md and features/<branch>/FEATURE.md
 (cd "$HOME/dev/work/corp-app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Work project rule") >/dev/null
 (cd "$HOME/dev/work/corp-app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "Auth token rotation note") >/dev/null
-work_proj="$XDG_DATA_HOME/vix/memory/work/git.internal.example-team-corpapp/PROJECT.md"
-work_feat="$XDG_DATA_HOME/vix/memory/work/git.internal.example-team-corpapp/features/feat-auth-flow/FEATURE.md"
+work_proj="$XDG_STATE_HOME/vix/memory/work/git.internal.example-team-corpapp/PROJECT.md"
+work_feat="$XDG_STATE_HOME/vix/memory/work/git.internal.example-team-corpapp/features/feat-auth-flow/FEATURE.md"
 [ -f "$work_proj" ] || fail "missing work PROJECT.md"
 [ -f "$work_feat" ] || fail "missing work FEATURE.md"
 if grep -qF "Auth token rotation note" "$work_proj"; then
@@ -82,6 +84,20 @@ fi
 paths_feat="$(cd "$HOME/dev/work/corp-app" && "$MEM_BIN" paths)"
 assert_eq "$paths_feat" "${work_proj}
 ${work_feat}" "paths on feature branch must return PROJECT.md then FEATURE.md"
+
+# Trailing --feature <name> after the note writes to that explicit feature
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Trailing flag note" --feature trail-feat) >/dev/null
+trail_feat="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/features/trail-feat/FEATURE.md"
+[ -f "$trail_feat" ] || fail "trailing --feature <name> did not create FEATURE.md"
+grep -qF "Trailing flag note" "$trail_feat" || fail "trailing --feature <name> note missing"
+
+# External linked worktree of a work repo must still isolate memory under 'work' profile
+git -C "$HOME/dev/work/corp-app" config user.name t
+git -C "$HOME/dev/work/corp-app" config user.email t@example.invalid
+git -C "$HOME/dev/work/corp-app" commit -q --allow-empty -m init
+git -C "$HOME/dev/work/corp-app" worktree add -q "$HOME/personal/outside-work-wt" -b wt-mem
+wt_paths="$(cd "$HOME/personal/outside-work-wt" && "$MEM_BIN" paths)"
+case "$wt_paths" in */memory/work/*) ;; *) fail "external worktree of work repo must use work profile: $wt_paths" ;; esac
 
 # show --feature (without explicit name) works cleanly and propagates invalid profile errors
 show_feat="$(cd "$HOME/dev/work/corp-app" && "$MEM_BIN" show --feature)"
@@ -152,15 +168,44 @@ for forbidden in agent-deck-hub my-custom-hub pc-off iphone other-pc; do
     fi
 done
 
-# Refuses explicit sync to default hub, custom hub, numbered hub, multi-@ spoofing, or raw IP
+# Refuses explicit sync to default hub, custom hub, numbered hub, multi-@ spoofing, option-like peer, raw/shorthand/decimal/hex IP, or env-configured hub (with :port)
 for bad_peer in \
     "user@agent-deck-hub.tailnet.ts.net" \
     "user@agent-deck-hub1.tailnet.ts.net" \
     "user@my-custom-hub.tailnet.ts.net" \
     "x@y@agent-deck-hub.tailnet.ts.net" \
-    "user@100.64.0.1"; do
+    "-v" \
+    "user@-oProxyCommand=x" \
+    "user@100.64.0.1" \
+    "user@100.64.1" \
+    "user@1681915905" \
+    "user@0x64400001"; do
     if PATH="$STUB_BIN:$PATH" "$MEM_BIN" sync --peer "$bad_peer" >/dev/null 2>&1; then
         fail "vix memory sync must refuse peer '$bad_peer'"
+    fi
+done
+if PATH="$STUB_BIN:$PATH" VIX_HUB_SSH="u@env-hub.tailnet.ts.net" HUB_URL="https://port-hub.tailnet.ts.net:8443/" \
+    "$MEM_BIN" sync --peer "user@env-hub.tailnet.ts.net" >/dev/null 2>&1; then
+    fail "vix memory sync must exclude inherited VIX_HUB_SSH"
+fi
+if PATH="$STUB_BIN:$PATH" HUB_URL="https://port-hub.tailnet.ts.net:8443/" \
+    "$MEM_BIN" sync --peer "user@port-hub.tailnet.ts.net" >/dev/null 2>&1; then
+    fail "vix memory sync must exclude inherited HUB_URL host with :port"
+fi
+
+# Corrupt hub.env must fail closed instead of silently bypassing hub checks
+cp "$XDG_CONFIG_HOME/vix/hub.env" "$TMP/hub.env.bak"
+printf 'if then broken\n' > "$XDG_CONFIG_HOME/vix/hub.env"
+if PATH="$STUB_BIN:$PATH" "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" --dry-run >/dev/null 2>&1; then
+    fail "vix memory sync must fail closed on corrupt hub.env"
+fi
+mv "$TMP/hub.env.bak" "$XDG_CONFIG_HOME/vix/hub.env"
+
+# Invalid or empty-after-parsing VIX_MEMORY_SYNC_PROFILES must fail closed
+for bad_profs in "," "default,../work" "default,*"; do
+    if PATH="$STUB_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="$bad_profs" \
+        "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" --dry-run >/dev/null 2>&1; then
+        fail "vix memory sync must reject invalid VIX_MEMORY_SYNC_PROFILES='$bad_profs'"
     fi
 done
 
@@ -184,9 +229,15 @@ chmod 644 "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
 # Seed a stale copy of pc-a.md on pc-b to confirm pull NEVER overwrites existing local host file
 printf -- '- [2026-12-22 06:00Z] STALE pc-a note\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
 
+# Seed a symlink on pc-b to confirm sync ignores symlinks (--no-links) and compile_tier skips symlinks
+ln -s /etc/hosts "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/evil-link.md"
+# Seed a local symlink inside hosts/ to confirm rebuild never follows symlinks
+ln -s /etc/hosts "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/local-link.md"
+
 cat > "$STUB_BIN/ssh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+echo "SSH_CALLED" >> "$TMP/ssh.log"
 mkdir -p -m 700 "$FAKE_REMOTE_MEM"
 printf '%s\n' "$FAKE_REMOTE_MEM"
 EOF
@@ -221,13 +272,27 @@ exec /usr/bin/rsync "${args[@]}"
 EOF
 chmod +x "$STUB_BIN/ssh" "$STUB_BIN/rsync"
 
-PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
-    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
+# Validate ALL peers before syncing ANY peer (second peer is a hub -> zero SSH calls made!)
+: > "$TMP/ssh.log"
+if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" --peer "user@agent-deck-hub.tailnet.ts.net" >/dev/null 2>&1; then
+    fail "sync with one good peer and one hub peer must fail"
+fi
+[ ! -s "$TMP/ssh.log" ] || fail "sync contacted first peer before validating all peers"
+
+# Sync works even when USER is unset (cron environment)
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+    env -u USER "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
 
 # After sync: pc-a has BOTH notes compiled, pulled file is mode 600, local pc-a.md was NOT overwritten, pc-b received pc-a.md
 grep -qF "Use strict bash everywhere" "$proj_file" || fail "pc-a lost its own note after sync"
 grep -qF "Remote note from pc-b" "$proj_file" || fail "pc-a did not merge pc-b note after sync"
-case "$(ls -l "$XDG_DATA_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-b.md")" in -rw-------*) ;; *) fail "pulled host file must be mode 600" ;; esac
+if grep -qF "evil-link" "$proj_file" || grep -qF "local-link" "$proj_file"; then
+    fail "memory compile or sync followed a symlink"
+fi
+[ ! -e "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/evil-link.md" ] \
+    || fail "rsync pulled a symlink from remote peer"
+case "$(ls -l "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-b.md")" in -rw-------*) ;; *) fail "pulled host file must be mode 600" ;; esac
 if grep -qF "STALE pc-a note" "$host_a_file"; then
     fail "pull overwrote existing local host file hosts/pc-a.md"
 fi
