@@ -335,26 +335,23 @@ for bad_bin in "$TMP/not-elf" "$TMP/arm64-elf"; do
 done
 
 # 4d. End-to-end execution of --update-binary, plain deploy, plain redeploy, and --binary deploy via executable gcloud stub
-# Use a real Linux x86-64 binary (/bin/true) for --version smoke check when running on Linux x86-64;
-# also test a broken ELF x86-64 file that fails --version so existing binary is left untouched.
+# Portable across Linux x86-64, Linux arm64, and macOS: both inputs carry a valid x86-64 ELF64 header
+# for deploy-gcp.sh's local validation, and the gcloud scp stub installs runnable pass/fail shims on the fake VM.
 GOOD_ELF="$TMP/good-agent-deck"
-TRUE_BIN="$(type -P true || true)"
-if [ -n "$TRUE_BIN" ] && [[ "$(LC_ALL=C head -c 20 "$TRUE_BIN" | od -An -tx1 | tr -d ' \n')" =~ ^7f454c460201.{24}3e00$ ]]; then
-    cp "$TRUE_BIN" "$GOOD_ELF"
-else
-    printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\002\000\076\000fake-amd64' > "$GOOD_ELF"
-fi
+printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\002\000\076\000good-amd64' > "$GOOD_ELF"
 BAD_SMOKE_ELF="$TMP/bad-smoke-elf"
 printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\002\000\076\000corrupt-body' > "$BAD_SMOKE_ELF"
 
 FAKE_VM_HOME="$TMP/fake-vm-home"
 mkdir -p "$FAKE_VM_HOME/.config/agent-deck" "$FAKE_VM_HOME/.local/bin" "$FAKE_VM_HOME/.ssh"
-printf 'existing-good-binary\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf '#!/usr/bin/env bash\necho existing-good-binary\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
 chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
 cat > "$FAKE_VM_HOME/.config/agent-deck/config.toml" <<'TOML'
-[web]
+[ web ]
 phone_view = true
-remote_control = false
+trusted_domains = [
+["a.example"]
+]
 
 [updates]
 auto_install = true
@@ -389,7 +386,11 @@ set -euo pipefail
 if [ "$1" = "compute" ] && [ "$2" = "scp" ]; then
     src="$3"
     dst="${4#*:}"
-    cp "$src" "$FAKE_VM_HOME/$dst"
+    if grep -qF 'corrupt-body' "$src"; then
+        printf '#!/usr/bin/env bash\nexit 1\n' > "$FAKE_VM_HOME/$dst"
+    else
+        printf '#!/usr/bin/env bash\necho NEW_FORK_BIN\n' > "$FAKE_VM_HOME/$dst"
+    fi
 elif [ "$1" = "compute" ] && [ "$2" = "ssh" ]; then
     cmd=""
     for a in "$@"; do
@@ -398,6 +399,8 @@ elif [ "$1" = "compute" ] && [ "$2" = "ssh" ]; then
     HOME="$FAKE_VM_HOME" PATH="$STUB_DIR:$PATH" bash -c "$cmd"
 elif [ "$1" = "compute" ] && [ "$2" = "instances" ] && [ "$3" = "describe" ]; then
     exit "${FAKE_DESCRIBE_RC:-0}"
+elif [ "$1" = "compute" ] && [ "$2" = "instances" ] && [ "$3" = "create" ]; then
+    echo "GCLOUD_CREATE $*" >> "$SC_LOG"
 else
     exit 0
 fi
@@ -411,31 +414,40 @@ if FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HO
     PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$BAD_SMOKE_ELF" >/dev/null 2>&1; then
     fail "deploy-gcp.sh --update-binary must abort when uploaded binary fails --version smoke check"
 fi
-grep -qxF 'existing-good-binary' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "failed smoke check clobbered existing binary"
+grep -qF 'existing-good-binary' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "failed smoke check clobbered existing binary"
 
-# (ii) Valid --update-binary runs idempotently, updates TOML, disables timer, restarts web service
+# (ii) Valid --update-binary runs idempotently on spaced [ web ] header with nested ["a.example"] array,
+# updates TOML without corrupting the array, disables timer, restarts web service
 : > "$SC_LOG"
 for _ in 1 2; do
     FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
         PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null
 done
 [ -x "$FAKE_VM_HOME/.local/bin/agent-deck" ] || fail "remote binary not installed executable"
+grep -qF 'NEW_FORK_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "new fork binary not installed"
 cfg_vm="$FAKE_VM_HOME/.config/agent-deck/config.toml"
 [ "$(grep -c '^remote_control = true$' "$cfg_vm")" -eq 1 ] || fail "expected exactly one remote_control = true: $(cat "$cfg_vm")"
+[ "$(grep -c '^\[ *web *\]' "$cfg_vm")" -eq 1 ] || fail "spaced [ web ] header caused duplicate [web] table: $(cat "$cfg_vm")"
+# Verify remote_control = true was placed AFTER the closing ']' of trusted_domains, NOT inside the array!
+awk '/^trusted_domains = \[/ { in_arr=1; next } in_arr && /^\]/ { in_arr=0; next } in_arr && /remote_control/ { exit 1 }' "$cfg_vm" \
+    || fail "set_toml_key inserted remote_control inside nested array: $(cat "$cfg_vm")"
 [ "$(grep -c '^auto_install = false$' "$cfg_vm")" -eq 1 ] || fail "expected exactly one auto_install = false: $(cat "$cfg_vm")"
 grep -qF 'config_dir = "~/.claude-work"' "$cfg_vm" || fail "unrelated profile section clobbered in hub config.toml"
 case "$(ls -l "$cfg_vm")" in -rw-------*) ;; *) fail "hub config.toml must remain mode 600" ;; esac
 grep -qF "SYSTEMCTL --user disable --now agent-deck-autoupdate.timer" "$SC_LOG" || fail "autoupdate timer was not disabled"
 grep -qF "SYSTEMCTL --user restart agent-deck-web.service" "$SC_LOG" || fail "web service was not restarted"
 
-# (iii) Failing is-active after restart must fail --update-binary
+# (iii) Failing is-active after restart must fail --update-binary AND roll back to previous binary!
+printf '#!/usr/bin/env bash\necho PREVIOUS_GOOD_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
 if FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
     PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null 2>&1; then
     fail "deploy-gcp.sh --update-binary must fail when agent-deck-web.service is not active after restart"
 fi
+grep -qF 'PREVIOUS_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "--update-binary did not roll back to previous binary after failed restart"
 
-# (iv) Plain redeploy against an existing fork/customized VM: preserves remote_control=false and auto_install=false,
-# removes stale .agent-deck.new, skips update timer install, and restarts agent-deck-web.service!
+# (iv) Plain redeploy against an existing fork/customized VM: preserves remote_control=false, auto_install=false,
+# AND existing --stream-remotes pc1,pc2; removes stale .agent-deck.new, skips update timer install, and restarts service!
 cat > "$cfg_vm" <<'TOML'
 [web]
 phone_view = true
@@ -445,29 +457,12 @@ remote_control = false
 auto_install = false
 auto_restart = true
 TOML
+mkdir -p "$FAKE_VM_HOME/.config/systemd/user"
+cat > "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" <<'UNIT'
+[Service]
+ExecStart=/home/u/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host hub-test.tailnet.ts.net --stream-remotes pc1,pc2
+UNIT
 printf 'stale-partial-upload\n' > "$FAKE_VM_HOME/.local/bin/.agent-deck.new"
-printf 'keep-fork-binary\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
-chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
-: > "$SC_LOG"
-FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
-    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm >/dev/null
-grep -qxF 'keep-fork-binary' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "plain redeploy installed stale .agent-deck.new over good binary"
-[ ! -e "$FAKE_VM_HOME/.local/bin/.agent-deck.new" ] || fail "plain redeploy did not remove stale .agent-deck.new"
-grep -qxF 'remote_control = false' "$cfg_vm" || fail "plain redeploy overwrote explicit remote_control = false"
-grep -qxF 'auto_install = false' "$cfg_vm" || fail "plain redeploy overwrote explicit auto_install = false"
-grep -qF "SYSTEMCTL --user restart agent-deck-web.service" "$SC_LOG" || fail "plain redeploy did not restart agent-deck-web.service"
-
-# (v) Fresh deploy with --binary on an existing VM installs binary, forces remote_control=true & auto_install=false, and restarts service
-: > "$SC_LOG"
-FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
-    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$GOOD_ELF" >/dev/null
-cmp -s "$GOOD_ELF" "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "deploy --binary did not install uploaded binary"
-grep -qxF 'remote_control = true' "$cfg_vm" || fail "deploy --binary did not set remote_control = true"
-grep -qxF 'auto_install = false' "$cfg_vm" || fail "deploy --binary did not set auto_install = false"
-grep -qF "SYSTEMCTL --user restart agent-deck-web.service" "$SC_LOG" || fail "deploy --binary did not restart agent-deck-web.service"
-
-# (vi) Fresh plain deploy on empty config.toml defaults remote_control=true and auto_install=true
-rm -f "$cfg_vm"
 cat > "$FAKE_VM_HOME/.local/bin/agent-deck" <<'EOF'
 #!/usr/bin/env bash
 echo "AD_CALL $*" >> "$SC_LOG"
@@ -476,6 +471,40 @@ chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
 : > "$SC_LOG"
 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
     PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm >/dev/null
+grep -qF 'AD_CALL' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "plain redeploy installed stale .agent-deck.new over good binary"
+[ ! -e "$FAKE_VM_HOME/.local/bin/.agent-deck.new" ] || fail "plain redeploy did not remove stale .agent-deck.new"
+grep -qxF 'remote_control = false' "$cfg_vm" || fail "plain redeploy overwrote explicit remote_control = false"
+grep -qxF 'auto_install = false' "$cfg_vm" || fail "plain redeploy overwrote explicit auto_install = false"
+grep -qF -- '--stream-remotes pc1,pc2' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" \
+    || fail "plain redeploy dropped --stream-remotes pc1,pc2 from agent-deck-web.service"
+if grep -qF "AD_CALL update --install-timer" "$SC_LOG"; then
+    fail "plain redeploy installed auto-update timer despite auto_install = false"
+fi
+grep -qF "SYSTEMCTL --user restart agent-deck-web.service" "$SC_LOG" || fail "plain redeploy did not restart agent-deck-web.service"
+
+# (v) Deploy with --binary on an existing VM installs binary, forces remote_control=true & auto_install=false,
+# preserves --stream-remotes pc1,pc2, and restarts service
+: > "$SC_LOG"
+FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$GOOD_ELF" >/dev/null
+grep -qF 'NEW_FORK_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "deploy --binary did not install uploaded binary"
+grep -qxF 'remote_control = true' "$cfg_vm" || fail "deploy --binary did not set remote_control = true"
+grep -qxF 'auto_install = false' "$cfg_vm" || fail "deploy --binary did not set auto_install = false"
+grep -qF -- '--stream-remotes pc1,pc2' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" \
+    || fail "deploy --binary dropped --stream-remotes pc1,pc2"
+grep -qF "SYSTEMCTL --user restart agent-deck-web.service" "$SC_LOG" || fail "deploy --binary did not restart agent-deck-web.service"
+
+# (vi) Fresh plain deploy on new VM (FAKE_DESCRIBE_RC=1 -> creates VM) defaults remote_control=true and auto_install=true
+rm -f "$cfg_vm" "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service"
+cat > "$FAKE_VM_HOME/.local/bin/agent-deck" <<'EOF'
+#!/usr/bin/env bash
+echo "AD_CALL $*" >> "$SC_LOG"
+EOF
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+: > "$SC_LOG"
+FAKE_DESCRIBE_RC=1 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm >/dev/null
+grep -qF "GCLOUD_CREATE compute instances create saved-vm" "$SC_LOG" || fail "fresh deploy did not create VM when describe failed"
 grep -qxF 'remote_control = true' "$cfg_vm" || fail "fresh deploy did not default remote_control = true"
 grep -qxF 'auto_install = true' "$cfg_vm" || fail "fresh deploy did not default auto_install = true"
 grep -qF "AD_CALL update --install-timer" "$SC_LOG" || fail "fresh plain deploy did not install auto-update timer"

@@ -42,8 +42,9 @@ Management actions:
 
 Notes:
   Fresh deploys enable [web] remote_control = true by default (allowing remote session control
-  and interactive SSH terminals over your private tailnet). Existing values in config.toml are
-  preserved on plain redeploys.
+  and interactive SSH terminals over your private tailnet on builds that support it). Existing
+  values in config.toml are preserved on plain redeploys; set remote_control = false to keep
+  remote sessions read-only.
 EOF
 }
 
@@ -138,9 +139,9 @@ set_toml_key() {
                 done = 1
             }
         }
-        /^[[:space:]]*\[/ {
+        /^[[:space:]]*\[(\[)?[[:space:]]*[A-Za-z0-9._-]+[[:space:]]*(\])?\][[:space:]]*(#.*)?$/ {
             flush_sec()
-            in_sec = ($0 ~ "^[[:space:]]*\\[" sec "\\][[:space:]]*(#.*)?$")
+            in_sec = ($0 ~ "^[[:space:]]*\\[[[:space:]]*" sec "[[:space:]]*\\][[:space:]]*(#.*)?$")
             print
             next
         }
@@ -170,7 +171,10 @@ toml_is_false() {
     sec="$1"; key="$2"; file="$3"
     [ -f "$file" ] || return 1
     awk -v sec="$sec" -v key="$key" '\''
-        /^[[:space:]]*\[/ { in_sec = ($0 ~ "^[[:space:]]*\\[" sec "\\][[:space:]]*(#.*)?$"); next }
+        /^[[:space:]]*\[(\[)?[[:space:]]*[A-Za-z0-9._-]+[[:space:]]*(\])?\][[:space:]]*(#.*)?$/ {
+            in_sec = ($0 ~ "^[[:space:]]*\\[[[:space:]]*" sec "[[:space:]]*\\][[:space:]]*(#.*)?$")
+            next
+        }
         in_sec && $0 ~ "^[[:space:]]*" key "[[:space:]]*=[[:space:]]*false([[:space:]]*(#.*)?)?$" { found = 1 }
         END { exit(found ? 0 : 1) }
     '\'' "$file"
@@ -185,13 +189,16 @@ case "$ACTION" in
         gssh "set -euo pipefail
 ${REMOTE_SET_TOML}
 NEW_BIN=\"\$HOME/.local/bin/.agent-deck.new\"
+CUR_BIN=\"\$HOME/.local/bin/agent-deck\"
+PREV_BIN=\"\$HOME/.local/bin/agent-deck.prev\"
 chmod 755 \"\$NEW_BIN\"
 if ! \"\$NEW_BIN\" --version >/dev/null 2>&1; then
     rm -f \"\$NEW_BIN\"
     echo 'Error: uploaded binary failed --version smoke check; existing binary left untouched.' >&2
     exit 1
 fi
-mv -f \"\$NEW_BIN\" \"\$HOME/.local/bin/agent-deck\"
+[ -f \"\$CUR_BIN\" ] && cp -p \"\$CUR_BIN\" \"\$PREV_BIN\"
+mv -f \"\$NEW_BIN\" \"\$CUR_BIN\"
 CFG=\"\$HOME/.config/agent-deck/config.toml\"
 set_toml_key web phone_view true \"\$CFG\" default
 set_toml_key web remote_control true \"\$CFG\" force
@@ -202,6 +209,15 @@ if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
 fi
 systemctl --user restart agent-deck-web.service
 sleep 2
+if ! systemctl --user is-active agent-deck-web.service >/dev/null 2>&1; then
+    if [ -f \"\$PREV_BIN\" ]; then
+        mv -f \"\$PREV_BIN\" \"\$CUR_BIN\"
+        systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
+    fi
+    echo 'Error: agent-deck-web.service failed to become active after binary update; rolled back.' >&2
+    exit 1
+fi
+rm -f \"\$PREV_BIN\"
 systemctl --user is-active agent-deck-web.service"
         echo "==> Updated $VM_NAME with local binary, enabled [web] remote_control = true, and paused upstream auto-update."
         exit 0
@@ -323,14 +339,20 @@ HUB_META=$(gssh "set -euo pipefail
 ${REMOTE_SET_TOML}
 TS_HOST=\$(tailscale status --self --json | jq -r '.Self.DNSName | rtrimstr(\".\")')
 mkdir -p \"\$HOME/.config/systemd/user\" \"\$HOME/.config/systemd/user/agent-deck-autoupdate.service.d\"
-cat > \"\$HOME/.config/systemd/user/agent-deck-web.service\" <<EOF
+UNIT_FILE=\"\$HOME/.config/systemd/user/agent-deck-web.service\"
+STREAM_REMOTES_ARG=\"\"
+if [ -f \"\$UNIT_FILE\" ]; then
+    existing_sr=\$(sed -nE 's/.*(--stream-remotes[[:space:]]+[^[:space:]]+).*/\\1/p' \"\$UNIT_FILE\" | head -n 1 || true)
+    [ -n \"\$existing_sr\" ] && STREAM_REMOTES_ARG=\" \${existing_sr}\"
+fi
+cat > \"\$UNIT_FILE\" <<EOF
 [Unit]
 Description=Agent Deck Cloud Hub
 After=network.target
 
 [Service]
 Type=simple
-ExecStart=\$HOME/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host \$TS_HOST
+ExecStart=\$HOME/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host \$TS_HOST\${STREAM_REMOTES_ARG}
 Restart=on-failure
 RestartSec=3
 Environment=PATH=\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
