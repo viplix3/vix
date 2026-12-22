@@ -43,8 +43,10 @@ jobs:
           curl -fsSL "$url" -o "${tmp}/${tarball}"
           printf '%s  %s\n' "$GIT_CLIFF_SHA512" "${tmp}/${tarball}" | sha512sum -c -
           tar -xzf "${tmp}/${tarball}" -C "$tmp"
-          install -m 755 "${tmp}/git-cliff-${GIT_CLIFF_VERSION}/git-cliff" /usr/local/bin/git-cliff
-          git-cliff --version
+          mkdir -p "${HOME}/.local/bin"
+          install -m 755 "${tmp}/git-cliff-${GIT_CLIFF_VERSION}/git-cliff" "${HOME}/.local/bin/git-cliff"
+          printf '%s\n' "${HOME}/.local/bin" >> "$GITHUB_PATH"
+          "${HOME}/.local/bin/git-cliff" --version
 
       - name: Bump version, update changelog, and open release PR
         run: |
