@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Git pre-commit hook: scan STAGED content for secrets and em-dashes (U+2014),
+# then run the repo's ./checks/run.sh --fast if it has one.
+# Bypass: VIX_SKIP_HOOKS=1
+set -euo pipefail
+
+if [ "${VIX_SKIP_HOOKS:-}" = 1 ]; then
+    echo "pre-commit: skipped (VIX_SKIP_HOOKS=1)" >&2
+    exit 0
+fi
+
+# Keep in sync with checks/rules/02-no-secrets.sh.
+SECRET_PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}'
+EM_DASH="$(printf '\342\200\224')"
+
+die() { echo "pre-commit: $*" >&2; exit 1; }
+
+root="$(git rev-parse --show-toplevel)" || die "not inside a git work tree"
+cd "$root"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+list="$work/list"
+tmp="$work/blob"
+
+# matches <grep args...>: grep, but any status other than match/no-match is fatal.
+matches() {
+    local rc=0
+    LC_ALL=C grep "$@" "$tmp" || rc=$?
+    [ "$rc" -le 1 ] || die "grep failed with exit status $rc"
+    return "$rc"
+}
+
+# T (type change) catches a symlink replaced by a regular file. Submodule
+# entries have no blob to scan.
+git diff --cached --name-only -z --diff-filter=ACMRT --ignore-submodules=all > "$list" \
+    || die "cannot list staged files"
+
+secrets=()
+dashes=()
+while IFS= read -r -d '' rel; do
+    # ":0:" pins the stage, so a path like "1:foo" is not read as stage 1.
+    git show ":0:$rel" > "$tmp" || die "cannot read staged content of $rel"
+    if matches -q -a -E -e "$SECRET_PATTERN"; then
+        secrets+=("$rel")
+    fi
+    nul_count="$(LC_ALL=C tr -cd '\000' < "$tmp" | wc -c)"
+    if [ "$nul_count" -eq 0 ] && matches -n -a -F -e "$EM_DASH" > "$work/hits"; then
+        while IFS=: read -r lineno _; do
+            dashes+=("$rel:$lineno")
+        done < "$work/hits"
+    fi
+done < "$list"
+
+failed=0
+if [ "${#secrets[@]}" -gt 0 ]; then
+    echo "pre-commit: potential secret or private key staged in:" >&2
+    printf '  - %s\n' "${secrets[@]}" >&2
+    failed=1
+fi
+if [ "${#dashes[@]}" -gt 0 ]; then
+    echo "pre-commit: Unicode em-dash (U+2014) staged in:" >&2
+    printf '  - %s\n' "${dashes[@]}" >&2
+    failed=1
+fi
+
+if [ -x ./checks/run.sh ]; then
+    # Git exports GIT_DIR/GIT_INDEX_FILE to hooks; leaking them would point any
+    # git command run by the checks at this repository.
+    # shellcheck disable=SC2046
+    unset $(git rev-parse --local-env-vars)
+    if ! ./checks/run.sh --fast >&2; then
+        echo "pre-commit: ./checks/run.sh --fast failed" >&2
+        failed=1
+    fi
+fi
+
+exit "$failed"
