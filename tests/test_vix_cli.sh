@@ -289,3 +289,159 @@ EOF
 chmod +x "$STUB_BIN/fake-claude"
 out="$(CLAUDE_BIN="$STUB_BIN/fake-claude" "$REPO_DIR/bin/claude-work")"
 assert_eq "$out" "CFG=$HOME/custom-work-cfg" "bin/claude-work should load CLAUDE_WORK_CONFIG_DIR from config.env"
+
+# 13. vix account add / ls manages [profiles.<name>.<tool>] slots in agent-deck config.toml
+AD_CFG="$XDG_CONFIG_HOME/agent-deck/config.toml"
+rm -rf "$XDG_CONFIG_HOME/agent-deck"
+assert_eq "$("$VIX_BIN" account ls)" "(no profiles configured)" "vix account ls when config missing"
+
+# 13a. Default add writes claude, antigravity, and codex sections with 600 perms
+"$VIX_BIN" account add team >/dev/null
+[ -f "$AD_CFG" ] || fail "vix account add did not create config.toml"
+case "$(ls -l "$AD_CFG")" in -rw-------*) ;; *) fail "new config.toml must be mode 600: $(ls -l "$AD_CFG")" ;; esac
+grep -qxF '[profiles.team.claude]' "$AD_CFG" || fail "missing [profiles.team.claude]"
+grep -qxF 'config_dir = "~/.claude-team"' "$AD_CFG" || fail "missing claude config_dir"
+grep -qxF '[profiles.team.antigravity]' "$AD_CFG" || fail "missing [profiles.team.antigravity]"
+grep -qxF 'data_dir = "~/.gemini-team"' "$AD_CFG" || fail "missing antigravity data_dir"
+grep -qxF '[profiles.team.codex]' "$AD_CFG" || fail "missing [profiles.team.codex]"
+grep -qxF 'config_dir = "~/.codex-team"' "$AD_CFG" || fail "missing codex config_dir"
+
+# 13b. Idempotency: second run does not duplicate sections or overwrite custom values; tightens 644 -> 600
+chmod 644 "$AD_CFG"
+before_count="$(grep -c '^\[profiles\.team\.' "$AD_CFG")"
+assert_eq "$before_count" "3" "expected 3 team sections"
+"$VIX_BIN" account add team >/dev/null
+after_count="$(grep -c '^\[profiles\.team\.' "$AD_CFG")"
+assert_eq "$after_count" "3" "second vix account add duplicated sections"
+case "$(ls -l "$AD_CFG")" in -rw-------*) ;; *) fail "updated config.toml must be mode 600: $(ls -l "$AD_CFG")" ;; esac
+
+# 13c. Subset of tools + custom --dir + preserves existing content
+printf '\n[web]\nphone_view = true\n' >> "$AD_CFG"
+"$VIX_BIN" account add client claude agy >/dev/null
+grep -qxF '[profiles.client.claude]' "$AD_CFG" || fail "missing [profiles.client.claude]"
+grep -qxF '[profiles.client.antigravity]' "$AD_CFG" || fail "missing [profiles.client.antigravity]"
+if grep -qxF '[profiles.client.codex]' "$AD_CFG"; then
+    fail "vix account add client claude agy should not add codex"
+fi
+grep -qxF 'phone_view = true' "$AD_CFG" || fail "vix account add clobbered existing config.toml content"
+
+# shellcheck disable=SC2088
+"$VIX_BIN" account add custom claude --dir '~/.claude-custom' >/dev/null
+grep -qxF '[profiles.custom.claude]' "$AD_CFG" || fail "missing [profiles.custom.claude]"
+grep -qxF 'config_dir = "~/.claude-custom"' "$AD_CFG" || fail "missing custom claude config_dir"
+
+# 13d. vix account ls lists profiles and tools including antigravity and single-quoted TOML syntax (both tomllib & awk fallback)
+printf "\n[profiles.'sq'.claude]\nconfig_dir = '~/.claude-sq'\n" >> "$AD_CFG"
+NO_PY_BIN="$TMP/no-py-bin"
+mkdir -p "$NO_PY_BIN"
+cat > "$NO_PY_BIN/python3" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$NO_PY_BIN/python3"
+for ls_path in "$PATH" "$NO_PY_BIN:$PATH"; do
+    out="$(PATH="$ls_path" "$VIX_BIN" account ls)"
+    grep -q 'team' <<<"$out" || fail "vix account ls missing team: $out"
+    grep -q 'antigravity' <<<"$out" || fail "vix account ls missing antigravity: $out"
+    grep -q 'custom' <<<"$out" || fail "vix account ls missing custom: $out"
+    grep -q 'sq' <<<"$out" || fail "vix account ls missing single-quoted profile: $out"
+    if grep -q "'~/.claude-sq'" <<<"$out"; then
+        fail "vix account ls must strip surrounding single quotes from value: $out"
+    fi
+done
+
+# 13d2. Alternate TOML header/key forms must work WITHOUT python3 tomllib too
+
+for alt in \
+    $'[profiles.alt1."claude"]\nconfig_dir = "~/.a1"\n' \
+    $'[profiles.\x27alt2\x27.claude]\nconfig_dir = "~/.a2"\n' \
+    $'[ profiles.alt3.claude ]\nconfig_dir = "~/.a3"\n' \
+    $'[profiles.alt4]\nclaude = { config_dir = "~/.a4" }\n' \
+    $'[profiles.alt5]\nclaude.config_dir = "~/.a5"\n'; do
+    printf '%s' "$alt" > "$AD_CFG"
+    pname="$(printf '%s' "$alt" | sed -nE "s/.*(alt[0-9]).*/\1/p" | head -1)"
+    before_toml="$(cat "$AD_CFG")"
+    out="$(PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add "$pname" claude)" || fail "should succeed with exists for $pname without tomllib"
+    grep -qF "exists: [profiles.${pname}.claude]" <<<"$out" || fail "missing exists notice for $pname: $out"
+    assert_eq "$(cat "$AD_CFG")" "$before_toml" "must leave file unchanged for $pname"
+done
+
+# Conflict forms that cannot safely have [profiles.<name>.claude] appended must exit non-zero & preserve file (even without tomllib)
+for conflict in \
+    $'[profiles]\nc1 = { claude = { config_dir = "~/.c1" } }\n' \
+    $'[profiles]\nc2 = { codex = { config_dir = "~/.c2" } }\n' \
+    $'profiles.c3.claude.config_dir = "~/.c3"\n' \
+    $'profiles = { c4 = { claude = { config_dir = "~/.c4" } } }\n'; do
+    printf '%s' "$conflict" > "$AD_CFG"
+    cname="$(printf '%s' "$conflict" | sed -nE "s/.*(c[0-9]).*/\1/p" | head -1)"
+    before_toml="$(cat "$AD_CFG")"
+    if out="$(PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add "$cname" claude 2>&1)"; then
+        fail "vix account add must refuse conflicting TOML form for $cname: $out"
+    fi
+    if grep -qF "added:" <<<"$out"; then
+        fail "refused write must not print added: $out"
+    fi
+    assert_eq "$(cat "$AD_CFG")" "$before_toml" "conflicting write must leave file untouched for $cname"
+done
+
+# Already-invalid TOML must be refused when python3 tomllib is present, leaving original intact and printing no 'added:'
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
+    printf '[broken\n' > "$AD_CFG"
+    if out="$("$VIX_BIN" account add invtest claude 2>&1)"; then
+        fail "vix account add must refuse already-invalid TOML: $out"
+    fi
+    if grep -qF "added:" <<<"$out"; then
+        fail "refused invalid TOML must not print added: $out"
+    fi
+    assert_eq "$(cat "$AD_CFG")" "[broken" "invalid TOML refusal must leave original untouched"
+fi
+
+# 13e. Validation, TOML-injection, symlink, and legacy-config guards fail closed
+for bad_name in "" "bad.name" "bad name" "bad]x" "../evil" $'bad\nline'; do
+    if "$VIX_BIN" account add "$bad_name" >/dev/null 2>&1; then
+        fail "vix account add must reject invalid profile name '$bad_name'"
+    fi
+done
+if "$VIX_BIN" account add "" claude >/dev/null 2>&1; then
+    fail "vix account add must reject empty first arg even when tool follows"
+fi
+if "$VIX_BIN" account add ok bogus >/dev/null 2>&1; then
+    fail "vix account add must reject unknown tool name"
+fi
+# shellcheck disable=SC2088
+if "$VIX_BIN" account add ok claude codex --dir '~/.x' >/dev/null 2>&1; then
+    fail "vix account add must reject --dir when multiple tools are selected"
+fi
+# shellcheck disable=SC2088
+if "$VIX_BIN" account add ok claude --dir '~/.bad"quote' >/dev/null 2>&1; then
+    fail "vix account add must reject quotes in --dir"
+fi
+if "$VIX_BIN" account add ok claude --dir $'~/.bad\nline' >/dev/null 2>&1; then
+    fail "vix account add must reject newlines in --dir"
+fi
+if "$VIX_BIN" account add ok claude --dir $'~/.bad\001ctrl' >/dev/null 2>&1; then
+    fail "vix account add must reject control chars in --dir"
+fi
+
+# Refuses symlinked config.toml
+rm -f "$AD_CFG"
+printf '[ui]\n' > "$TMP/real-config.toml"
+ln -s "$TMP/real-config.toml" "$AD_CFG"
+if "$VIX_BIN" account add symtest claude >/dev/null 2>&1; then
+    fail "vix account add must refuse symlinked config.toml"
+fi
+rm -f "$AD_CFG"
+
+# Refuses shadowing legacy ~/.agent-deck/config.toml when XDG config is absent
+mkdir -p "$HOME/.agent-deck"
+printf '[ui]\n' > "$HOME/.agent-deck/config.toml"
+if "$VIX_BIN" account add legtest claude >/dev/null 2>&1; then
+    fail "vix account add must refuse shadowing legacy ~/.agent-deck/config.toml"
+fi
+rm -rf "$HOME/.agent-deck"
+
+# Works cleanly when existing config.toml lacks a trailing newline
+printf '[ui]\nshow_only_installed_tools = true' > "$AD_CFG"
+"$VIX_BIN" account add notrail claude >/dev/null
+grep -qxF 'show_only_installed_tools = true' "$AD_CFG" || fail "corrupted line lacking trailing newline"
+grep -qxF '[profiles.notrail.claude]' "$AD_CFG" || fail "missing [profiles.notrail.claude] after no-newline EOF"
