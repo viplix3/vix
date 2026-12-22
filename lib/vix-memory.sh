@@ -291,38 +291,43 @@ with_tier_lock() {
         (flock 9 || exit 1; "$@") 9>"${tier_dir}/.mem.lock"
         return $?
     fi
-    local lock_dir="${tier_dir}/.mem.lock.d"
-    local reclaim="${tier_dir}/.mem.reclaim.d"
-    local attempts=0 holder_pid="" holder_pid2="" reclaimed=0
-    while ! mkdir "$lock_dir" 2>/dev/null; do
+    local lock_file="${tier_dir}/.mem.lock.pid"
+    local reclaim="${tier_dir}/.mem.reclaim.pid"
+    local my_pid="${BASHPID:-$$}"
+    local attempts=0 holder_pid="" holder_pid2="" rpid="" rpid2="" reclaimed=0
+    while ! (umask 077; set -C; printf '%s\n' "$my_pid" > "$lock_file") 2>/dev/null; do
         reclaimed=0
-        if mkdir "$reclaim" 2>/dev/null; then
-            if [ -f "${lock_dir}/pid" ]; then
-                holder_pid="$(tr -d '[:space:]' 2>/dev/null < "${lock_dir}/pid" || true)"
+        if [ -f "$lock_file" ]; then
+            if (umask 077; set -C; printf '%s\n' "$my_pid" > "$reclaim") 2>/dev/null; then
+                holder_pid="$(tr -d '[:space:]' 2>/dev/null < "$lock_file" || true)"
                 if [[ "$holder_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$holder_pid" 2>/dev/null; then
-                    holder_pid2="$(tr -d '[:space:]' 2>/dev/null < "${lock_dir}/pid" || true)"
-                    if [ "$holder_pid2" = "$holder_pid" ] && rm -rf "$lock_dir" 2>/dev/null; then
+                    holder_pid2="$(tr -d '[:space:]' 2>/dev/null < "$lock_file" || true)"
+                    if [ "$holder_pid2" = "$holder_pid" ] && rm -f "$lock_file" 2>/dev/null; then
                         reclaimed=1
                     fi
                 fi
+                rm -f "$reclaim" 2>/dev/null || true
+            elif [ -f "$reclaim" ]; then
+                rpid="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
+                if [[ "$rpid" =~ ^[0-9]+$ ]] && ! kill -0 "$rpid" 2>/dev/null; then
+                    rpid2="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
+                    [ "$rpid2" = "$rpid" ] && rm -f "$reclaim" 2>/dev/null || true
+                fi
             fi
-            rmdir "$reclaim" 2>/dev/null || true
         fi
         if [ "$reclaimed" -eq 1 ]; then
             continue
         fi
         attempts=$((attempts + 1))
         if [ "$attempts" -ge 50 ]; then
-            echo "Error: timed out waiting for memory lock ${lock_dir} (remove ${lock_dir} and ${reclaim} if no vix process is running)" >&2
+            echo "Error: timed out waiting for memory lock ${lock_file} (remove ${lock_file} and ${reclaim} if no vix process is running)" >&2
             return 1
         fi
         sleep 0.1
     done
-    printf '%s\n' "$$" 2>/dev/null > "${lock_dir}/pid" || true
     local rc=0
     "$@" || rc=$?
-    rm -f "${lock_dir}/pid" 2>/dev/null || true
-    rm -rf "$lock_dir" 2>/dev/null || true
+    rm -f "$lock_file" 2>/dev/null || true
     return "$rc"
 }
 
@@ -1127,27 +1132,38 @@ with_tier_lock() {
         (flock 9 || exit 1; "$@") 9>"${_wtl_dir}/.mem.lock"
         return $?
     fi
-    _wtl_lock="${_wtl_dir}/.mem.lock.d"
-    _wtl_reclaim="${_wtl_dir}/.mem.reclaim.d"
+    _wtl_lock="${_wtl_dir}/.mem.lock.pid"
+    _wtl_reclaim="${_wtl_dir}/.mem.reclaim.pid"
     _wtl_attempts=0
-    while ! mkdir "$_wtl_lock" 2>/dev/null; do
+    while ! (umask 077; set -C; printf '%s\n' "$$" > "$_wtl_lock") 2>/dev/null; do
         _wtl_reclaimed=0
-        if mkdir "$_wtl_reclaim" 2>/dev/null; then
-            if [ -f "${_wtl_lock}/pid" ]; then
-                _wtl_pid="$(tr -d '[:space:]' 2>/dev/null < "${_wtl_lock}/pid" || true)"
+        if [ -f "$_wtl_lock" ]; then
+            if (umask 077; set -C; printf '%s\n' "$$" > "$_wtl_reclaim") 2>/dev/null; then
+                _wtl_pid="$(tr -d '[:space:]' 2>/dev/null < "$_wtl_lock" || true)"
                 case "$_wtl_pid" in
                     ''|*[!0-9]*) ;;
                     *)
                         if ! kill -0 "$_wtl_pid" 2>/dev/null; then
-                            _wtl_pid2="$(tr -d '[:space:]' 2>/dev/null < "${_wtl_lock}/pid" || true)"
-                            if [ "$_wtl_pid2" = "$_wtl_pid" ] && rm -rf "$_wtl_lock" 2>/dev/null; then
+                            _wtl_pid2="$(tr -d '[:space:]' 2>/dev/null < "$_wtl_lock" || true)"
+                            if [ "$_wtl_pid2" = "$_wtl_pid" ] && rm -f "$_wtl_lock" 2>/dev/null; then
                                 _wtl_reclaimed=1
                             fi
                         fi
                         ;;
                 esac
+                rm -f "$_wtl_reclaim" 2>/dev/null || true
+            elif [ -f "$_wtl_reclaim" ]; then
+                _wtl_rpid="$(tr -d '[:space:]' 2>/dev/null < "$_wtl_reclaim" || true)"
+                case "$_wtl_rpid" in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        if ! kill -0 "$_wtl_rpid" 2>/dev/null; then
+                            _wtl_rpid2="$(tr -d '[:space:]' 2>/dev/null < "$_wtl_reclaim" || true)"
+                            [ "$_wtl_rpid2" = "$_wtl_rpid" ] && rm -f "$_wtl_reclaim" 2>/dev/null || true
+                        fi
+                        ;;
+                esac
             fi
-            rmdir "$_wtl_reclaim" 2>/dev/null || true
         fi
         if [ "$_wtl_reclaimed" -eq 1 ]; then
             continue
@@ -1159,11 +1175,9 @@ with_tier_lock() {
         fi
         sleep 0.1 2>/dev/null || sleep 1
     done
-    printf '%s\n' "$$" 2>/dev/null > "${_wtl_lock}/pid" || true
     _wtl_rc=0
     "$@" || _wtl_rc=$?
-    rm -f "${_wtl_lock}/pid" 2>/dev/null || true
-    rm -rf "$_wtl_lock" 2>/dev/null || true
+    rm -f "$_wtl_lock" 2>/dev/null || true
     return "$_wtl_rc"
 }
 
@@ -1344,6 +1358,11 @@ WantedBy=timers.target
 EOF
             local mgr_xdg=""
             mgr_xdg="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^XDG_CONFIG_HOME=//p' | head -n 1 || true)"
+            local legacy_udir="$HOME/.config/systemd/user"
+            if [ "$udir" != "$legacy_udir" ] && { [ -e "${legacy_udir}/vix-memory-sync.timer" ] || [ -L "${legacy_udir}/vix-memory-sync.timer" ] || [ -e "${legacy_udir}/vix-memory-sync.service" ] || [ -L "${legacy_udir}/vix-memory-sync.service" ]; }; then
+                systemctl --user disable --now vix-memory-sync.timer vix-memory-sync.service 2>/dev/null || true
+                rm -f "${legacy_udir}/vix-memory-sync.timer" "${legacy_udir}/vix-memory-sync.service"
+            fi
             if [ "${mgr_xdg:-$HOME/.config}" != "$CFG_BASE" ]; then
                 systemctl --user link "${udir}/vix-memory-sync.service" "${udir}/vix-memory-sync.timer" || return 1
             fi
@@ -1371,9 +1390,12 @@ EOF
     else
         if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
             local udir="${CFG_BASE}/systemd/user"
-            systemctl --user disable --now vix-memory-sync.timer 2>/dev/null || true
+            local legacy_udir="$HOME/.config/systemd/user"
+            systemctl --user disable --now vix-memory-sync.timer vix-memory-sync.service 2>/dev/null || true
             rm -f "${udir}/vix-memory-sync.timer" \
-                  "${udir}/vix-memory-sync.service"
+                  "${udir}/vix-memory-sync.service" \
+                  "${legacy_udir}/vix-memory-sync.timer" \
+                  "${legacy_udir}/vix-memory-sync.service"
             systemctl --user daemon-reload 2>/dev/null || true
         fi
         if command -v crontab >/dev/null 2>&1; then

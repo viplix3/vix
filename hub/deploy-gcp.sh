@@ -443,8 +443,14 @@ CFG="$HOME/.config/agent-deck/config.toml"
 BACKUP_DIR=""
 KEEP_BACKUP_DIR=0
 ROLLBACK_OK=1
+ROLLBACK_RAN=0
+COMMITTED=0
 cleanup_remote() {
     rm -f "$STAGE_BIN"
+    if [ "$COMMITTED" -eq 0 ] && [ "$ROLLBACK_RAN" -eq 0 ] && [ "$KEEP_BACKUP_DIR" -eq 1 ] && [ -n "$BACKUP_DIR" ]; then
+        restore_update_timer || true
+        echo "Error: interrupted before commit; backups preserved in ${BACKUP_DIR}" >&2
+    fi
     if [ -n "$BACKUP_DIR" ] && [ "$KEEP_BACKUP_DIR" -eq 0 ]; then
         rm -rf "$BACKUP_DIR"
     fi
@@ -475,16 +481,22 @@ if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
 fi
 
 restore_update_timer() {
+    local timer_ok=1
     if [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
-        systemctl --user enable agent-deck-autoupdate.timer 2>/dev/null || true
+        systemctl --user enable agent-deck-autoupdate.timer 2>/dev/null || timer_ok=0
+    elif [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
+        systemctl --user disable agent-deck-autoupdate.timer 2>/dev/null || timer_ok=0
     else
         systemctl --user disable agent-deck-autoupdate.timer 2>/dev/null || true
     fi
     if [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
-        systemctl --user start agent-deck-autoupdate.timer 2>/dev/null || true
+        systemctl --user start agent-deck-autoupdate.timer 2>/dev/null || timer_ok=0
+    elif [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
+        systemctl --user stop agent-deck-autoupdate.timer 2>/dev/null || timer_ok=0
     else
         systemctl --user stop agent-deck-autoupdate.timer 2>/dev/null || true
     fi
+    [ "$timer_ok" -eq 1 ]
 }
 
 backup_ok=1
@@ -503,30 +515,36 @@ if [ "$backup_ok" -eq 1 ] && [ -f "$CFG" ]; then
     cp -p "$CFG" "$BACKUP_DIR/config.toml" || backup_ok=0
 fi
 if [ "$backup_ok" -ne 1 ]; then
-    restore_update_timer
     rm -f "$STAGE_BIN"
-    echo 'Error: failed to create pre-update backups; restored timer state without modifying agent-deck or config.toml.' >&2
+    if restore_update_timer; then
+        echo 'Error: failed to create pre-update backups; restored timer state without modifying agent-deck or config.toml.' >&2
+    else
+        echo 'Error: failed to create pre-update backups and failed to restore timer state (agent-deck and config.toml were not modified).' >&2
+    fi
     exit 1
 fi
 
 rollback_update() {
     local bin_swapped="${1:-0}"
+    local files_ok=1
+    ROLLBACK_RAN=1
     ROLLBACK_OK=1
     if [ "$HAD_CFG" -eq 1 ]; then
-        atomic_restore_file "$BACKUP_DIR/config.toml" "$CFG" 600 || ROLLBACK_OK=0
+        atomic_restore_file "$BACKUP_DIR/config.toml" "$CFG" 600 || files_ok=0
     else
-        rm -f "$CFG" || ROLLBACK_OK=0
+        rm -f "$CFG" || files_ok=0
     fi
     if [ "$bin_swapped" -eq 1 ]; then
         if [ "$HAD_BIN" -eq 1 ]; then
-            atomic_restore_file "$BACKUP_DIR/agent-deck" "$CUR_BIN" || ROLLBACK_OK=0
+            atomic_restore_file "$BACKUP_DIR/agent-deck" "$CUR_BIN" || files_ok=0
         else
-            rm -f "$CUR_BIN" || ROLLBACK_OK=0
+            rm -f "$CUR_BIN" || files_ok=0
         fi
     fi
-    restore_update_timer
+    [ "$files_ok" -eq 1 ] || ROLLBACK_OK=0
+    restore_update_timer || ROLLBACK_OK=0
     rm -f "$STAGE_BIN"
-    if [ "$bin_swapped" -eq 1 ] && [ "$ROLLBACK_OK" -eq 1 ]; then
+    if [ "$bin_swapped" -eq 1 ] && [ "$files_ok" -eq 1 ]; then
         systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
     fi
     if [ "$ROLLBACK_OK" -eq 1 ]; then
@@ -587,6 +605,8 @@ if [ "$restart_ok" -ne 1 ] || [ "$active_ok" -ne 1 ]; then
     exit 1
 fi
 
+COMMITTED=1
+KEEP_BACKUP_DIR=0
 rm -rf "$BACKUP_DIR"
 BACKUP_DIR=""
 exec 9>&-
@@ -632,9 +652,15 @@ DROPIN_FILE="$DROPIN_DIR/restart-web.conf"
 BACKUP_DIR=""
 KEEP_BACKUP_DIR=0
 ROLLBACK_OK=1
+ROLLBACK_RAN=0
+COMMITTED=0
 cleanup_remote() {
     if [ -n "$STAGE_BIN" ]; then
         rm -f "$STAGE_BIN"
+    fi
+    if [ "$COMMITTED" -eq 0 ] && [ "$ROLLBACK_RAN" -eq 0 ] && [ "$KEEP_BACKUP_DIR" -eq 1 ] && [ -n "$BACKUP_DIR" ]; then
+        restore_deploy_timer || true
+        echo "Error: interrupted before commit; backups preserved in ${BACKUP_DIR}" >&2
     fi
     if [ -n "$BACKUP_DIR" ] && [ "$KEEP_BACKUP_DIR" -eq 0 ]; then
         rm -rf "$BACKUP_DIR"
@@ -666,16 +692,22 @@ else
 fi
 
 restore_deploy_timer() {
+    local timer_ok=1
     if [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
-        systemctl --user enable agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+        systemctl --user enable agent-deck-autoupdate.timer >/dev/null 2>&1 || timer_ok=0
+    elif [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
+        systemctl --user disable agent-deck-autoupdate.timer >/dev/null 2>&1 || timer_ok=0
     else
         systemctl --user disable agent-deck-autoupdate.timer >/dev/null 2>&1 || true
     fi
     if [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
-        systemctl --user start agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+        systemctl --user start agent-deck-autoupdate.timer >/dev/null 2>&1 || timer_ok=0
+    elif [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
+        systemctl --user stop agent-deck-autoupdate.timer >/dev/null 2>&1 || timer_ok=0
     else
         systemctl --user stop agent-deck-autoupdate.timer >/dev/null 2>&1 || true
     fi
+    [ "$timer_ok" -eq 1 ]
 }
 
 backup_ok=1
@@ -704,48 +736,54 @@ if [ "$backup_ok" -eq 1 ] && [ -f "$DROPIN_FILE" ]; then
     cp -p "$DROPIN_FILE" "$BACKUP_DIR/restart-web.conf" || backup_ok=0
 fi
 if [ "$backup_ok" -ne 1 ]; then
-    restore_deploy_timer
     if [ -n "$STAGE_BIN" ]; then
         rm -f "$STAGE_BIN"
     fi
-    echo 'Error: failed to create pre-deploy backups; restored timer state without modifying existing files.' >&2
+    if restore_deploy_timer; then
+        echo 'Error: failed to create pre-deploy backups; restored timer state without modifying existing files.' >&2
+    else
+        echo 'Error: failed to create pre-deploy backups and failed to restore timer state (existing files were not modified).' >&2
+    fi
     exit 1
 fi
 
 rollback_deploy() {
     local bin_swapped="${1:-0}" unit_written="${2:-0}" service_touched="${3:-0}"
+    local files_ok=1
+    ROLLBACK_RAN=1
     ROLLBACK_OK=1
     if [ "$HAD_CFG" -eq 1 ]; then
-        atomic_restore_file "$BACKUP_DIR/config.toml" "$CFG" 600 || ROLLBACK_OK=0
+        atomic_restore_file "$BACKUP_DIR/config.toml" "$CFG" 600 || files_ok=0
     else
-        rm -f "$CFG" || ROLLBACK_OK=0
+        rm -f "$CFG" || files_ok=0
     fi
     if [ "$bin_swapped" -eq 1 ]; then
         if [ "$HAD_BIN" -eq 1 ]; then
-            atomic_restore_file "$BACKUP_DIR/agent-deck" "$CUR_BIN" || ROLLBACK_OK=0
+            atomic_restore_file "$BACKUP_DIR/agent-deck" "$CUR_BIN" || files_ok=0
         else
-            rm -f "$CUR_BIN" || ROLLBACK_OK=0
+            rm -f "$CUR_BIN" || files_ok=0
         fi
     fi
     if [ "$unit_written" -eq 1 ]; then
         if [ "$HAD_UNIT" -eq 1 ]; then
-            atomic_restore_file "$BACKUP_DIR/agent-deck-web.service" "$UNIT_FILE" || ROLLBACK_OK=0
+            atomic_restore_file "$BACKUP_DIR/agent-deck-web.service" "$UNIT_FILE" || files_ok=0
         else
             systemctl --user disable --now agent-deck-web.service >/dev/null 2>&1 || true
-            rm -f "$UNIT_FILE" || ROLLBACK_OK=0
+            rm -f "$UNIT_FILE" || files_ok=0
         fi
         if [ "$HAD_DROPIN" -eq 1 ]; then
-            atomic_restore_file "$BACKUP_DIR/restart-web.conf" "$DROPIN_FILE" || ROLLBACK_OK=0
+            atomic_restore_file "$BACKUP_DIR/restart-web.conf" "$DROPIN_FILE" || files_ok=0
         else
-            rm -f "$DROPIN_FILE" || ROLLBACK_OK=0
+            rm -f "$DROPIN_FILE" || files_ok=0
         fi
         systemctl --user daemon-reload >/dev/null 2>&1 || true
     fi
-    restore_deploy_timer
+    [ "$files_ok" -eq 1 ] || ROLLBACK_OK=0
+    restore_deploy_timer || ROLLBACK_OK=0
     if [ -n "$STAGE_BIN" ]; then
         rm -f "$STAGE_BIN"
     fi
-    if [ "$service_touched" -eq 1 ] && [ "$HAD_UNIT" -eq 1 ] && [ "$ROLLBACK_OK" -eq 1 ]; then
+    if [ "$service_touched" -eq 1 ] && [ "$HAD_UNIT" -eq 1 ] && [ "$files_ok" -eq 1 ]; then
         systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
     fi
     if [ "$ROLLBACK_OK" -eq 1 ]; then
@@ -875,6 +913,8 @@ if [ "$reload_ok" -ne 1 ] || [ "$restart_ok" -ne 1 ] || [ "$active_ok" -ne 1 ]; 
     exit 1
 fi
 
+COMMITTED=1
+KEEP_BACKUP_DIR=0
 rm -rf "$BACKUP_DIR"
 BACKUP_DIR=""
 if [ "$USE_FORK_BIN" -eq 0 ]; then

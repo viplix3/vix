@@ -271,6 +271,7 @@ blocked $'cat <<"E F" > f\nbody\nE F\ngit push origin main'
 blocked $'cat <<EOF\n$(git push origin main)\nEOF'
 blocked $'cat <<EOF\n`git push origin main`\nEOF'
 blocked $'cat <<EOF\n\\\\$(git push origin main)\nEOF'
+blocked $'cat <<EOF\n$\\\n(git push origin main)\nEOF'
 blocked $'cat <<EOF\n$(echo hi)\nEOF\ngit push origin main'
 blocked "timeout -s KILL 30 git push origin main"
 blocked "sudo -n git push origin main"
@@ -326,6 +327,7 @@ vix claude -p "personal"
 vix claude -- -p personal
 EOF
     blocked $'cat <<EOF\n$(claude-personal)\nEOF'
+    blocked $'cat <<EOF\n$\\\n(claude-personal)\nEOF'
     while IFS= read -r c; do allowed "$c"; done <<'EOF'
 claude-work
 vix claude -p work

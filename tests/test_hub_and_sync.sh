@@ -396,6 +396,12 @@ case "$*" in
         fi
         exit 0
         ;;
+    *"enable agent-deck-autoupdate.timer"*|*"disable agent-deck-autoupdate.timer"*|*"start agent-deck-autoupdate.timer"*|*"stop agent-deck-autoupdate.timer"*)
+        if [ "${FAKE_TIMER_RESTORE_FAIL:-0}" = "1" ]; then
+            exit 1
+        fi
+        exit 0
+        ;;
     *) exit 0 ;;
 esac
 EOF
@@ -861,3 +867,23 @@ grep -qxF 'remote_control = false' "$cfg_vm" \
 grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
     || fail "mkdir failure after binary swap did not restore timer enablement"
 assert_no_staging_left
+
+# (xiii) Timer restoration failure during rollback preserves BACKUP_DIR, reports incomplete rollback,
+# and still attempts web-service recovery after restoring files
+printf '#!/usr/bin/env bash\necho TIMER_FAIL_GOOD_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf '[web]\nremote_control = false\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+: > "$SC_LOG"
+timer_err=""
+if timer_err="$(FAKE_TIMER_ENABLED_RC=0 FAKE_TIMER_RESTORE_FAIL=1 FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" 2>&1)"; then
+    fail "--update-binary must fail when web service is inactive"
+fi
+grep -qF 'incomplete' <<<"$timer_err" || fail "timer restore failure must report incomplete rollback: $timer_err"
+t_preserved_dir="$(printf '%s\n' "$timer_err" | sed -nE 's/.*backups preserved in ([^ )]+).*/\1/p' | head -n 1)"
+[ -n "$t_preserved_dir" ] && [ -d "$t_preserved_dir" ] || fail "timer restore failure did not preserve BACKUP_DIR: $timer_err"
+grep -qF 'TIMER_FAIL_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "timer restore failure prevented binary restore"
+[ "$(grep -c '^SYSTEMCTL --user restart agent-deck-web\.service$' "$SC_LOG")" -ge 2 ] \
+    || fail "timer restore failure skipped web-service recovery restart: $(cat "$SC_LOG")"
+rm -rf "$t_preserved_dir"

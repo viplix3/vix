@@ -207,16 +207,15 @@ for tool in bash git jq date mkdir rm rmdir chmod mktemp mv cat tr cut basename 
     [ -n "$tpath" ] && ln -s "$tpath" "$NOFLOCK_BIN/$tool"
 done
 "$PLAN" init "NoFlockRace" >/dev/null
-# Seed a stale dead-PID lock dir to verify serialized stale reclamation
-mkdir -p "$(dirname "$VIX_PLAN_FILE")/.plan.lock.d"
+# Seed a stale dead-PID lock file to verify serialized stale reclamation
 (true) &
 dead_pid=$!
 wait "$dead_pid"
-printf '%s\n' "$dead_pid" > "$(dirname "$VIX_PLAN_FILE")/.plan.lock.d/pid"
+printf '%s\n' "$dead_pid" > "$(dirname "$VIX_PLAN_FILE")/.plan.lock.pid"
 for i in 1 2 3 4 5 6; do PATH="$NOFLOCK_BIN" "$PLAN" add "nf$i" >/dev/null & done
 wait
-assert_eq "$("$PLAN" show --json | jq '[.steps[].id] | unique | length')" "6" "no-flock mkdir lock lost concurrent updates"
-[ ! -d "$(dirname "$VIX_PLAN_FILE")/.plan.lock.d" ] || fail "no-flock mkdir lock left .plan.lock.d behind"
+assert_eq "$("$PLAN" show --json | jq '[.steps[].id] | unique | length')" "6" "no-flock noclobber lock lost concurrent updates"
+[ ! -e "$(dirname "$VIX_PLAN_FILE")/.plan.lock.pid" ] || fail "no-flock noclobber lock left .plan.lock.pid behind"
 
 # ABA stale-lock protection: if a live writer acquires the lock between reading a dead PID and kill -0,
 # the waiter must re-read the PID and must NOT delete the new writer's live lock.
@@ -228,20 +227,19 @@ aba_dead_pid=$!
 wait "$aba_dead_pid"
 sleep 10 &
 aba_live_pid=$!
-aba_lock_dir="$(dirname "$VIX_PLAN_FILE")/.plan.lock.d"
-mkdir -p "$aba_lock_dir"
-printf '%s\n' "$aba_dead_pid" > "$aba_lock_dir/pid"
+aba_lock_file="$(dirname "$VIX_PLAN_FILE")/.plan.lock.pid"
+printf '%s\n' "$aba_dead_pid" > "$aba_lock_file"
 cat > "$SWAP_BIN/kill" <<'EOF'
 #!/usr/bin/env bash
 if [ "${1:-}" = "-0" ] && [ "${2:-}" = "$ABA_DEAD_PID" ] && [ ! -f "$ABA_SWAPPED" ]; then
     : > "$ABA_SWAPPED"
-    printf '%s\n' "$ABA_LIVE_PID" > "$ABA_LOCK_DIR/pid"
+    printf '%s\n' "$ABA_LIVE_PID" > "$ABA_LOCK_FILE"
     exit 1
 fi
 exec /bin/kill "$@"
 EOF
 chmod +x "$SWAP_BIN/kill"
-ABA_DEAD_PID="$aba_dead_pid" ABA_LIVE_PID="$aba_live_pid" ABA_LOCK_DIR="$aba_lock_dir" \
+ABA_DEAD_PID="$aba_dead_pid" ABA_LIVE_PID="$aba_live_pid" ABA_LOCK_FILE="$aba_lock_file" \
     ABA_SWAPPED="$TMP/aba-swapped" BASH_ENV="$TMP/disable-kill.sh" PATH="$SWAP_BIN:$NOFLOCK_BIN" \
     "$PLAN" add "after-aba" >/dev/null &
 aba_waiter_pid=$!
@@ -251,7 +249,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
 done
 [ -f "$TMP/aba-swapped" ] || { kill "$aba_live_pid" "$aba_waiter_pid" 2>/dev/null || true; fail "ABA kill hook did not trigger"; }
 sleep 0.15
-if [ ! -d "$aba_lock_dir" ] || [ "$(tr -d '[:space:]' 2>/dev/null < "$aba_lock_dir/pid" || true)" != "$aba_live_pid" ]; then
+if [ ! -f "$aba_lock_file" ] || [ "$(tr -d '[:space:]' 2>/dev/null < "$aba_lock_file" || true)" != "$aba_live_pid" ]; then
     kill "$aba_live_pid" "$aba_waiter_pid" 2>/dev/null || true
     fail "ABA stale-lock check deleted live writer's lock"
 fi

@@ -681,36 +681,34 @@ rm -f "$proj_file"
 VIX_MEMORY_DIR="$TMP/mem-symlink" "$MEM_BIN" rebuild
 [ -s "$proj_file" ] || fail "rebuild did not descend into symlinked VIX_MEMORY_DIR"
 
-# 6f. Portable mkdir lock fallback (no flock on PATH): successful add + stale dead-PID lock recovery + concurrent lock contention
+# 6f. Portable noclobber lock fallback (no flock on PATH): successful add + stale dead-PID lock recovery + concurrent lock contention
 NOFLOCK_BIN="$TMP/noflock-bin"
 mkdir -p "$NOFLOCK_BIN"
 for tool in bash sh git date mkdir rm rmdir chmod touch cat tr sed awk grep basename dirname mv cp od hostname cksum wc head cmp sleep sha256sum shasum openssl; do
     tpath="$(command -v "$tool" || true)"
     [ -n "$tpath" ] && ln -s "$tpath" "$NOFLOCK_BIN/$tool"
 done
-# Seed a stale lock dir with a reaped dead child PID to verify automatic recovery
+# Seed a stale lock file with a reaped dead child PID to verify automatic recovery
 tier_app="$XDG_STATE_HOME/vix/memory/default/${app_slug}"
-mkdir -p "$tier_app/.mem.lock.d"
 (true) &
 dead_pid=$!
 wait "$dead_pid"
-printf '%s\n' "$dead_pid" > "$tier_app/.mem.lock.d/pid"
-(cd "$HOME/personal/app" && PATH="$NOFLOCK_BIN" VIX_HOST_ID="pc-a" "$MEM_BIN" add "Added via mkdir lock fallback") >/dev/null
-grep -qF "Added via mkdir lock fallback" "$proj_file" || fail "mkdir lock fallback failed to add note"
-[ ! -d "$tier_app/.mem.lock.d" ] || fail "mkdir lock fallback did not clean up .mem.lock.d"
-[ ! -d "$tier_app/.mem.reclaim.d" ] || fail "mkdir lock fallback did not clean up .mem.reclaim.d"
+printf '%s\n' "$dead_pid" > "$tier_app/.mem.lock.pid"
+(cd "$HOME/personal/app" && PATH="$NOFLOCK_BIN" VIX_HOST_ID="pc-a" "$MEM_BIN" add "Added via noclobber lock fallback") >/dev/null
+grep -qF "Added via noclobber lock fallback" "$proj_file" || fail "noclobber lock fallback failed to add note"
+[ ! -e "$tier_app/.mem.lock.pid" ] || fail "noclobber lock fallback did not clean up .mem.lock.pid"
+[ ! -e "$tier_app/.mem.reclaim.pid" ] || fail "noclobber lock fallback did not clean up .mem.reclaim.pid"
 
 # Concurrent stale-lock reclamation under NOFLOCK_BIN: all parallel adds persist with zero stderr errors
-mkdir -p "$tier_app/.mem.lock.d"
 (true) &
 dead_pid=$!
 wait "$dead_pid"
-printf '%s\n' "$dead_pid" > "$tier_app/.mem.lock.d/pid"
+printf '%s\n' "$dead_pid" > "$tier_app/.mem.lock.pid"
 : > "$TMP/noflock-conc.err"
 nf_pids=()
 for i in 1 2 3 4 5 6; do
     (cd "$HOME/personal/app" && PATH="$NOFLOCK_BIN" VIX_HOST_ID="pc-a" \
-        "$MEM_BIN" add "Concurrent mkdir note ${i}" >/dev/null 2>> "$TMP/noflock-conc.err") &
+        "$MEM_BIN" add "Concurrent noclobber note ${i}" >/dev/null 2>> "$TMP/noflock-conc.err") &
     nf_pids+=("$!")
 done
 for pid in "${nf_pids[@]}"; do
@@ -718,10 +716,10 @@ for pid in "${nf_pids[@]}"; do
 done
 [ ! -s "$TMP/noflock-conc.err" ] || fail "concurrent NOFLOCK_BIN add emitted stderr: $(cat "$TMP/noflock-conc.err")"
 for i in 1 2 3 4 5 6; do
-    grep -qF "Concurrent mkdir note ${i}" "$proj_file" || fail "concurrent NOFLOCK_BIN add lost note ${i}"
+    grep -qF "Concurrent noclobber note ${i}" "$proj_file" || fail "concurrent NOFLOCK_BIN add lost note ${i}"
 done
-[ ! -d "$tier_app/.mem.lock.d" ] || fail "concurrent NOFLOCK_BIN add left .mem.lock.d behind"
-[ ! -d "$tier_app/.mem.reclaim.d" ] || fail "concurrent NOFLOCK_BIN add left .mem.reclaim.d behind"
+[ ! -e "$tier_app/.mem.lock.pid" ] || fail "concurrent NOFLOCK_BIN add left .mem.lock.pid behind"
+[ ! -e "$tier_app/.mem.reclaim.pid" ] || fail "concurrent NOFLOCK_BIN add left .mem.reclaim.pid behind"
 
 if (cd "$HOME/personal/app" && "$MEM_BIN" add >/dev/null 2>&1); then
     fail "add with no note must fail cleanly"
@@ -816,24 +814,30 @@ TMP="$TMP" PATH="$SYSD_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "disable-sync did not remove systemd timer"
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "disable-sync did not remove systemd service"
 
-# Custom XDG_CONFIG_HOME distinct from $HOME/.config must be honored and linked for systemd user units
+# Custom XDG_CONFIG_HOME distinct from $HOME/.config must clean up pre-upgrade HOME/.config units,
+# link custom units, disable both timer and service on disable-sync, and fail closed on enable errors
 CUSTOM_CFG="$TMP/custom-xdg-cfg"
-mkdir -p "$CUSTOM_CFG/vix"
+mkdir -p "$CUSTOM_CFG/vix" "$HOME/.config/systemd/user"
 printf 'VIX_MEMORY_SYNC_PROFILES="default"\n' > "$CUSTOM_CFG/vix/memory.env"
 chmod 600 "$CUSTOM_CFG/vix/memory.env"
+printf '[Unit]\nDescription=old\n' > "$HOME/.config/systemd/user/vix-memory-sync.service"
+printf '[Unit]\nDescription=old\n' > "$HOME/.config/systemd/user/vix-memory-sync.timer"
 : > "$TMP/timer.log"
 TMP="$TMP" PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$CUSTOM_CFG" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null
 [ -f "$CUSTOM_CFG/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync did not honor custom XDG_CONFIG_HOME for systemd timer"
 [ -f "$CUSTOM_CFG/systemd/user/vix-memory-sync.service" ] || fail "enable-sync did not honor custom XDG_CONFIG_HOME for systemd service"
-[ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync wrote systemd timer into HOME/.config instead of custom XDG_CONFIG_HOME"
-[ ! -e "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "enable-sync wrote systemd service into HOME/.config instead of custom XDG_CONFIG_HOME"
+[ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync did not clean up pre-upgrade HOME/.config timer"
+[ ! -e "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "enable-sync did not clean up pre-upgrade HOME/.config service"
 grep -qF "SYSTEMCTL --user link ${CUSTOM_CFG}/systemd/user/vix-memory-sync.service ${CUSTOM_CFG}/systemd/user/vix-memory-sync.timer" "$TMP/timer.log" \
     || fail "enable-sync did not link custom XDG_CONFIG_HOME units into systemd manager: $(cat "$TMP/timer.log")"
 grep -qF "XDG_CONFIG_HOME=${CUSTOM_CFG}" "$CUSTOM_CFG/systemd/user/vix-memory-sync.service" || fail "custom systemd service missing XDG_CONFIG_HOME"
 if TMP="$TMP" FAKE_ENABLE_FAIL=1 PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$CUSTOM_CFG" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null 2>&1; then
     fail "enable-sync must fail closed when systemctl --user enable fails"
 fi
+: > "$TMP/timer.log"
 TMP="$TMP" PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$CUSTOM_CFG" "$MEM_BIN" disable-sync >/dev/null
+grep -qF "SYSTEMCTL --user disable --now vix-memory-sync.timer vix-memory-sync.service" "$TMP/timer.log" \
+    || fail "disable-sync did not disable both timer and linked service unit: $(cat "$TMP/timer.log")"
 [ ! -e "$CUSTOM_CFG/systemd/user/vix-memory-sync.timer" ] || fail "disable-sync did not remove systemd timer under custom XDG_CONFIG_HOME"
 [ ! -e "$CUSTOM_CFG/systemd/user/vix-memory-sync.service" ] || fail "disable-sync did not remove systemd service under custom XDG_CONFIG_HOME"
 

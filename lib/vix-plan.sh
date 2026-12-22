@@ -39,15 +39,12 @@ default_plan_file() {
 PLAN_FILE="${VIX_PLAN_FILE:-$(default_plan_file)}"
 PLAN_DIR="$(dirname "$PLAN_FILE")"
 TMP_FILE=""
-LOCK_DIR=""
-RECLAIM_DIR=""
+LOCK_FILE=""
+RECLAIM_FILE=""
 cleanup_plan() {
     [ -z "$TMP_FILE" ] || rm -f "$TMP_FILE"
-    [ -z "$RECLAIM_DIR" ] || rmdir "$RECLAIM_DIR" 2>/dev/null || true
-    if [ -n "$LOCK_DIR" ]; then
-        rm -f "${LOCK_DIR}/pid" 2>/dev/null || true
-        rm -rf "$LOCK_DIR" 2>/dev/null || true
-    fi
+    [ -z "$RECLAIM_FILE" ] || rm -f "$RECLAIM_FILE" 2>/dev/null || true
+    [ -z "$LOCK_FILE" ] || rm -f "$LOCK_FILE" 2>/dev/null || true
 }
 trap cleanup_plan EXIT
 
@@ -58,34 +55,42 @@ lock_plan() {
         flock 9
         return 0
     fi
-    local ldir="${PLAN_DIR}/.plan.lock.d"
-    local reclaim="${PLAN_DIR}/.plan.reclaim.d"
-    local attempts=0 holder="" holder2="" reclaimed=0
-    while ! mkdir "$ldir" 2>/dev/null; do
-        # Serialize stale-lock checks through a separate atomic mkdir and re-verify
-        # the PID after kill -0 fails so a new writer's live lock is never deleted.
-        if [ -f "${ldir}/pid" ] && mkdir "$reclaim" 2>/dev/null; then
-            RECLAIM_DIR="$reclaim"
-            reclaimed=0
-            holder="$(tr -d '[:space:]' 2>/dev/null < "${ldir}/pid" || true)"
-            if [[ "$holder" =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
-                holder2="$(tr -d '[:space:]' 2>/dev/null < "${ldir}/pid" || true)"
-                if [ "$holder2" = "$holder" ] && rm -rf "$ldir" 2>/dev/null; then
-                    reclaimed=1
+    local lfile="${PLAN_DIR}/.plan.lock.pid"
+    local reclaim="${PLAN_DIR}/.plan.reclaim.pid"
+    local my_pid="${BASHPID:-$$}"
+    local attempts=0 holder="" holder2="" rholder="" rholder2="" reclaimed=0
+    # Use shell builtin noclobber (O_CREAT|O_EXCL) rather than external mkdir, which
+    # avoids the Ubuntu 26.04 uutils mkdir race and writes the holder PID atomically.
+    while ! (umask 077; set -C; printf '%s\n' "$my_pid" > "$lfile") 2>/dev/null; do
+        if [ -f "$lfile" ]; then
+            if (umask 077; set -C; printf '%s\n' "$my_pid" > "$reclaim") 2>/dev/null; then
+                RECLAIM_FILE="$reclaim"
+                reclaimed=0
+                holder="$(tr -d '[:space:]' 2>/dev/null < "$lfile" || true)"
+                if [[ "$holder" =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
+                    holder2="$(tr -d '[:space:]' 2>/dev/null < "$lfile" || true)"
+                    if [ "$holder2" = "$holder" ] && rm -f "$lfile" 2>/dev/null; then
+                        reclaimed=1
+                    fi
+                fi
+                rm -f "$reclaim" 2>/dev/null || true
+                RECLAIM_FILE=""
+                [ "$reclaimed" -eq 0 ] || continue
+            elif [ -f "$reclaim" ]; then
+                rholder="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
+                if [[ "$rholder" =~ ^[0-9]+$ ]] && ! kill -0 "$rholder" 2>/dev/null; then
+                    rholder2="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
+                    [ "$rholder2" = "$rholder" ] && rm -f "$reclaim" 2>/dev/null || true
                 fi
             fi
-            rmdir "$reclaim" 2>/dev/null || true
-            RECLAIM_DIR=""
-            [ "$reclaimed" -eq 0 ] || continue
         fi
         attempts=$((attempts + 1))
         if [ "$attempts" -ge 100 ]; then
-            die "timed out waiting for plan lock ${ldir} (remove ${ldir} and ${reclaim} if no vix plan process is running)"
+            die "timed out waiting for plan lock ${lfile} (remove ${lfile} and ${reclaim} if no vix plan process is running)"
         fi
         sleep 0.05
     done
-    LOCK_DIR="$ldir"
-    printf '%s\n' "$$" > "${ldir}/pid" 2>/dev/null || true
+    LOCK_FILE="$lfile"
 }
 
 # write_plan <jq args...>: atomically replace the plan with jq's output (-e rejects empty output).

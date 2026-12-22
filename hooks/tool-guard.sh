@@ -99,15 +99,31 @@ function redirect(c,   delim, q, quoted) {
     K[d] = (substr(s, p, 1) != "(")
 }
 # Scan an unquoted heredoc body for executable $(...) and `...` command substitutions
-# without mutating outer word state W[d]/H[d], ignoring backslash-escaped $, `, \, or newline.
-function scan_heredoc_subst(text,   s0, p0, n0, c, nextc) {
+# without mutating outer word state W[d]/H[d]. First fold \<newline> line continuations
+# (preserving escaped \\, \$, and \`), matching Bash heredoc expansion rules.
+function scan_heredoc_subst(text,   folded, i, m, c, nextc, s0, p0, n0) {
+    folded = ""
+    i = 1; m = length(text)
+    while (i <= m) {
+        c = substr(text, i++, 1)
+        if (c == "\\" && i <= m) {
+            nextc = substr(text, i, 1)
+            if (nextc == "\n") { i++; continue }
+            if (nextc == "\\" || nextc == "$" || nextc == "`") {
+                folded = folded c nextc
+                i++
+                continue
+            }
+        }
+        folded = folded c
+    }
     s0 = s; p0 = p; n0 = n
-    s = text; p = 1; n = length(s)
+    s = folded; p = 1; n = length(s)
     while (p <= n) {
         c = substr(s, p++, 1)
         if (c == "\\") {
             nextc = substr(s, p, 1)
-            if (nextc == "$" || nextc == "`" || nextc == "\\" || nextc == "\n") p++
+            if (nextc == "$" || nextc == "`" || nextc == "\\") p++
             continue
         }
         if (c == "`") parse("`")
