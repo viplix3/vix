@@ -9,7 +9,8 @@ VIX_BIN="$REPO_DIR/bin/vix"
 unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
       AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
-      CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
+      CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR \
+      VIX_MEMORY_DIR VIX_MEMORY_AUTO_INJECT XDG_STATE_HOME
 
 TMP="$(cd -P "$(mktemp -d)" && pwd)"
 trap 'rm -rf "$TMP"' EXIT
@@ -639,3 +640,81 @@ hooks_help="$("$VIX_BIN" hooks --help)"
 grep -q 'Usage: vix-hooks.sh' <<<"$hooks_help" || fail "vix hooks --help failed: $hooks_help"
 hooks_status="$(GIT_CONFIG_GLOBAL="$TMP/hooks-global.cfg" "$VIX_BIN" hooks status)"
 grep -q 'global core.hooksPath:' <<<"$hooks_status" || fail "vix hooks status output mismatch: $hooks_status"
+
+# 16. vix memory subcommand + automatic deterministic --instructions-file injection on tool launch
+MEM_PROJ="$TMP/mem-proj"
+mkdir -p "$MEM_PROJ"
+git -C "$MEM_PROJ" init -q -b feat/mem-inject
+git -C "$MEM_PROJ" remote add origin "git@github.com:ExampleOrg/MemInject.git"
+(cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Project wide rule") >/dev/null
+(cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add --feature "Feature specific rule") >/dev/null
+mem_proj_md="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-meminject/PROJECT.md"
+mem_feat_md="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-meminject/features/feat-mem-inject/FEATURE.md"
+[ -f "$mem_proj_md" ] && [ -f "$mem_feat_md" ] || fail "vix memory add did not create 2-tier memory files"
+
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" agy --bg mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c antigravity --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_md} " \
+    "vix agy must auto-inject PROJECT.md and FEATURE.md via --instructions-file"
+
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" codex --bg mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c codex --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_md} " \
+    "vix codex must auto-inject memory files"
+
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" claude --bg mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c claude --auto-mode --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_md} " \
+    "vix claude must auto-inject memory files"
+
+# Explicit -p <other-profile> must NOT leak default memory into that profile
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" claude --bg -p work mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c claude --auto-mode --account work " \
+    "explicit -p work must not inject default profile memory"
+
+# --no-memory, VIX_MEMORY_AUTO_INJECT=0, and --ssh suppress auto-injection without leaking --no-memory to agent-deck
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" agy --bg --no-memory mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c antigravity " "--no-memory must disable memory injection and not forward flag"
+got="$(cd "$MEM_PROJ" && VIX_MEMORY_AUTO_INJECT=0 "$VIX_BIN" agy --bg mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c antigravity " "VIX_MEMORY_AUTO_INJECT=0 must disable memory injection"
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" agy --bg --ssh remote-pc mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c antigravity --ssh remote-pc " "--ssh must skip local memory injection"
+
+# -w <branch> injects the target worktree branch's FEATURE.md (both from another feature branch and from main)
+(cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Branch B rule" --feature feat/b) >/dev/null
+mem_feat_b="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-meminject/features/feat-b/FEATURE.md"
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" claude --bg -w feat/b -b mem-wt)"
+assert_line "$got" "ARGS=launch . -t mem-wt -c claude --auto-mode -w feat/b -b --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_b} " \
+    "-w feat/b from feat/mem-inject must inject feat-b FEATURE.md, not caller branch"
+git -C "$MEM_PROJ" config user.name t
+git -C "$MEM_PROJ" config user.email t@example.invalid
+git -C "$MEM_PROJ" commit -q --allow-empty -m init
+git -C "$MEM_PROJ" checkout -q -b main
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" claude --bg -w feat/b -b mem-wt-main)"
+assert_line "$got" "ARGS=launch . -t mem-wt-main -c claude --auto-mode -w feat/b -b --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_b} " \
+    "-w feat/b from main must inject feat-b FEATURE.md"
+
+# External linked worktree of a repo inside VIX_AUTO_PROFILE_DIR routes Claude to auto profile AND matches work memory;
+# non-Claude tools inside AUTO_DIR do NOT inject work memory unless -p <profile> is explicit.
+WORK_MEM_REPO="$HOME/auto/work-mem"
+mkdir -p "$WORK_MEM_REPO"
+git -C "$WORK_MEM_REPO" init -q -b main
+git -C "$WORK_MEM_REPO" remote add origin "git@git.internal.example:Team/WorkMem.git"
+git -C "$WORK_MEM_REPO" config user.name t
+git -C "$WORK_MEM_REPO" config user.email t@example.invalid
+git -C "$WORK_MEM_REPO" commit -q --allow-empty -m init
+git -C "$WORK_MEM_REPO" worktree add -q "$TMP/outside-auto-wt" -b wt-auto
+(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Private team rule") >/dev/null
+team_proj_md="$XDG_STATE_HOME/vix/memory/team/git.internal.example-team-workmem/PROJECT.md"
+got="$(cd "$TMP/outside-auto-wt" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" claude --bg wt-task)"
+assert_line "$got" "ARGS=launch . -t wt-task -c claude --account team --auto-mode --instructions-file ${team_proj_md} " \
+    "external worktree of AUTO_DIR repo must route Claude to --account team and inject team memory"
+got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg agy-work)"
+assert_line "$got" "ARGS=launch . -t agy-work -c antigravity " \
+    "unrouted vix agy inside AUTO_DIR must not inject team memory without explicit -p"
+got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg -p team agy-work)"
+assert_line "$got" "ARGS=launch . -t agy-work -c antigravity --account team --instructions-file ${team_proj_md} " \
+    "explicit vix agy -p team inside AUTO_DIR must inject team memory"
+
+# Caller VIX_MEMORY_SYNC_PROFILES env var must survive bin/vix sourcing config.env
+printf 'VIX_MEMORY_SYNC_PROFILES="default,team"\n' >> "$XDG_CONFIG_HOME/vix/config.env"
+if VIX_MEMORY_SYNC_PROFILES="default,*" "$VIX_BIN" memory sync --peer "user@pc-b.tailnet.ts.net" --dry-run >/dev/null 2>&1; then
+    fail "bin/vix let config.env overwrite caller VIX_MEMORY_SYNC_PROFILES"
+fi

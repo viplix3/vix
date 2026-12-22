@@ -4,10 +4,18 @@
 set -euo pipefail
 
 CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+_ENV_VIX_MEM_PROFILES="${VIX_MEMORY_SYNC_PROFILES:-}"
+_ENV_VIX_MEM_DIR="${VIX_MEMORY_DIR:-}"
+_ENV_VIX_MEM_PEERS="${VIX_MEMORY_PEERS:-}"
+_ENV_VIX_HOST_ID="${VIX_HOST_ID:-}"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
+[ -n "$_ENV_VIX_MEM_PROFILES" ] && VIX_MEMORY_SYNC_PROFILES="$_ENV_VIX_MEM_PROFILES"
+[ -n "$_ENV_VIX_MEM_DIR" ] && VIX_MEMORY_DIR="$_ENV_VIX_MEM_DIR"
+[ -n "$_ENV_VIX_MEM_PEERS" ] && VIX_MEMORY_PEERS="$_ENV_VIX_MEM_PEERS"
+[ -n "$_ENV_VIX_HOST_ID" ] && VIX_HOST_ID="$_ENV_VIX_HOST_ID"
 
 # AGENT_CTL_WORK_* are the legacy names from pre-rename agent-ctl/config.env.
 AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
@@ -28,6 +36,7 @@ Usage:
   vix review [--by claude|agy] [--base <ref>]            Run read-only cross-model /vix-verify
   vix fleet <status|run> [options]                       Run command across online Tailscale PCs
   vix hooks <install|uninstall|status> [--repo|--global] Manage deterministic git guardrail hooks
+  vix memory <add|show|paths|peers|sync|enable-sync>     Pure P2P cross-PC 2-tier memory store
   vix update [--no-plugins]                              Update vix (git sync or latest release)
   vix verify [args...]                                   Run the repo's ./checks/run.sh
   vix token                                              Print this PC's web URL and token
@@ -42,6 +51,7 @@ Options:
   -g, --group <group>                 Session group
       --parent <id>                   Parent session
       --bg                            Start without attaching
+      --no-memory                     Skip auto-injecting vix memory files
   Other flags are forwarded to agent-deck.
 
 Settings (~/.config/vix/config.env):
@@ -547,7 +557,7 @@ case "$sub" in
     claude|codex) tool="$sub"; shift ;;
     attach) shift; exec agent-deck session attach "$@" ;;
     account) shift; manage_accounts "$@"; exit $? ;;
-    plan|review|dispatch|fleet|hooks)
+    plan|review|dispatch|fleet|hooks|memory)
         self_dir="$(resolve_self_dir)"
         helper="${self_dir}/../lib/vix-${sub}.sh"
         [ -x "$helper" ] || { echo "Error: helper not found or not executable: ${helper}" >&2; exit 1; }
@@ -697,13 +707,36 @@ case "${1:-}" in
 esac
 
 bg=0
+no_memory=0
+is_remote_ssh=0
+worktree_branch=""
 title=""
 profile_set=0
+profile_val=""
 has_title_flag=0
 extra=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --bg) bg=1 ;;
+        --no-memory) no_memory=1 ;;
+        -w|--worktree)
+            worktree_branch="${2:?$1 requires a value}"
+            extra+=("$1" "$worktree_branch")
+            shift
+            ;;
+        -w=*|--worktree=*)
+            worktree_branch="${1#*=}"
+            extra+=("$1")
+            ;;
+        --ssh)
+            is_remote_ssh=1
+            extra+=("$1" "${2:?$1 requires a value}")
+            shift
+            ;;
+        --ssh=*)
+            is_remote_ssh=1
+            extra+=("$1")
+            ;;
         -t|--title)
             has_title_flag=1
             extra+=("$1" "${2:?$1 requires a value}")
@@ -715,15 +748,16 @@ while [ "$#" -gt 0 ]; do
             ;;
         -p|--profile|--account)
             profile_set=1
-            extra+=(--account "${2:?$1 requires a value}")
+            profile_val="${2:?$1 requires a value}"
+            extra+=(--account "$profile_val")
             shift
             ;;
         -p=*|--profile=*|--account=*)
-            profile="${1#*=}"
+            profile_val="${1#*=}"
             profile_set=1
-            extra+=(--account "${profile:?${1%%=*} requires a value}")
+            extra+=(--account "${profile_val:?${1%%=*} requires a value}")
             ;;
-        -g|--group|--parent|-w|--worktree|-c|--cmd|-m|--message|--message-file|--model|--effort|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--ssh|--extra-arg)
+        -g|--group|--parent|-c|--cmd|-m|--message|--message-file|--model|--effort|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--extra-arg)
             extra+=("$1" "${2:?$1 requires a value}")
             shift
             ;;
@@ -750,23 +784,52 @@ args=(.)
 
 args+=(-c "$tool")
 
+resolved_pwd="$(pwd -P)"
+resolved_root=""
+resolved_common=""
+if top_dir="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top_dir" ]; then
+    resolved_root="$(cd -P "$top_dir" && pwd)"
+    resolved_common="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+fi
+resolved_auto="${AUTO_DIR%/}"
+if [ -d "$resolved_auto" ]; then
+    resolved_auto="$(cd -P "$resolved_auto" && pwd)"
+fi
+in_auto_dir=0
+for check_path in "$resolved_pwd" "$resolved_root" "$resolved_common"; do
+    [ -n "$check_path" ] || continue
+    case "$check_path" in
+        "$resolved_auto"|"$resolved_auto"/*) in_auto_dir=1 ;;
+    esac
+done
+
 if [ "$tool" = claude ]; then
     # An inherited config dir would override the profile agent-deck resolves.
     unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
-    if [ "$profile_set" -eq 0 ]; then
-        resolved_pwd="$(pwd -P)"
-        resolved_auto="${AUTO_DIR%/}"
-        if [ -d "$resolved_auto" ]; then
-            resolved_auto="$(cd -P "$resolved_auto" && pwd)"
-        fi
-        case "$resolved_pwd" in
-            "$resolved_auto"|"$resolved_auto"/*) args+=(--account "$AUTO_PROFILE") ;;
-        esac
+    if [ "$profile_set" -eq 0 ] && [ "$in_auto_dir" -eq 1 ]; then
+        args+=(--account "$AUTO_PROFILE")
     fi
     args+=(--auto-mode)
 fi
 
 [ "${#extra[@]}" -gt 0 ] && args+=("${extra[@]}")
+
+# Auto-inject 2-tier memory files unless disabled, remote (--ssh), or an unrouted non-Claude session inside AUTO_DIR.
+if [ "$no_memory" -eq 0 ] && [ "$is_remote_ssh" -eq 0 ] && [ "${VIX_MEMORY_AUTO_INJECT:-1}" != 0 ]; then
+    if [ "$tool" = claude ] || [ "$profile_set" -eq 1 ] || [ "$in_auto_dir" -eq 0 ]; then
+        self_dir="$(resolve_self_dir)"
+        mem_helper="${self_dir}/../lib/vix-memory.sh"
+        if [ -x "$mem_helper" ]; then
+            mem_cmd=("$mem_helper" paths)
+            [ "$profile_set" -eq 1 ] && [ -n "$profile_val" ] && mem_cmd+=(-p "$profile_val")
+            [ -n "$worktree_branch" ] && mem_cmd+=(--branch "$worktree_branch")
+            mem_paths="$("${mem_cmd[@]}" 2>/dev/null || true)"
+            while IFS= read -r mpath; do
+                [ -n "$mpath" ] && args+=(--instructions-file "$mpath")
+            done <<< "$mem_paths"
+        fi
+    fi
+fi
 
 if [ "$bg" -eq 1 ]; then
     exec agent-deck launch "${args[@]}"

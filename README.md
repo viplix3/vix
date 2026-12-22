@@ -117,6 +117,8 @@ vix dispatch claude -w feat/x -t w1 -m "..." --step 1 --wait
 vix review                    # Run read-only cross-model /vix-verify (writes .git/vix-reviewed-sha)
 vix fleet status              # Check online PCs registered on your hub
 vix hooks install             # Install deterministic pre-commit / pre-push git hooks
+vix memory add "note"         # Record 2-tier project/feature memory (pure P2P Tailscale sync)
+vix memory sync               # Sync private memory directly across your online Tailscale PCs
 vix update                    # Update vix (git sync or latest release)
 vix --help                    # Show usage
 ```
@@ -127,6 +129,7 @@ vix --help                    # Show usage
 - **`vix review` (`/vix-verify`):** Strictly read-only, cross-model verification pass auto-selecting the opposite CLI (`agy` <-> `claude`), enforcing `$VIX_AUTO_PROFILE_DIR` work routing, exiting `0` only on explicit `VERDICT: PASS`, and recording `.git/vix-reviewed-sha`.
 - **`vix fleet` (`/fleet-dispatch`):** Runs exact-SHA commands across online Tailscale PCs in temporary detached worktrees with a unified pass/fail summary.
 - **Guardrail hooks (`hooks/` & `vix hooks`):** `vix hooks install` (or `--global`) links deterministic `pre-commit` (blocks staged secrets, em-dashes, and failing `./checks/run.sh --fast`) and `pre-push` (blocks direct `main`/`master` pushes, optionally enforces clean `vix review` via `VIX_REQUIRE_REVIEW=1`). `install.sh` also registers `hooks/tool-guard.sh` as a Claude Code `PreToolUse` Bash hook to block `git push ... main` and `claude-personal` inside `$VIX_AUTO_PROFILE_DIR`.
+- **Pure P2P cross-PC memory (`vix memory`):** Stores private 2-tier project (`PROJECT.md`) and branch-scoped feature (`features/<branch>/FEATURE.md`) notes under `${XDG_STATE_HOME:-~/.local/state}/vix/memory/<profile>/<project-slug>/` using conflict-free per-host append files, syncs directly across your online Tailscale PCs over SSH + `rsync` (never stored in git repos or synced to cloud hubs; only `default` syncs unless you explicitly list additional profiles such as `VIX_MEMORY_SYNC_PROFILES="default,work"` in `~/.config/vix/memory.env`), and auto-injects relevant memory files via `--instructions-file` (for `agy` and `codex` inside `$VIX_AUTO_PROFILE_DIR`, pass `-p <profile>` explicitly to opt into work memory; disable with `--no-memory` or `VIX_MEMORY_AUTO_INJECT=0`).
 - **Strike-2 Rule (`checks/`):** Any mistake seen twice graduates into an executable deterministic check with positive & negative TDD tests (repo-specific mistakes in that code repo's checks/CI/tests; universal cross-repo rules under `checks/rules/` in `vix`, enforced automatically by `vix verify` and CI).
 
 ## Architecture
@@ -141,7 +144,7 @@ Phone PWA / Browser
 
 ## What's included
 
-- **`bin/vix` & `lib/vix-*.sh`:** single short CLI for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix account add|ls`, `vix plan`, `vix dispatch`, `vix review`, `vix fleet`, `vix hooks`, `vix update`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
+- **`bin/vix` & `lib/vix-*.sh`:** single short CLI for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix account add|ls`, `vix plan`, `vix dispatch`, `vix review`, `vix fleet`, `vix hooks`, `vix memory`, `vix update`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
 - **`bin/claude-personal` & `bin/claude-work`:** `CLAUDE_CONFIG_DIR` wrappers kept for existing scripts and cross-agent handoffs.
 - **`rules/AGENTS.md`:** generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
 - **`skills/shared/vix` & `skills/shared/vix-verify`:** Orchestrator & read-only cross-model Verifier skills installed across `agy`, Claude Code, and Codex (`~/.agents/skills`).
