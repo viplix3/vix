@@ -101,7 +101,7 @@ chmod +x "$REPO_DIR/bin/"* "$REPO_DIR/claude/statusline-command.sh" \
          "$REPO_DIR/install.sh" "$REPO_DIR/sync.sh" "$REPO_DIR/join-hub.sh" "$REPO_DIR/hub/deploy-gcp.sh"
 [ -f "$REPO_DIR/bootstrap.sh" ] && chmod +x "$REPO_DIR/bootstrap.sh"
 [ -f "$REPO_DIR/checks/run.sh" ] && chmod +x "$REPO_DIR/checks/run.sh"
-for f in "$REPO_DIR/checks/rules/"*.sh "$REPO_DIR/tests/"*.sh "$REPO_DIR/.release/"*.sh; do
+for f in "$REPO_DIR/checks/rules/"*.sh "$REPO_DIR/tests/"*.sh "$REPO_DIR/.release/"*.sh "$REPO_DIR/lib/"*.sh; do
     [ -f "$f" ] && chmod +x "$f"
 done
 

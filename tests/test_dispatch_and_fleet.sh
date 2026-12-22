@@ -180,11 +180,14 @@ has "$out" "fake-vix claude --bg" "dry-run command"
 has "$out" "-w feat/x -b -t t" "dry-run flags"
 [ ! -s "$LOG" ] || fail "dry-run must not call vix or the plan: $(cat "$LOG")"
 
-# 7. --wait polls until waiting, then prints the worker's output
+# 7. --wait polls until waiting or idle, then prints the worker's output
 wait_run() { "$DISPATCH" claude -w b -t t -m hi --wait --poll 0 "$@"; }
 printf 'starting\nrunning\nwaiting\n' > "$TMP/statuses"
 has "$(wait_run)" "worker says hi" "--wait output"
 [ ! -s "$TMP/statuses" ] || fail "--wait stopped polling early"
+printf 'running\nidle\n' > "$TMP/statuses"
+has "$(wait_run)" "worker says hi" "--wait output on idle status"
+[ ! -s "$TMP/statuses" ] || fail "--wait stopped polling early on idle"
 printf 'running\nerror\n' > "$TMP/statuses"
 rejects "unexpected status" "error" wait_run
 : > "$TMP/statuses"

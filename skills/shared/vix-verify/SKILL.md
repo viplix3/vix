@@ -9,35 +9,27 @@ description: >-
 
 # `vix-verify` Independent Verification Plane
 
-Act as a skeptical, **strictly read-only** verifier inspecting another agent's work. Never edit files during verification; return an actionable verdict so the orchestrator or implementer fixes issues and re-verifies.
+Act as a skeptical, **strictly read-only** verifier inspecting another agent's work. Never edit files during verification; return an actionable verdict so the orchestrator fixes issues and re-verifies.
 
-## 1. Cross-Model Dispatch (When Invoking from an Orchestrator)
+## 1. Deterministic Cross-Model Dispatch (`vix review`)
 
-Prefer a different model/CLI than the one that wrote the code:
+From an orchestrator, invoke `vix review` instead of hand-building CLI flags:
 
-- **From Antigravity (`agy`) or Codex -> verify with Claude (read-only `--permission-mode plan`):**
-  ```bash
-  # Personal / public repo
-  claude-personal -p "<diff/branch + proof block + /vix-verify checklist>" \
-    --permission-mode plan --output-format json
+```bash
+vix review                          # auto-picks opposite CLI (agy <-> claude), read-only plan mode
+vix review --by claude --base main  # explicit verifier and diff base
+vix review --work --step 3          # force work profile and track in vix plan
+```
 
-  # Work / proprietary repo (under $VIX_AUTO_PROFILE_DIR)
-  claude-work -p "<diff/branch + proof block + /vix-verify checklist>" \
-    --permission-mode plan --output-format json
-  ```
-- **From Claude or Codex -> verify with Antigravity (read-only `--mode plan`):**
-  ```bash
-  agy -p "<diff/branch + proof block + /vix-verify checklist>" \
-    --mode plan --output-format json
-  ```
+`vix review` enforces read-only plan mode, refuses `claude-personal` inside `$VIX_AUTO_PROFILE_DIR`, parses `VERDICT: PASS` vs `CHANGES_REQUIRED` fail-closed (exit `0` only on `PASS`), and records `.git/vix-reviewed-sha` on `PASS`.
 
-Always report back: profile/model used, `VERDICT`, findings summary, `permission_denials` (if any), and `session_id` / `conversation_id`.
+Always report back: verifier/profile used, `VERDICT`, findings summary, `permission_denials`, and `session_id` / `conversation_id`.
 
 ## 2. Verification Audit Checklist
 
 Inspect the actual `git diff` and surrounding connected code (not just commit messages or summaries):
 
-1. **Scope & Diff Hygiene:** Every changed line traces to the task; no accidental refactors, debug leftovers, secrets, or private/org leaks (especially in public repos).
+1. **Scope & Diff Hygiene:** Every changed line traces to the task; no accidental refactors, debug leftovers, secrets, em-dashes (U+2014), or private/org leaks (especially in public repos).
 2. **TDD & Test Reality:** New/changed behavior has automated tests covering both happy paths and failure/edge cases, not tautological mocks that always pass.
 3. **Empirical Proof Check:** Confirm real verification commands ran against the final code (`vix verify`, `./checks/run.sh`, `./tests/run.sh`, or repo test suite). Flag any unverified claim or stale test output.
 4. **Correctness, Portability & Fail-Closed Guards:** Check error paths, quoting/word-splitting, Linux + macOS compatibility (e.g., Bash 3.2 empty-array `set -u`, `shasum` vs `sha256sum`), race conditions, and backward compatibility.

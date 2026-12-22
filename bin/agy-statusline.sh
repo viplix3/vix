@@ -183,4 +183,13 @@ if [ -n "$rl_7d" ]; then
     out="$out$(seg "$bg_7d" "$fg_7d" "$nxt_7d" "${ICN_7D} ${p7}%")"
 fi
 
+plan_txt=""
+if [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/vix/plans" ] && command -v vix >/dev/null 2>&1; then
+    plan_txt=$(cd "$cwd" 2>/dev/null && vix plan summary 2>/dev/null || true)
+    if [ "${#plan_txt}" -gt 32 ]; then plan_txt="${plan_txt:0:29}..."; fi
+fi
+if [ -n "$plan_txt" ]; then
+    out="${out} $(printf '\033[36m[%s]\033[0m' "$plan_txt")"
+fi
+
 printf '%b%s%b' "$BOLD" "$out" "$RESET"

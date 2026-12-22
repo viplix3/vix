@@ -165,7 +165,7 @@ while true; do
         || fail_step "could not read the status of '$title'."
     case "$status" in
         running|starting) sleep "$poll" ;;
-        waiting) break ;;
+        waiting|idle) break ;;
         *) fail_step "unexpected status of '$title': $status" ;;
     esac
 done

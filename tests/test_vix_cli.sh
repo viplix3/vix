@@ -475,3 +475,24 @@ printf '[ui]\nshow_only_installed_tools = true' > "$AD_CFG"
 "$VIX_BIN" account add notrail claude >/dev/null
 grep -qxF 'show_only_installed_tools = true' "$AD_CFG" || fail "corrupted line lacking trailing newline"
 grep -qxF '[profiles.notrail.claude]' "$AD_CFG" || fail "missing [profiles.notrail.claude] after no-newline EOF"
+
+# 14. Deterministic workflow subcommand routing (plan, review, dispatch, fleet, update)
+out="$("$VIX_BIN" plan --help)"
+grep -q 'vix-plan.sh init' <<<"$out" || fail "vix plan routing failed: $out"
+out="$("$VIX_BIN" review --help)"
+grep -q 'vix-review.sh' <<<"$out" || fail "vix review routing failed: $out"
+out="$("$VIX_BIN" dispatch --help)"
+grep -q 'vix-dispatch.sh' <<<"$out" || fail "vix dispatch routing failed: $out"
+out="$("$VIX_BIN" fleet --help)"
+grep -q 'vix-fleet.sh' <<<"$out" || fail "vix fleet routing failed: $out"
+
+# End-to-end vix plan board through bin/vix
+PLAN_TMP="$TMP/e2e-plan.json"
+VIX_PLAN_FILE="$PLAN_TMP" "$VIX_BIN" plan init "Ship vix" >/dev/null
+VIX_PLAN_FILE="$PLAN_TMP" "$VIX_BIN" plan add "Build CLI" --brief "Wire subcommands" >/dev/null
+VIX_PLAN_FILE="$PLAN_TMP" "$VIX_BIN" plan start 1 --agent claude --branch feat/cli >/dev/null
+out="$(VIX_PLAN_FILE="$PLAN_TMP" "$VIX_BIN" plan show)"
+grep -q '0/1 steps' <<<"$out" || fail "vix plan show header mismatch: $out"
+grep -q 'Build CLI' <<<"$out" || fail "vix plan show step mismatch: $out"
+grep -q 'Wire subcommands' <<<"$out" || fail "vix plan show brief mismatch: $out"
+VIX_PLAN_FILE="$PLAN_TMP" "$VIX_BIN" plan clear >/dev/null

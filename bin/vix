@@ -23,6 +23,11 @@ Usage:
   vix <tool> rm [--force] <name>                         Remove a session
   vix account add <name> [tools...] [--dir <path>]       Add profile slots to agent-deck config
   vix account ls                                         List configured profile slots
+  vix plan <init|add|start|done|fail|show|watch|clear>   Live multi-step workflow status board
+  vix dispatch <tool> -w <branch> -t <title> -m <msg>    Launch nested worktree worker
+  vix review [--by claude|agy] [--base <ref>]            Run read-only cross-model /vix-verify
+  vix fleet <status|run> [options]                       Run command across online Tailscale PCs
+  vix update [--no-plugins]                              Update vix (git sync or latest release)
   vix verify [args...]                                   Run the repo's ./checks/run.sh
   vix token                                              Print this PC's web URL and token
   vix hub-token [--hub user@host]                        Print the cloud hub's web URL and token
@@ -541,6 +546,31 @@ case "$sub" in
     claude|codex) tool="$sub"; shift ;;
     attach) shift; exec agent-deck session attach "$@" ;;
     account) shift; manage_accounts "$@"; exit $? ;;
+    plan|review|dispatch|fleet)
+        self_dir="$(resolve_self_dir)"
+        helper="${self_dir}/../lib/vix-${sub}.sh"
+        [ -x "$helper" ] || { echo "Error: helper not found or not executable: ${helper}" >&2; exit 1; }
+        shift
+        exec "$helper" "$@"
+        ;;
+    update)
+        shift
+        self_dir="$(resolve_self_dir)"
+        repo_dir="$(cd -P "${self_dir}/.." && pwd)"
+        if [ -d "${repo_dir}/.git" ]; then
+            exec "${repo_dir}/sync.sh" "$@"
+        fi
+        command -v curl >/dev/null 2>&1 || { echo "Error: curl is required to update a release install." >&2; exit 1; }
+        tmp_bs="$(mktemp)"
+        trap 'rm -f "$tmp_bs"' EXIT
+        curl -fsSL "https://github.com/${VIX_REPO:-viplix3/vix}/releases/latest/download/bootstrap.sh" -o "$tmp_bs"
+        if [ "$#" -gt 0 ]; then
+            bash "$tmp_bs" "$@"
+        else
+            bash "$tmp_bs"
+        fi
+        exit $?
+        ;;
     -V|--version|version)
         self_dir="$(resolve_self_dir)"
         ver_file="${self_dir}/../VERSION"
