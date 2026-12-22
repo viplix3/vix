@@ -1,6 +1,6 @@
 # vix
 
-A verification-first, multi-PC, multi-agent control plane for **Google Antigravity (`agy`)**, **Claude Code**, and **Codex** — with any number of named account profiles, unified under [`agent-deck`](https://github.com/asheshgoplani/agent-deck) over `tmux` and exposed privately to your phone via an always-on **GCP `e2-micro` hub + Tailscale Serve** (zero public ports, zero third-party cloud relays).
+A verification-first, multi-PC, multi-agent control plane for **Google Antigravity (`agy`)**, **Claude Code**, and **Codex**, with any number of named account profiles, unified under [`agent-deck`](https://github.com/asheshgoplani/agent-deck) over `tmux` and exposed privately to your phone via an always-on **GCP `e2-micro` hub + Tailscale Serve** (zero public ports, zero third-party cloud relays).
 
 ## Install & Quickstart
 
@@ -11,7 +11,7 @@ A verification-first, multi-PC, multi-agent control plane for **Google Antigravi
 
 ### 1. Install on a PC
 
-**Option A — One-line release install (no `git clone` required):**
+**Option A: One-line release install (no `git clone` required):**
 
 ```bash
 curl -fsSL https://github.com/viplix3/vix/releases/latest/download/bootstrap.sh | bash
@@ -19,7 +19,7 @@ curl -fsSL https://github.com/viplix3/vix/releases/latest/download/bootstrap.sh 
 
 Pass any `install.sh` flags after `bash -s --` (e.g. `... | bash -s -- --no-plugins` or `--join-hub`). Re-run the same command later to upgrade.
 
-**Option B — Git checkout (for contributors / 5-minute pull-only auto-sync on `main`):**
+**Option B: Git checkout (for contributors / 5-minute pull-only auto-sync on `main`):**
 
 ```bash
 git clone https://github.com/viplix3/vix.git ~/vix
@@ -65,7 +65,7 @@ An explicit `-p` always wins; outside that directory `vix claude` uses your defa
 1. Connect **Tailscale** on the new PC (same tailnet as your hub) and ensure an SSH server is running so the hub can SSH back in:
    - **Linux:** `sudo systemctl enable --now ssh` (or `sshd`), or enable Tailscale SSH (`sudo tailscale set --ssh`).
    - **macOS:** Enable **System Settings → General → Sharing → Remote Login**.
-2. Install `vix` and join the hub — `join-hub.sh` **auto-discovers** your `agent-deck-hub` on Tailscale, authorizes the hub's SSH key, registers this PC, and saves `~/.config/vix/hub.env`:
+2. Install `vix` and join the hub (`join-hub.sh` **auto-discovers** your `agent-deck-hub` on Tailscale, authorizes the hub's SSH key, registers this PC, and saves `~/.config/vix/hub.env`):
    ```bash
    # Release install:
    curl -fsSL https://github.com/viplix3/vix/releases/latest/download/bootstrap.sh | bash -s -- --join-hub
@@ -73,7 +73,7 @@ An explicit `-p` always wins; outside that directory `vix claude` uses your defa
    # Or from a git checkout:
    ~/vix/install.sh --enable-auto-sync --join-hub
    ```
-   *(If your hub has a different SSH username, custom VM name, or uses a Tailscale tag/shared tailnet, pass `--hub <user>@<hub>.<tailnet>.ts.net` — run `tailscale status` to see the exact hostname.)*
+   *(If your hub has a different SSH username, custom VM name, or uses a Tailscale tag/shared tailnet, pass `--hub <user>@<hub>.<tailnet>.ts.net`; run `tailscale status` to see the exact hostname.)*
 3. **Get your Web UI login tokens** (never paste tokens into chats):
 
    | Which Web UI? | Command to get the bearer token (run on any joined PC) |
@@ -124,7 +124,7 @@ vix --help                    # Show usage
 
 - **`/vix` (Orchestrator, active by default via `rules/AGENTS.md`):** On non-trivial features, refactors, and bugfixes, automatically decomposes independent work into worktree-isolated subagents across `agy`, `claude`, `codex`, and remote PCs (`fleet-dispatch`), enforcing strict **TDD (Red → Green → Refactor)** and a mandatory **Empirical Proof Block** on every handback.
 - **`/vix-verify` (Independent Verifier):** Strictly read-only, cross-model verification pass auditing diff scope, TDD coverage, real proof output, edge cases, and security hygiene (`PASS` / `CHANGES_REQUIRED`).
-- **Strike-2 Rule (`checks/`):** Any mistake seen twice graduates into an executable deterministic check under `checks/rules/` with positive & negative TDD tests in `tests/test_checks.sh`, enforced automatically by `vix verify` and CI.
+- **Strike-2 Rule (`checks/`):** Any mistake seen twice graduates into an executable deterministic check with positive & negative TDD tests (repo-specific mistakes in that code repo's checks/CI/tests; universal cross-repo rules under `checks/rules/` in `vix`, enforced automatically by `vix verify` and CI).
 
 ## Architecture
 
@@ -138,17 +138,17 @@ Phone PWA / Browser
 
 ## What's included
 
-- **`bin/vix`** — single short launcher for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
-- **`bin/claude-personal` & `bin/claude-work`** — `CLAUDE_CONFIG_DIR` wrappers kept for existing scripts and cross-agent handoffs.
-- **`rules/AGENTS.md`** — generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
-- **`skills/shared/vix` & `skills/shared/vix-verify`** — Orchestrator & read-only cross-model Verifier skills installed across `agy`, Claude Code, and Codex (`~/.agents/skills`).
-- **`skills/shared/fleet-dispatch`** — cross-PC parallelization skill discovering online PCs on your hub, syncing exact git SHAs, sharding tests/simulations, and aggregating results.
-- **`skills/agy/handoff-claude` & `skills/claude/handoff-agy`** — bidirectional handoff & multi-turn session orchestration skills.
-- **`checks/` & `tests/`** — deterministic rule engine (`checks/run.sh`, `checks/rules/*.sh`, `checks/repeat-mistakes.md`) and zero-dependency bash TDD suite (`tests/run.sh`).
-- **`bin/agy-statusline.sh` & `claude/statusline-command.sh`** — portable Linux/macOS Powerline status bars (`cwd`, `git`, `model`, `effort`, `ctx%`, `5h%`, `7d%`).
-- **`bootstrap.sh` & `install.sh`** — SHA-256-verified one-line release installer + idempotent machine setup.
-- **`hub/deploy-gcp.sh`, `join-hub.sh` & `sync.sh`** — one-command Always-Free GCP `e2-micro` hub deployment (auto-updates enabled by default), auto-discovering PC onboarding, and pull-only `main` sync.
-- **`tmux/tmux.conf`** — TrueColor (`*:RGB`), `allow-passthrough`, mouse scrolling, clipboard, and `extended-keys`.
+- **`bin/vix`:** single short launcher for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
+- **`bin/claude-personal` & `bin/claude-work`:** `CLAUDE_CONFIG_DIR` wrappers kept for existing scripts and cross-agent handoffs.
+- **`rules/AGENTS.md`:** generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
+- **`skills/shared/vix` & `skills/shared/vix-verify`:** Orchestrator & read-only cross-model Verifier skills installed across `agy`, Claude Code, and Codex (`~/.agents/skills`).
+- **`skills/shared/fleet-dispatch`:** cross-PC parallelization skill discovering online PCs on your hub, syncing exact git SHAs, sharding tests/simulations, and aggregating results.
+- **`skills/agy/handoff-claude` & `skills/claude/handoff-agy`:** bidirectional handoff & multi-turn session orchestration skills.
+- **`checks/` & `tests/`:** deterministic rule engine (`checks/run.sh`, `checks/rules/*.sh`, `checks/repeat-mistakes.md`) and zero-dependency bash TDD suite (`tests/run.sh`).
+- **`bin/agy-statusline.sh` & `claude/statusline-command.sh`:** portable Linux/macOS Powerline status bars (`cwd`, `git`, `model`, `effort`, `ctx%`, `5h%`, `7d%`).
+- **`bootstrap.sh` & `install.sh`:** SHA-256-verified one-line release installer + idempotent machine setup.
+- **`hub/deploy-gcp.sh`, `join-hub.sh` & `sync.sh`:** one-command Always-Free GCP `e2-micro` hub deployment (auto-updates enabled by default), auto-discovering PC onboarding, and pull-only `main` sync.
+- **`tmux/tmux.conf`:** TrueColor (`*:RGB`), `allow-passthrough`, mouse scrolling, clipboard, and `extended-keys`.
 
 ## Hub management
 

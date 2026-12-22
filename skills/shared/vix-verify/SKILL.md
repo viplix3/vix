@@ -38,10 +38,10 @@ Always report back: profile/model used, `VERDICT`, findings summary, `permission
 Inspect the actual `git diff` and surrounding connected code (not just commit messages or summaries):
 
 1. **Scope & Diff Hygiene:** Every changed line traces to the task; no accidental refactors, debug leftovers, secrets, or private/org leaks (especially in public repos).
-2. **TDD & Test Reality:** New/changed behavior has automated tests covering both happy paths and failure/edge cases — not tautological mocks that always pass.
+2. **TDD & Test Reality:** New/changed behavior has automated tests covering both happy paths and failure/edge cases, not tautological mocks that always pass.
 3. **Empirical Proof Check:** Confirm real verification commands ran against the final code (`vix verify`, `./checks/run.sh`, `./tests/run.sh`, or repo test suite). Flag any unverified claim or stale test output.
 4. **Correctness, Portability & Fail-Closed Guards:** Check error paths, quoting/word-splitting, Linux + macOS compatibility (e.g., Bash 3.2 empty-array `set -u`, `shasum` vs `sha256sum`), race conditions, and backward compatibility.
-5. **Strike-2 Check:** Check `checks/repeat-mistakes.md` (when present). If a finding repeats a tracked Strike-1 mistake, flag it as `BLOCKER` requiring a new deterministic check under `checks/rules/`.
+5. **Strike-2 Check:** Check `checks/repeat-mistakes.md` (when present). If a finding repeats a tracked Strike-1 mistake, flag it as `BLOCKER` requiring a new deterministic check (in that code repo's own checks/CI/tests for repo-specific mistakes, or in `vix`'s `checks/rules/` for universal cross-repo mistakes).
 
 ## 3. Required Verdict Format
 
@@ -49,7 +49,7 @@ Inspect the actual `git diff` and surrounding connected code (not just commit me
 VERDICT: PASS | CHANGES_REQUIRED
 
 ### Findings
-- [BLOCKER|MAJOR|MINOR] `path/to/file:line` — <concrete failure mode> -> <minimal fix>
+- [BLOCKER|MAJOR|MINOR] `path/to/file:line`: <concrete failure mode> -> <minimal fix>
 (or "None.")
 
 ### Verification Audited

@@ -100,7 +100,7 @@ if [ "$local_head" != "$remote_head" ]; then
             log "skip: local main (${local_head:0:7}) is ahead of origin (${remote_head:0:7})"
         fi
     else
-        log "warn: local main diverged from origin (${remote_head:0:7}); skipping — sync manually"
+        log "warn: local main diverged from origin (${remote_head:0:7}); skipping, sync manually"
         exit 0
     fi
 fi

@@ -45,7 +45,7 @@ ssh "$HUB_SSH" '~/.local/bin/agent-deck remote <pc> status --json'
 Never run distributed tests or edits on mismatched commits:
 
 1. Ensure local changes are committed to a branch (e.g., `wip/<task>`) and pushed to the shared git remote, and capture the exact SHA (`git rev-parse HEAD`).
-2. Have each remote shard fetch and check out that exact SHA — use a **dedicated git worktree** (`-w fleet-<shard> -b`) if the remote PC already has an active checkout or uncommitted edits.
+2. Have each remote shard fetch and check out that exact SHA; use a **dedicated git worktree** (`-w fleet-<shard> -b`) if the remote PC already has an active checkout or uncommitted edits.
 
 ## 3. Choose the Right Account Profile (Guardrail)
 

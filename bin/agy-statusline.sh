@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # vix:allow-non-strict (status bar degrades gracefully when fields are missing)
-# Antigravity CLI (agy) status line — Powerline-style bar with cached 5h/7d quota.
+# Antigravity CLI (agy) status line: Powerline-style bar with cached 5h/7d quota.
 # Layout: [ os ] [ cwd ] [ git-branch ] [ model ] [ effort ] [ ctx% ] [ 5h% ] [ 7d% ]
 # Requires: jq, git, a Nerd Font.
 
 input=$(cat)
 
-ARROW=$(printf '\356\202\260')      # U+E0B0 — powerline arrow
+ARROW=$(printf '\356\202\260')      # U+E0B0: powerline arrow
 case "$(uname -s)" in
-    Darwin) ICN_OS=$(printf '\357\205\271') ;; # U+F179 — macOS Apple
-    *)      ICN_OS=$(printf '\357\205\274') ;; # U+F17C — Linux Tux
+    Darwin) ICN_OS=$(printf '\357\205\271') ;; # U+F179: macOS Apple
+    *)      ICN_OS=$(printf '\357\205\274') ;; # U+F17C: Linux Tux
 esac
-ICN_GIT=$(printf '\357\204\246')    # U+F126 — nf-fa-code_fork
-ICN_MODEL=$(printf '\357\213\233')  # U+F2DB — nf-fa-microchip
-ICN_EFFORT=$(printf '\357\203\253') # U+F0EB — nf-fa-lightbulb_o
-ICN_CTX=$(printf '\357\224\270')    # U+F538 — nf-fa-memory
-ICN_5H=$(printf '\357\211\222')     # U+F252 — nf-fa-stopwatch
-ICN_7D=$(printf '\357\201\263')     # U+F073 — nf-fa-calendar
+ICN_GIT=$(printf '\357\204\246')    # U+F126: nf-fa-code_fork
+ICN_MODEL=$(printf '\357\213\233')  # U+F2DB: nf-fa-microchip
+ICN_EFFORT=$(printf '\357\203\253') # U+F0EB: nf-fa-lightbulb_o
+ICN_CTX=$(printf '\357\224\270')    # U+F538: nf-fa-memory
+ICN_5H=$(printf '\357\211\222')     # U+F252: nf-fa-stopwatch
+ICN_7D=$(printf '\357\201\263')     # U+F073: nf-fa-calendar
 
 BG_OS=7;     FG_OS=232
 BG_DIR=4;    FG_DIR=254

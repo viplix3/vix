@@ -87,7 +87,7 @@ Before merging or declaring the task done:
 
 Before closing the task, check `checks/repeat-mistakes.md` (if present):
 - **Strike 1:** Record the mistake class in the Strike-1 Watchlist.
-- **Strike 2:** Add an executable check under `checks/rules/NN-<slug>.sh`, add positive + negative TDD tests proving it catches the failure, and move the entry to Graduated Deterministic Checks.
+- **Strike 2:** Add an executable deterministic check plus positive & negative TDD tests proving it catches the failure: repo-specific mistakes go into that code repo's own checks/CI/tests; universal cross-repo workflow or hygiene mistakes go into `vix` (`checks/rules/NN-<slug>.sh`) and move to Graduated Deterministic Checks.
 
 ## 6. Integrate & Clean Up
 
