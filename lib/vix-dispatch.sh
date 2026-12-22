@@ -186,8 +186,8 @@ content="$(jq -er '.content | if type == "string" then . else error("non-string 
     || fail_step "could not parse output content of '$title'."
 last_line="$(printf '%s\n' "$content" | tr -d '\r' | awk 'NF { line = $0 } END { print line }')"
 case "$last_line" in
-    "===AGENTDECK_DONE=== status=fail"*) fail_step "worker '$title' reported status=fail." ;;
-    "===AGENTDECK_DONE=== status=ok"*) ;;
+    "===AGENTDECK_DONE=== status=fail"|"===AGENTDECK_DONE=== status=fail "*) fail_step "worker '$title' reported status=fail." ;;
+    "===AGENTDECK_DONE=== status=ok"|"===AGENTDECK_DONE=== status=ok "*) ;;
     *) fail_step "worker '$title' stopped without completion sentinel (===AGENTDECK_DONE=== status=ok)." ;;
 esac
 if [ -n "$step" ]; then

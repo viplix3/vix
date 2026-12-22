@@ -214,6 +214,9 @@ FAKE_OUTPUT="Which option? I will print ===AGENTDECK_DONE=== status=ok once fini
 printf 'waiting\n' > "$TMP/statuses"
 FAKE_OUTPUT=$'===AGENTDECK_DONE=== status=ok\nWait, one more question?' \
     rejects "non-final sentinel line" "completion sentinel" wait_run --step S1
+printf 'waiting\n' > "$TMP/statuses"
+FAKE_OUTPUT="===AGENTDECK_DONE=== status=okay" \
+    rejects "prefix-only status=okay" "completion sentinel" wait_run --step S1
 printf 'running\nerror\n' > "$TMP/statuses"
 rejects "unexpected status" "error" wait_run
 : > "$TMP/statuses"

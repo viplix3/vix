@@ -199,7 +199,7 @@ body="$(jq -r '.body' <<<"$reply" | tr -d '\r')"
 session="$(jq -r '.session | tostring | gsub("[[:cntrl:]]"; "")' <<<"$reply")"
 
 verdict=MISSING
-first_line="$(printf '%s\n' "$body" | awk 'NF { print; exit }')"
+first_line="$(printf '%s\n' "$body" | awk 'NF && !seen { print; seen = 1 }')"
 if [ "$(jq -r '.ok' <<<"$reply")" != true ]; then
     verdict=ERROR
 elif grep -qE '^[^[:alnum:]]*VERDICT:[^[:alnum:]]*CHANGES_REQUIRED' <<<"$body"; then
