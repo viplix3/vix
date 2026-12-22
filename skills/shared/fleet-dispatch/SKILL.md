@@ -14,12 +14,15 @@ Coordinate work across multiple machines registered on your `agent-deck` hub so 
 
 ## 1. Discover Online PCs & Capacity
 
-Load hub config (`HUB_SSH` from `~/.config/agent-ctl/hub.env`, or `$AGENT_CTL_HUB_SSH`):
+Load hub config (`HUB_SSH` from `~/.config/vix/hub.env` with legacy fallback `~/.config/agent-ctl/hub.env`, or `$VIX_HUB_SSH`):
 
 ```bash
-# shellcheck disable=SC1090
-[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/agent-ctl/hub.env" ] && source "${XDG_CONFIG_HOME:-$HOME/.config}/agent-ctl/hub.env"
-HUB_SSH="${AGENT_CTL_HUB_SSH:-${HUB_SSH:?Set HUB_SSH or run hub/deploy-gcp.sh}}"
+CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/agent-ctl/hub.env" ] && source "${CFG_BASE}/agent-ctl/hub.env"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/vix/hub.env" ] && source "${CFG_BASE}/vix/hub.env"
+HUB_SSH="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:?Set HUB_SSH or run join-hub.sh / hub/deploy-gcp.sh}}}"
 
 # List registered PCs and check who is online
 ssh "$HUB_SSH" '~/.local/bin/agent-deck remote list'
@@ -43,7 +46,7 @@ Never run distributed tests or edits on mismatched commits:
 
 ## 3. Choose the Right Account Profile (Guardrail)
 
-- Inside `$AGENT_CTL_WORK_DIR` (default `~/dev/work`) or any proprietary/work repository: **always pass `--account work`** for Claude workers. Never route proprietary repos to `--account personal`.
+- Inside `$VIX_WORK_DIR` (or `$AGENT_CTL_WORK_DIR`, default `~/dev/work`) or any proprietary/work repository: **always pass `--account work`** for Claude workers. Never route proprietary repos to `--account personal`.
 - Outside work repos: default to `--account personal` unless the user specifies otherwise.
 
 ## 4. Launch Independent Shards in Parallel

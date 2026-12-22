@@ -18,7 +18,7 @@ Use the executable wrappers in `~/.local/bin/` so profile isolation works reliab
 
 ## 1. Choose the Right Profile (Guardrail)
 
-- Inside `$AGENT_CTL_WORK_DIR` (default `~/dev/work`) or any proprietary/work repository: **always default to `work` / `claude-work`**. Never send proprietary code to `personal` / `claude-personal` unless the user explicitly overrides this.
+- Inside `$VIX_WORK_DIR` (or `$AGENT_CTL_WORK_DIR`, default `~/dev/work`) or any proprietary/work repository: **always default to `work` / `claude-work`**. Never send proprietary code to `personal` / `claude-personal` unless the user explicitly overrides this.
 - Outside work repositories: default to `personal` / `claude-personal` unless the user specifies `work`. If unsure, ask before running.
 
 ## 2. Agent Deck Orchestration (Preferred for Multi-Turn / Phone-Visible Work)
