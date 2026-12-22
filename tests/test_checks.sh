@@ -173,3 +173,93 @@ rm -f "$BAD_HARNESS/01-bad.json"
 if "$BAD_HARNESS/checks/run.sh" >/dev/null 2>&1; then
     fail "checks/run.sh failed open when tests/run.sh was missing (without --fast)"
 fi
+
+# 5. 04-no-em-dash.sh catches Unicode em-dash (U+2014) in tracked, untracked, and non-git files
+RULE_EMDASH="$REPO_DIR/checks/rules/04-no-em-dash.sh"
+[ -x "$RULE_EMDASH" ] || fail "missing executable $RULE_EMDASH"
+EM_DASH="$(printf '\342\200\224')"
+
+# 5a. Non-git fixture with em-dash -> FAIL with file:line
+BAD_EM="$TMP/bad-emdash"
+mkdir -p "$BAD_EM/docs"
+printf 'ok line\nalpha %s beta\n' "$EM_DASH" > "$BAD_EM/docs/note.md"
+if em_out="$("$RULE_EMDASH" "$BAD_EM" 2>&1)"; then
+    fail "04-no-em-dash.sh failed to reject em-dash in non-git fixture"
+fi
+[[ "$em_out" == *"docs/note.md:2"* ]] || fail "04-no-em-dash.sh output missing path:line: $em_out"
+
+ln -s "$BAD_EM" "$TMP/bad-emdash-link"
+if em_link="$("$RULE_EMDASH" "$TMP/bad-emdash-link" 2>&1)"; then
+    fail "04-no-em-dash.sh failed to reject em-dash via symlinked root"
+fi
+[[ "$em_link" == *"docs/note.md:2"* ]] || fail "04-no-em-dash.sh symlinked root missing path:line: $em_link"
+
+# 5b. Clean non-git fixture (ASCII hyphens, double hyphens, and binary NUL files: early & late NUL) -> PASS
+GOOD_EM="$TMP/good-emdash"
+mkdir -p "$GOOD_EM"
+printf 'alpha - beta -- gamma\n' > "$GOOD_EM/ok.md"
+printf 'bin\000%s\n' "$EM_DASH" > "$GOOD_EM/blob.bin"
+{
+    printf '%s\n' "$EM_DASH"
+    dd if=/dev/zero bs=1024 count=1024 2>/dev/null | LC_ALL=C tr '\000' 'a'
+    printf '\000'
+} > "$GOOD_EM/late-nul.bin"
+"$RULE_EMDASH" "$GOOD_EM" >/dev/null || fail "04-no-em-dash.sh rejected clean non-git fixture"
+
+# 5c. Git repo fixture: catches tracked & unignored untracked files, skips gitignored files
+GIT_EM="$TMP/git-emdash"
+mkdir -p "$GIT_EM/.handoff"
+git -C "$GIT_EM" init -q
+printf '.handoff/\n' > "$GIT_EM/.gitignore"
+printf 'clean readme - ok\n' > "$GIT_EM/README.md"
+printf 'ignored %s note\n' "$EM_DASH" > "$GIT_EM/.handoff/local.md"
+git -C "$GIT_EM" add .gitignore README.md
+"$RULE_EMDASH" "$GIT_EM" >/dev/null || fail "04-no-em-dash.sh failed on gitignored em-dash"
+
+printf 'untracked %s draft\n' "$EM_DASH" > "$GIT_EM/draft.md"
+if "$RULE_EMDASH" "$GIT_EM" >/dev/null 2>&1; then
+    fail "04-no-em-dash.sh failed to catch unignored untracked em-dash"
+fi
+rm -f "$GIT_EM/draft.md"
+
+printf 'tracked %s leak\n' "$EM_DASH" > "$GIT_EM/README.md"
+if "$RULE_EMDASH" "$GIT_EM" >/dev/null 2>&1; then
+    fail "04-no-em-dash.sh failed to catch tracked em-dash"
+fi
+printf 'clean readme - ok\n' > "$GIT_EM/README.md"
+
+# 5d. Git repo edge cases: deleted tracked file, symlink, and filename with space + colon
+printf 'delete me\n' > "$GIT_EM/deleted.md"
+git -C "$GIT_EM" add deleted.md
+rm -f "$GIT_EM/deleted.md"
+ln -s README.md "$GIT_EM/link.md"
+"$RULE_EMDASH" "$GIT_EM" >/dev/null || fail "04-no-em-dash.sh failed with deleted tracked file or symlink"
+
+printf 'line1\nline2 %s bad\n' "$EM_DASH" > "$GIT_EM/a b:c.md"
+if em_colon="$("$RULE_EMDASH" "$GIT_EM" 2>&1)"; then
+    fail "04-no-em-dash.sh failed to catch em-dash in filename with space and colon"
+fi
+[[ "$em_colon" == *"a b:c.md:2"* ]] || fail "04-no-em-dash.sh misparsed colon filename: $em_colon"
+rm -f "$GIT_EM/a b:c.md"
+
+# 5e. Newline-containing filenames alongside a clean namesake must still fail (both git & non-git)
+NL_DIR="$TMP/nl-nongit"
+mkdir -p "$NL_DIR"
+printf 'clean\n' > "$NL_DIR/note.md"
+printf 'bad %s hit\n' "$EM_DASH" > "$NL_DIR/"$'note.md\n'
+if "$RULE_EMDASH" "$NL_DIR" >/dev/null 2>&1; then
+    fail "04-no-em-dash.sh missed em-dash in newline-containing filename (non-git)"
+fi
+
+printf 'clean\n' > "$GIT_EM/note.md"
+printf 'bad %s hit\n' "$EM_DASH" > "$GIT_EM/"$'note.md\n'
+if "$RULE_EMDASH" "$GIT_EM" >/dev/null 2>&1; then
+    fail "04-no-em-dash.sh missed em-dash in newline-containing filename (git)"
+fi
+rm -f "$GIT_EM/note.md" "$GIT_EM/"$'note.md\n'
+
+# 5f. Corrupt .git/index must fail closed (never silently pass)
+printf 'not-a-valid-git-index\n' > "$GIT_EM/.git/index"
+if "$RULE_EMDASH" "$GIT_EM" >/dev/null 2>&1; then
+    fail "04-no-em-dash.sh failed open when git ls-files errored on corrupt index"
+fi

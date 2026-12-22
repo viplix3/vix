@@ -8,7 +8,7 @@ Shared rules linked across Claude Code (`CLAUDE.md`), Antigravity (`GEMINI.md`),
 - **Strict TDD:** For any code change or bugfix, write or update a failing test first, run it to observe the failure (**Red**), write the minimum implementation to make it pass (**Green**), then refactor only while green.
 - **Empirical proof required:** Never claim work is done based on compilation, mocks alone, or reading code. Include an **Empirical Proof Block** with the exact verification commands run, observed output/behavior, and anything NOT verified.
 - **Independent verification (`/vix-verify`):** Non-trivial changes must be reviewed by a separate read-only agent (preferably cross-model / cross-subscription) before merging. Do not mark work complete until blockers are resolved and verification passes.
-- **Strike-2 Rule:** The first time an agent makes a workflow or quality mistake, fix it and note it. The **second** time the same class of mistake occurs, add an executable deterministic check (e.g., `checks/rules/NN-<slug>.sh`) and a negative test proving the check catches it — never rely on prose reminders alone.
+- **Strike-2 Rule:** The first time an agent makes a workflow or quality mistake, fix it and note it. The **second** time the same class of mistake occurs, add an executable deterministic check and a negative test proving it catches the failure (never rely on prose reminders alone): repo-specific mistakes go into that code repo's own checks/CI/tests; universal cross-repo workflow or hygiene mistakes go into `vix` (`checks/rules/NN-<slug>.sh`).
 - **Worktree isolation:** Parallel workers editing the same repository must run in isolated git worktrees (`-w <branch> -b`) with disjoint file ownership.
 
 ## 2. Profile & Security Guardrails
@@ -31,3 +31,7 @@ When a message from another agent session arrives, send that session a short rec
 - One receipt per message (one may cover several that arrived together). If the full answer is ready immediately, send that instead.
 - Never send a receipt for a receipt or for an acknowledgement/close message (avoid infinite loops).
 - Never put secrets or tokens in a receipt. If delivery fails, tell the user instead of retrying blindly.
+
+## 5. Writing Style
+
+- **No em-dashes:** Never use em-dashes (U+2014) anywhere in replies, commits, PRs, docs, comments, or code. Use commas, colons, parentheses, or ASCII hyphens (`-`) instead.

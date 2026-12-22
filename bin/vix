@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# vix — multi-agent, multi-PC launcher and verification CLI for Antigravity (agy),
+# vix: multi-agent, multi-PC launcher and verification CLI for Antigravity (agy),
 # Claude Code, and Codex over agent-deck. Run `vix --help` for usage.
 set -euo pipefail
 
@@ -142,7 +142,7 @@ case "$sub" in
         ;;
     token)
         tok="${XDG_DATA_HOME:-$HOME/.local/share}/agent-deck/web-default-token"
-        [ -f "$tok" ] || { echo "No local web token yet — start agent-deck-web first (or run 'vix hub-token' for your cloud hub)." >&2; exit 1; }
+        [ -f "$tok" ] || { echo "No local web token yet; start agent-deck-web first (or run 'vix hub-token' for your cloud hub)." >&2; exit 1; }
         ts_bin="$(find_tailscale)"
         ts_dns=""
         if [ -n "$ts_bin" ] && command -v jq >/dev/null 2>&1; then
