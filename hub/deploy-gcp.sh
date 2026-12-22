@@ -469,17 +469,34 @@ if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
     echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
 fi
 
-BACKUP_DIR="$(mktemp -d)"
-chmod 700 "$BACKUP_DIR"
+restore_update_timer() {
+    if [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
+        systemctl --user enable --now agent-deck-autoupdate.timer 2>/dev/null || true
+    elif [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
+        systemctl --user start agent-deck-autoupdate.timer 2>/dev/null || true
+    fi
+}
+
+backup_ok=1
+BACKUP_DIR="$(mktemp -d)" || backup_ok=0
+if [ "$backup_ok" -eq 1 ]; then
+    chmod 700 "$BACKUP_DIR" || backup_ok=0
+fi
 HAD_BIN=0
 HAD_CFG=0
-if [ -f "$CUR_BIN" ]; then
+if [ "$backup_ok" -eq 1 ] && [ -f "$CUR_BIN" ]; then
     HAD_BIN=1
-    cp -p "$CUR_BIN" "$BACKUP_DIR/agent-deck"
+    cp -p "$CUR_BIN" "$BACKUP_DIR/agent-deck" || backup_ok=0
 fi
-if [ -f "$CFG" ]; then
+if [ "$backup_ok" -eq 1 ] && [ -f "$CFG" ]; then
     HAD_CFG=1
-    cp -p "$CFG" "$BACKUP_DIR/config.toml"
+    cp -p "$CFG" "$BACKUP_DIR/config.toml" || backup_ok=0
+fi
+if [ "$backup_ok" -ne 1 ]; then
+    restore_update_timer
+    rm -f "$STAGE_BIN"
+    echo 'Error: failed to create pre-update backups; restored timer state without modifying agent-deck or config.toml.' >&2
+    exit 1
 fi
 
 rollback_update() {
@@ -496,11 +513,7 @@ rollback_update() {
             rm -f "$CUR_BIN"
         fi
     fi
-    if [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
-        systemctl --user enable --now agent-deck-autoupdate.timer 2>/dev/null || true
-    elif [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
-        systemctl --user start agent-deck-autoupdate.timer 2>/dev/null || true
-    fi
+    restore_update_timer
     rm -f "$STAGE_BIN"
     if [ "$bin_swapped" -eq 1 ]; then
         systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
@@ -619,27 +632,48 @@ else
     systemctl --user stop agent-deck-autoupdate.service >/dev/null 2>&1 || true
 fi
 
-BACKUP_DIR="$(mktemp -d)"
-chmod 700 "$BACKUP_DIR"
+restore_deploy_timer() {
+    if [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
+        systemctl --user enable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+    elif [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
+        systemctl --user start agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+    elif [ "$TIMER_INSTALLED" -eq 1 ]; then
+        systemctl --user disable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+    fi
+}
+
+backup_ok=1
+BACKUP_DIR="$(mktemp -d)" || backup_ok=0
+if [ "$backup_ok" -eq 1 ]; then
+    chmod 700 "$BACKUP_DIR" || backup_ok=0
+fi
 HAD_BIN=0
 HAD_CFG=0
 HAD_UNIT=0
 HAD_DROPIN=0
-if [ -f "$CUR_BIN" ]; then
+if [ "$backup_ok" -eq 1 ] && [ -f "$CUR_BIN" ]; then
     HAD_BIN=1
-    cp -p "$CUR_BIN" "$BACKUP_DIR/agent-deck"
+    cp -p "$CUR_BIN" "$BACKUP_DIR/agent-deck" || backup_ok=0
 fi
-if [ -f "$CFG" ]; then
+if [ "$backup_ok" -eq 1 ] && [ -f "$CFG" ]; then
     HAD_CFG=1
-    cp -p "$CFG" "$BACKUP_DIR/config.toml"
+    cp -p "$CFG" "$BACKUP_DIR/config.toml" || backup_ok=0
 fi
-if [ -f "$UNIT_FILE" ]; then
+if [ "$backup_ok" -eq 1 ] && [ -f "$UNIT_FILE" ]; then
     HAD_UNIT=1
-    cp -p "$UNIT_FILE" "$BACKUP_DIR/agent-deck-web.service"
+    cp -p "$UNIT_FILE" "$BACKUP_DIR/agent-deck-web.service" || backup_ok=0
 fi
-if [ -f "$DROPIN_FILE" ]; then
+if [ "$backup_ok" -eq 1 ] && [ -f "$DROPIN_FILE" ]; then
     HAD_DROPIN=1
-    cp -p "$DROPIN_FILE" "$BACKUP_DIR/restart-web.conf"
+    cp -p "$DROPIN_FILE" "$BACKUP_DIR/restart-web.conf" || backup_ok=0
+fi
+if [ "$backup_ok" -ne 1 ]; then
+    restore_deploy_timer
+    if [ -n "$STAGE_BIN" ]; then
+        rm -f "$STAGE_BIN"
+    fi
+    echo 'Error: failed to create pre-deploy backups; restored timer state without modifying existing files.' >&2
+    exit 1
 fi
 
 rollback_deploy() {
@@ -669,13 +703,7 @@ rollback_deploy() {
         fi
         systemctl --user daemon-reload >/dev/null 2>&1 || true
     fi
-    if [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
-        systemctl --user enable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
-    elif [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
-        systemctl --user start agent-deck-autoupdate.timer >/dev/null 2>&1 || true
-    elif [ "$TIMER_INSTALLED" -eq 1 ]; then
-        systemctl --user disable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
-    fi
+    restore_deploy_timer
     if [ -n "$STAGE_BIN" ]; then
         rm -f "$STAGE_BIN"
     fi

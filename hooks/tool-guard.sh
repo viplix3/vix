@@ -189,7 +189,6 @@ function check(words,   a, k, i, j, w, rest, remote, dest) {
         print "personal"
     } else if (w == "vix" && a[i + 1] == "claude") {
         for (i += 2; i <= k; i++) {
-            if (a[i] == "--") break
             if (a[i] ~ /^(-p|--profile|--account)=personal$/) {
                 print "personal"
             } else if (a[i] ~ /^(-p|--profile|--account)$/) {

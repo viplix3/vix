@@ -71,7 +71,7 @@ lock_plan() {
         fi
         attempts=$((attempts + 1))
         if [ "$attempts" -ge 100 ]; then
-            die "timed out waiting for plan lock ${ldir} (remove it if no vix plan process is running)"
+            die "timed out waiting for plan lock ${ldir} (remove ${ldir} and ${reclaim} if no vix plan process is running)"
         fi
         sleep 0.05
     done

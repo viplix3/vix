@@ -853,3 +853,32 @@ if grep -qF 'no crontab' "$TMP/empty-crontab.out"; then
     fail "enable-sync wrote crontab stderr warning into installed crontab"
 fi
 rm -f "$XDG_CONFIG_HOME/vix/memory.env"
+
+# 11. Upgrade compatibility: legacy unhashed project & feature directories fall back read-only with a stderr migration warning
+UPG_REPO="$HOME/personal/upgrade-repo"
+mkdir -p "$UPG_REPO"
+git -C "$UPG_REPO" init -q -b feat/upgrade-case
+git -C "$UPG_REPO" remote add origin "git@github.com:ExampleOrg/UpgradeRepo.git"
+legacy_proj_dir="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-upgraderepo"
+legacy_feat_dir="$legacy_proj_dir/features/feat-upgrade-case"
+mkdir -p "$legacy_proj_dir/hosts" "$legacy_feat_dir/hosts"
+printf '# vix Memory (Project)\n\n- legacy project note\n' > "$legacy_proj_dir/PROJECT.md"
+printf '# vix Memory (Feature)\n\n- legacy feature note\n' > "$legacy_feat_dir/FEATURE.md"
+upg_err="$TMP/upgrade.err"
+upg_paths="$(cd "$UPG_REPO" && "$MEM_BIN" paths 2>"$upg_err")"
+grep -qxF "$legacy_proj_dir/PROJECT.md" <<<"$upg_paths" || fail "upgrade fallback missed legacy PROJECT.md: $upg_paths"
+grep -qxF "$legacy_feat_dir/FEATURE.md" <<<"$upg_paths" || fail "upgrade fallback missed legacy FEATURE.md: $upg_paths"
+grep -qF "$legacy_proj_dir/PROJECT.md" "$upg_err" || fail "upgrade fallback did not warn naming legacy PROJECT.md: $(cat "$upg_err")"
+grep -qF "$legacy_feat_dir/FEATURE.md" "$upg_err" || fail "upgrade fallback did not warn naming legacy FEATURE.md: $(cat "$upg_err")"
+upg_show="$(cd "$UPG_REPO" && "$MEM_BIN" show 2>/dev/null)"
+grep -qF "legacy project note" <<<"$upg_show" || fail "show did not display legacy project note: $upg_show"
+grep -qF "legacy feature note" <<<"$upg_show" || fail "show did not display legacy feature note: $upg_show"
+# Once notes are written to the new hashed paths, new paths take precedence without legacy warning
+(cd "$UPG_REPO" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Migrated project note") >/dev/null
+(cd "$UPG_REPO" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "Migrated feature note") >/dev/null
+: > "$upg_err"
+upg_new_paths="$(cd "$UPG_REPO" && "$MEM_BIN" paths 2>"$upg_err")"
+[ ! -s "$upg_err" ] || fail "new hashed memory paths should not emit legacy warning: $(cat "$upg_err")"
+if grep -qxF "$legacy_proj_dir/PROJECT.md" <<<"$upg_new_paths"; then
+    fail "legacy PROJECT.md should not shadow new hashed PROJECT.md"
+fi

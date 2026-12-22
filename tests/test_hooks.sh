@@ -323,6 +323,7 @@ vix claude --bg -w x --profile personal title
 vix claude --account personal
 vix claude --account=personal
 vix claude -p "personal"
+vix claude -- -p personal
 EOF
     blocked $'cat <<EOF\n$(claude-personal)\nEOF'
     while IFS= read -r c; do allowed "$c"; done <<'EOF'

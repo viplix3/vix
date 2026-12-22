@@ -230,13 +230,19 @@ FAKE_OUTPUT=$'===AGENTDECK_DONE=== status=ok\nWait, one more question?' \
 printf 'waiting\n' > "$TMP/statuses"
 FAKE_OUTPUT="===AGENTDECK_DONE=== status=okay" \
     rejects "prefix-only status=okay" "completion sentinel" wait_run --step S1
-# --wait captures session ID from --json launch receipt so duplicate titles across projects still poll cleanly
+# --wait captures session_id (or legacy id) from --json launch receipt so duplicate titles still poll cleanly
+: > "$LOG"
+printf 'running\nwaiting\n' > "$TMP/statuses"
+out="$(FAKE_LAUNCH_JSON='{"session_id":"sess-new-99","title":"t"}' REQUIRE_SESSION_ID="sess-new-99" wait_run)"
+has "$out" "worker says hi" "--wait output via captured session_id"
+has "$(cat "$LOG")" "AD_SHOW sess-new-99" "--wait must poll by captured session_id"
+has "$(cat "$LOG")" "AD_OUT sess-new-99" "--wait must read output by captured session_id"
 : > "$LOG"
 printf 'running\nwaiting\n' > "$TMP/statuses"
 out="$(FAKE_LAUNCH_JSON='{"id":"sess-uniq-42","title":"t"}' REQUIRE_SESSION_ID="sess-uniq-42" wait_run)"
-has "$out" "worker says hi" "--wait output via captured session id"
-has "$(cat "$LOG")" "AD_SHOW sess-uniq-42" "--wait must poll by captured session id"
-has "$(cat "$LOG")" "AD_OUT sess-uniq-42" "--wait must read output by captured session id"
+has "$out" "worker says hi" "--wait output via captured legacy id"
+has "$(cat "$LOG")" "AD_SHOW sess-uniq-42" "--wait must poll by captured legacy id"
+has "$(cat "$LOG")" "AD_OUT sess-uniq-42" "--wait must read output by captured legacy id"
 printf 'running\nerror\n' > "$TMP/statuses"
 rejects "unexpected status" "error" wait_run
 : > "$TMP/statuses"

@@ -200,6 +200,41 @@ resolve_project_slug() {
     printf '%s-%s' "${base:-repo}" "$hash"
 }
 
+resolve_legacy_project_slug() {
+    local top="" url=""
+    top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -n "$top" ]; then
+        url="$(git -C "$top" remote get-url origin 2>/dev/null || true)"
+    fi
+    if [ -n "$url" ]; then
+        local cleaned
+        cleaned="$(printf '%s' "$url" | sed -E '
+            s|^[a-zA-Z0-9+.-]+://||;
+            s|^[^/]*@||;
+            s|/+$||;
+            s|\.git$||;
+            s|:[0-9]+/|/|;
+            s|:|/|
+        ')" || return 1
+        sanitize_slug "$cleaned"
+    fi
+}
+
+resolve_legacy_feature_slug() {
+    local explicit="${1:-}" raw=""
+    if [ -n "$explicit" ]; then
+        raw="$explicit"
+    else
+        local br=""
+        br="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        case "$br" in
+            ""|HEAD|main|master) printf ''; return 0 ;;
+            *) raw="$br" ;;
+        esac
+    fi
+    sanitize_slug "$raw"
+}
+
 resolve_feature_slug() {
     local explicit="${1:-}" raw=""
     if [ -n "$explicit" ]; then
@@ -250,7 +285,7 @@ with_tier_lock() {
         fi
         attempts=$((attempts + 1))
         if [ "$attempts" -ge 50 ]; then
-            echo "Error: timed out waiting for memory lock ${lock_dir} (remove it if no vix process is running)" >&2
+            echo "Error: timed out waiting for memory lock ${lock_dir} (remove ${lock_dir} and ${reclaim} if no vix process is running)" >&2
             return 1
         fi
         sleep 0.1
@@ -628,26 +663,59 @@ cmd_paths() {
         esac
         shift
     done
-    local profile slug proj_file fslug="" feat_file
+    local profile slug legacy_slug="" proj_file legacy_proj fslug="" legacy_fslug="" feat_file legacy_feat
     profile="$(resolve_profile "$profile_arg")" || return 1
     slug="$(resolve_project_slug)" || return 1
     proj_file="${MEM_ROOT}/${profile}/${slug}/PROJECT.md"
-    if [ "$feature_only" -eq 0 ] && [ -s "$proj_file" ]; then
-        printf '%s\n' "$proj_file"
+    if [ "$feature_only" -eq 0 ]; then
+        if [ -s "$proj_file" ]; then
+            printf '%s\n' "$proj_file"
+        else
+            legacy_slug="$(resolve_legacy_project_slug)" || return 1
+            if [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ]; then
+                legacy_proj="${MEM_ROOT}/${profile}/${legacy_slug}/PROJECT.md"
+                if [ -s "$legacy_proj" ]; then
+                    echo "warn: reading legacy unhashed memory at ${legacy_proj}; move hosts/*.md into ${MEM_ROOT}/${profile}/${slug}/hosts/ (or re-save notes) to migrate" >&2
+                    printf '%s\n' "$legacy_proj"
+                fi
+            fi
+        fi
     fi
     if [ -n "$feature_arg" ]; then
         fslug="$(resolve_feature_slug "$feature_arg")" || return 1
+        legacy_fslug="$(resolve_legacy_feature_slug "$feature_arg")" || return 1
     elif [ "$branch_set" -eq 1 ]; then
         case "$branch_arg" in
-            ""|HEAD|main|master) fslug="" ;;
-            *) fslug="$(resolve_feature_slug "$branch_arg")" || return 1 ;;
+            ""|HEAD|main|master) fslug=""; legacy_fslug="" ;;
+            *)
+                fslug="$(resolve_feature_slug "$branch_arg")" || return 1
+                legacy_fslug="$(resolve_legacy_feature_slug "$branch_arg")" || return 1
+                ;;
         esac
     else
         fslug="$(resolve_feature_slug "")" || return 1
+        legacy_fslug="$(resolve_legacy_feature_slug "")" || return 1
     fi
     if [ -n "$fslug" ]; then
         feat_file="${MEM_ROOT}/${profile}/${slug}/features/${fslug}/FEATURE.md"
-        [ -s "$feat_file" ] && printf '%s\n' "$feat_file"
+        if [ -s "$feat_file" ]; then
+            printf '%s\n' "$feat_file"
+        elif [ -n "$legacy_fslug" ] && [ "$legacy_fslug" != "$fslug" ]; then
+            legacy_feat=""
+            if [ -s "${MEM_ROOT}/${profile}/${slug}/features/${legacy_fslug}/FEATURE.md" ]; then
+                legacy_feat="${MEM_ROOT}/${profile}/${slug}/features/${legacy_fslug}/FEATURE.md"
+            else
+                [ -n "$legacy_slug" ] || legacy_slug="$(resolve_legacy_project_slug)" || return 1
+                if [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ] \
+                    && [ -s "${MEM_ROOT}/${profile}/${legacy_slug}/features/${legacy_fslug}/FEATURE.md" ]; then
+                    legacy_feat="${MEM_ROOT}/${profile}/${legacy_slug}/features/${legacy_fslug}/FEATURE.md"
+                fi
+            fi
+            if [ -n "$legacy_feat" ]; then
+                echo "warn: reading legacy unhashed feature memory at ${legacy_feat}; move hosts/*.md into ${MEM_ROOT}/${profile}/${slug}/features/${fslug}/hosts/ (or re-save notes) to migrate" >&2
+                printf '%s\n' "$legacy_feat"
+            fi
+        fi
     fi
     return 0
 }
@@ -1039,7 +1107,7 @@ with_tier_lock() {
         fi
         _wtl_attempts=$((_wtl_attempts + 1))
         if [ "$_wtl_attempts" -ge 50 ]; then
-            echo "Error: timed out waiting for remote memory lock ${_wtl_lock}" >&2
+            echo "Error: timed out waiting for remote memory lock ${_wtl_lock} (remove ${_wtl_lock} and ${_wtl_reclaim} if no vix process is running)" >&2
             return 1
         fi
         sleep 0.1 2>/dev/null || sleep 1

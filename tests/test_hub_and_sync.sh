@@ -716,3 +716,40 @@ grep -qF 'plain redeploys' <<<"$usage_out" || fail "deploy-gcp.sh --help missing
 grep -qF 'beforehand' <<<"$usage_out" || fail "deploy-gcp.sh --help missing beforehand guidance for remote_control=false"
 grep -qF 'plain redeploys on existing hubs lacking an explicit `remote_control` key' "$REPO_DIR/README.md" \
     || fail "README.md missing plain redeploy note for remote_control"
+
+# (viii) Backup failure (e.g. disk full on cp) after disabling autoupdate timer must re-enable timer
+# and leave existing binary and config.toml untouched on both --update-binary and deploy --binary
+FAILCP_STUB="$TMP/failcp-stub"
+mkdir -p "$FAILCP_STUB"
+cp "$EXEC_STUB"/* "$FAILCP_STUB/"
+cat > "$FAILCP_STUB/cp" <<'EOF'
+#!/usr/bin/env bash
+echo "cp: simulated disk full" >&2
+exit 1
+EOF
+chmod +x "$FAILCP_STUB/cp"
+printf '#!/usr/bin/env bash\necho KEEP_EXISTING_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf '[web]\nremote_control = false\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+: > "$SC_LOG"
+if FAKE_TIMER_ENABLED_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$FAILCP_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "--update-binary must fail when backup cp fails"
+fi
+grep -qF 'KEEP_EXISTING_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "backup failure clobbered binary"
+grep -qxF 'remote_control = false' "$cfg_vm" || fail "backup failure clobbered config.toml"
+grep -qF "SYSTEMCTL --user enable --now agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "--update-binary did not re-enable autoupdate timer when backup cp failed: $(cat "$SC_LOG")"
+assert_no_staging_left
+
+: > "$SC_LOG"
+if FAKE_TIMER_ENABLED_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$FAILCP_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "deploy --binary must fail when backup cp fails"
+fi
+grep -qF 'KEEP_EXISTING_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "deploy --binary backup failure clobbered binary"
+grep -qxF 'remote_control = false' "$cfg_vm" || fail "deploy --binary backup failure clobbered config.toml"
+grep -qF "SYSTEMCTL --user enable --now agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "deploy --binary did not re-enable autoupdate timer when backup cp failed: $(cat "$SC_LOG")"
+assert_no_staging_left
