@@ -230,7 +230,23 @@ resolve_legacy_project_slug() {
             s|:|/|
         ')" || return 1
         sanitize_slug "$cleaned"
+        return 0
     fi
+    local base_dir="" common_dir=""
+    if [ -n "$top" ]; then
+        common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+        if [ "$(basename "$common_dir")" = ".git" ]; then
+            base_dir="$(dirname "$common_dir")"
+        else
+            base_dir="$common_dir"
+        fi
+    else
+        base_dir="$(pwd -P)"
+    fi
+    local base hash
+    base="$(sanitize_slug "$(basename "$base_dir")")"
+    hash="$(printf '%s' "$base_dir" | cksum | awk '{print $1}')"
+    printf '%s-%s' "${base:-repo}" "$hash"
 }
 
 resolve_legacy_feature_slug() {
@@ -1008,6 +1024,7 @@ EOF
             cat <<'EOF'
 set -eu
 umask 077
+find "$remote_mem" -maxdepth 1 -type d -name '.vix-push-stage.*' -mtime +0 -exec rm -rf -- {} + 2>/dev/null || true
 d="$(mktemp -d "${remote_mem}/.vix-push-stage.XXXXXX")"
 chmod 700 "$d"
 printf '%s\n' "$d"
@@ -1160,9 +1177,7 @@ apply_pushed_file() {
         compile_tier_unlocked "$tier_dir" "$out_name" "$label" || return 1
         return 0
     elif file_is_prefix "$rf" "$lf" "$ptmp"; then
-        if [ ! -s "${tier_dir}/${out_name}" ]; then
-            compile_tier_unlocked "$tier_dir" "$out_name" "$label" || return 1
-        fi
+        compile_tier_unlocked "$tier_dir" "$out_name" "$label" || return 1
         return 0
     else
         echo "warn: remote history divergence for ${rel}; keeping receiver copy untouched." >&2

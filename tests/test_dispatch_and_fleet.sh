@@ -243,6 +243,9 @@ out="$(FAKE_LAUNCH_JSON='{"id":"sess-uniq-42","title":"t"}' REQUIRE_SESSION_ID="
 has "$out" "worker says hi" "--wait output via captured legacy id"
 has "$(cat "$LOG")" "AD_SHOW sess-uniq-42" "--wait must poll by captured legacy id"
 has "$(cat "$LOG")" "AD_OUT sess-uniq-42" "--wait must read output by captured legacy id"
+# Failed --wait launch must surface captured stdout JSON error on stderr instead of hiding it
+FAKE_VIX_RC=1 FAKE_LAUNCH_JSON='{"error":"duplicate branch worktree"}' \
+    rejects "failed --wait launch error output" "duplicate branch worktree" wait_run
 printf 'running\nerror\n' > "$TMP/statuses"
 rejects "unexpected status" "error" wait_run
 : > "$TMP/statuses"

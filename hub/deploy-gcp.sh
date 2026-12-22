@@ -424,6 +424,9 @@ for cmd in exec_vals:
         i += 1
 
 if sr_val and "\n" not in sr_val and "\r" not in sr_val:
+    parts = [p.strip() for p in sr_val.split(",")]
+    if parts and all(re.fullmatch(r"[A-Za-z0-9._:@/+-]+", p) for p in parts):
+        sr_val = ",".join(parts)
     if re.fullmatch(r"[A-Za-z0-9,._:@/+-]+", sr_val):
         sys.stdout.write(f"--stream-remotes {sr_val}\n")
     else:
@@ -526,12 +529,16 @@ rollback_update() {
     if [ "$bin_swapped" -eq 1 ] && [ "$ROLLBACK_OK" -eq 1 ]; then
         systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
     fi
-    if [ "$ROLLBACK_OK" -ne 1 ]; then
+    if [ "$ROLLBACK_OK" -eq 1 ]; then
+        KEEP_BACKUP_DIR=0
+    else
         KEEP_BACKUP_DIR=1
         echo "Error: rollback was incomplete; backups preserved in ${BACKUP_DIR}" >&2
     fi
 }
 
+# Preserve backups if an abrupt signal (SIGHUP/SIGTERM) interrupts mid-transaction.
+KEEP_BACKUP_DIR=1
 cfg_ok=1
 set_toml_key web phone_view true "$CFG" default || cfg_ok=0
 if [ "$cfg_ok" -eq 1 ]; then
@@ -741,12 +748,16 @@ rollback_deploy() {
     if [ "$service_touched" -eq 1 ] && [ "$HAD_UNIT" -eq 1 ] && [ "$ROLLBACK_OK" -eq 1 ]; then
         systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
     fi
-    if [ "$ROLLBACK_OK" -ne 1 ]; then
+    if [ "$ROLLBACK_OK" -eq 1 ]; then
+        KEEP_BACKUP_DIR=0
+    else
         KEEP_BACKUP_DIR=1
         echo "Error: rollback was incomplete; backups preserved in ${BACKUP_DIR}" >&2
     fi
 }
 
+# Preserve backups if an abrupt signal (SIGHUP/SIGTERM) interrupts mid-transaction.
+KEEP_BACKUP_DIR=1
 cfg_ok=1
 set_toml_key web phone_view true "$CFG" default || cfg_ok=0
 if [ "$cfg_ok" -eq 1 ]; then

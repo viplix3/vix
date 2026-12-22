@@ -623,15 +623,16 @@ grep -qF "SYSTEMCTL --user stop agent-deck-autoupdate.timer" "$SC_LOG" \
     || fail "plain redeploy did not pause agent-deck-autoupdate.timer before modifying config/units: $(cat "$SC_LOG")"
 grep -qF "SYSTEMCTL --user restart agent-deck-web.service" "$SC_LOG" || fail "plain redeploy did not restart agent-deck-web.service"
 
-# (iv-b) Systemd ExecStart= quoted --stream-remotes "pc1, pc2" is preserved AND comment-only --stream-remotes is ignored
+# (iv-b) Systemd ExecStart= quoted --stream-remotes "pc1, pc2" normalizes to unquoted comma list pc1,pc2
+# (compatible with join-hub.sh and --remove-pc) while comment-only --stream-remotes is ignored
 cat > "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" <<'UNIT'
 [Service]
 ExecStart=/home/u/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host hub-test.tailnet.ts.net --stream-remotes "pc1, pc2"
 UNIT
 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
     PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm >/dev/null
-grep -qF -- '--stream-remotes "pc1, pc2"' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" \
-    || fail "plain redeploy failed to preserve quoted --stream-remotes \"pc1, pc2\": $(cat "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service")"
+grep -qF -- '--stream-remotes pc1,pc2' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" \
+    || fail "plain redeploy failed to normalize quoted --stream-remotes \"pc1, pc2\" to pc1,pc2: $(cat "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service")"
 
 cat > "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" <<'UNIT'
 [Service]

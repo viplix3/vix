@@ -172,7 +172,10 @@ fi
 
 # Capture session ID from the JSON launch receipt so --wait polls and reads output
 # unambiguously even if another project shares the same worker title.
-launch_out="$("$VIX" "${args[@]}" --json)" || fail_step "launch of '$title' failed."
+if ! launch_out="$("$VIX" "${args[@]}" --json)"; then
+    [ -z "$launch_out" ] || printf '%s\n' "$launch_out" >&2
+    fail_step "launch of '$title' failed."
+fi
 [ -z "$launch_out" ] || printf '%s\n' "$launch_out"
 session_ref="$(jq -r '.session_id // .id // empty' <<<"$launch_out" 2>/dev/null || true)"
 session_ref="${session_ref:-$title}"
