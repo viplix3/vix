@@ -41,10 +41,11 @@ Management actions:
   -h, --help             Show this help
 
 Notes:
-  Fresh deploys enable [web] remote_control = true by default (allowing remote session control
-  and interactive SSH terminals over your private tailnet on builds that support it). Existing
-  values in config.toml are preserved on plain redeploys; set remote_control = false to keep
-  remote sessions read-only.
+  Both fresh deploys and plain redeploys on existing hubs lacking an explicit remote_control
+  key enable [web] remote_control = true by default (allowing remote session control and
+  interactive SSH terminals over your private tailnet on builds that support it). Set
+  remote_control = false in ~/.config/agent-deck/config.toml beforehand to keep remote
+  sessions read-only (preserved across plain redeploys).
 EOF
 }
 
@@ -123,104 +124,692 @@ gscp() {
     gcloud compute scp "$1" "${VM_NAME}:$2" --project="$PROJECT" --zone="$ZONE" --quiet
 }
 
-# Portable remote helper to idempotently set key = val under [section] in config.toml (mode 600).
-# mode="force" (default) overwrites an existing key; mode="default" preserves any existing key value.
-REMOTE_SET_TOML='
-set_toml_key() {
-    sec="$1"; key="$2"; val="$3"; file="$4"; mode="${5:-force}"
-    mkdir -p "$(dirname "$file")"
-    chmod 700 "$(dirname "$file")"
-    [ -f "$file" ] || : > "$file"
-    tmp="${file}.tmp.$$"
-    awk -v sec="$sec" -v key="$key" -v val="$val" -v mode="$mode" '\''
-        function flush_sec() {
-            if (in_sec && !done) {
-                print key " = " val
-                done = 1
-            }
-        }
-        /^[[:space:]]*\[(\[)?[[:space:]]*[A-Za-z0-9_-][A-Za-z0-9._"\047 -]*(\])?\][[:space:]]*(#.*)?$/ {
-            flush_sec()
-            in_sec = ($0 ~ "^[[:space:]]*\\[[[:space:]]*" sec "[[:space:]]*\\][[:space:]]*(#.*)?$")
-            print
-            next
-        }
-        in_sec && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
-            if (mode == "force") {
-                print key " = " val
-            } else {
-                print
-            }
-            done = 1
-            next
-        }
-        { print }
-        END {
-            flush_sec()
-            if (!done) {
-                print ""
-                print "[" sec "]"
-                print key " = " val
-            }
-        }
-    '\'' "$file" > "$tmp"
-    chmod 600 "$tmp"
-    mv -f "$tmp" "$file"
+# Portable remote helpers: per-VM flock, atomic file restore, TOML-aware Python 3 config editor
+# (using stdlib tomllib), and systemd ExecStart --stream-remotes extractor.
+IFS= read -r -d '' REMOTE_HELPERS <<'REMOTE_HELPERS_EOF' || true
+acquire_deploy_lock() {
+    mkdir -p "$HOME/.config/agent-deck"
+    chmod 700 "$HOME/.config/agent-deck"
+    exec 9>"$HOME/.config/agent-deck/.deploy.lock"
+    chmod 600 "$HOME/.config/agent-deck/.deploy.lock"
+    if command -v flock >/dev/null 2>&1; then
+        flock 9
+    else
+        python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
+    fi
 }
-toml_is_false() {
-    sec="$1"; key="$2"; file="$3"
-    [ -f "$file" ] || return 1
-    awk -v sec="$sec" -v key="$key" '\''
-        /^[[:space:]]*\[(\[)?[[:space:]]*[A-Za-z0-9_-][A-Za-z0-9._"\047 -]*(\])?\][[:space:]]*(#.*)?$/ {
-            in_sec = ($0 ~ "^[[:space:]]*\\[[[:space:]]*" sec "[[:space:]]*\\][[:space:]]*(#.*)?$")
-            next
-        }
-        in_sec && $0 ~ "^[[:space:]]*" key "[[:space:]]*=[[:space:]]*false([[:space:]]*(#.*)?)?$" { found = 1 }
-        END { exit(found ? 0 : 1) }
-    '\'' "$file"
-}
-'
 
-case "$ACTION" in
-    update-binary)
-        echo "==> Uploading fork binary to $VM_NAME ($PROJECT / $ZONE)"
-        gssh 'mkdir -p "$HOME/.local/bin"'
-        gscp "$BINARY_PATH" '.local/bin/.agent-deck.new'
-        gssh "set -euo pipefail
-${REMOTE_SET_TOML}
-NEW_BIN=\"\$HOME/.local/bin/.agent-deck.new\"
-CUR_BIN=\"\$HOME/.local/bin/agent-deck\"
-PREV_BIN=\"\$HOME/.local/bin/agent-deck.prev\"
-chmod 755 \"\$NEW_BIN\"
-if ! \"\$NEW_BIN\" --version >/dev/null 2>&1; then
-    rm -f \"\$NEW_BIN\"
+atomic_restore_file() {
+    local src="$1" dst="$2" mode="${3:-}" tmp
+    mkdir -p "$(dirname "$dst")" || return 1
+    tmp="${dst}.restore.$$"
+    cp -p "$src" "$tmp" || { rm -f "$tmp"; return 1; }
+    if [ -n "$mode" ]; then
+        chmod "$mode" "$tmp" || { rm -f "$tmp"; return 1; }
+    fi
+    mv -f "$tmp" "$dst" || { rm -f "$tmp"; return 1; }
+}
+
+set_toml_key() {
+    python3 -I - "$1" "$2" "$3" "$4" "${5:-force}" <<'PYEOF'
+import os, sys, tempfile, tomllib
+
+sec, key, val, path, mode = sys.argv[1:6]
+parent = os.path.dirname(os.path.abspath(path))
+os.makedirs(parent, mode=0o700, exist_ok=True)
+os.chmod(parent, 0o700)
+
+if os.path.exists(path):
+    with open(path, "r", encoding="utf-8") as fh:
+        text = fh.read()
+else:
+    text = ""
+
+try:
+    data = tomllib.loads(text)
+except Exception as exc:
+    sys.stderr.write(f"Error: invalid TOML in {path}: {exc}\n")
+    sys.exit(1)
+
+existing_sec = data.get(sec)
+if existing_sec is not None and not isinstance(existing_sec, dict):
+    sys.stderr.write(f"Error: [{sec}] in {path} is not a TOML table\n")
+    sys.exit(1)
+
+if mode == "default" and isinstance(existing_sec, dict) and key in existing_sec:
+    sys.exit(0)
+
+def advance_state(line, ml_str, b_depth, c_depth):
+    i = 0
+    n = len(line)
+    while i < n:
+        if ml_str is not None:
+            q = ml_str[0]
+            if q == '"' and line[i] == "\\":
+                i += 2
+                continue
+            if line[i] == q:
+                run = 0
+                while i + run < n and line[i + run] == q:
+                    run += 1
+                i += run
+                if run >= 3:
+                    ml_str = None
+                continue
+            i += 1
+            continue
+        ch = line[i]
+        if ch == "#":
+            break
+        if line[i:i + 3] in ('"""', "'''"):
+            ml_str = line[i:i + 3]
+            i += 3
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if line[i] == "\\":
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            i += 1
+            while i < n and line[i] != "'":
+                i += 1
+            if i < n:
+                i += 1
+            continue
+        if ch == "[":
+            b_depth += 1
+        elif ch == "]":
+            b_depth -= 1
+        elif ch == "{":
+            c_depth += 1
+        elif ch == "}":
+            c_depth -= 1
+        i += 1
+    return ml_str, b_depth, c_depth
+
+lines = text.splitlines(keepends=True)
+stmts = []
+ml_str = None
+b_depth = 0
+c_depth = 0
+idx = 0
+while idx < len(lines):
+    start = idx
+    ml_str, b_depth, c_depth = advance_state(lines[idx], ml_str, b_depth, c_depth)
+    idx += 1
+    while idx < len(lines) and (ml_str is not None or b_depth > 0 or c_depth > 0):
+        ml_str, b_depth, c_depth = advance_state(lines[idx], ml_str, b_depth, c_depth)
+        idx += 1
+    stmts.append((start, idx))
+
+in_root = True
+in_sec = False
+found_sec = False
+sec_insert_idx = None
+root_dotted_idx = None
+replace_span = None
+replace_line = None
+
+for start, end in stmts:
+    stmt_text = "".join(lines[start:end])
+    stripped = stmt_text.lstrip()
+    if not stripped or stripped.startswith("#"):
+        continue
+    if stripped.startswith("["):
+        in_root = False
+        if stripped.startswith("[["):
+            in_sec = False
+        else:
+            parsed_hdr = tomllib.loads(stmt_text)
+            if parsed_hdr == {sec: {}}:
+                in_sec = True
+                found_sec = True
+                sec_insert_idx = end
+            else:
+                in_sec = False
+        continue
+    parsed = tomllib.loads(stmt_text)
+    if in_sec:
+        sec_insert_idx = end
+        if key in parsed:
+            replace_span = (start, end)
+            replace_line = f"{key} = {val}\n"
+            break
+    elif in_root and sec in parsed and isinstance(parsed[sec], dict):
+        rhs = stmt_text.split("=", 1)[1].lstrip() if "=" in stmt_text else ""
+        if not rhs.startswith("{"):
+            root_dotted_idx = end
+            if key in parsed[sec] and len(parsed) == 1 and len(parsed[sec]) == 1:
+                replace_span = (start, end)
+                replace_line = f"{sec}.{key} = {val}\n"
+                break
+
+new_lines = list(lines)
+if replace_span is not None:
+    s, e = replace_span
+    new_lines[s:e] = [replace_line]
+elif found_sec and sec_insert_idx is not None:
+    if sec_insert_idx > 0 and not new_lines[sec_insert_idx - 1].endswith("\n"):
+        new_lines[sec_insert_idx - 1] += "\n"
+    new_lines.insert(sec_insert_idx, f"{key} = {val}\n")
+elif root_dotted_idx is not None:
+    if not new_lines[root_dotted_idx - 1].endswith("\n"):
+        new_lines[root_dotted_idx - 1] += "\n"
+    new_lines.insert(root_dotted_idx, f"{sec}.{key} = {val}\n")
+else:
+    if new_lines and not new_lines[-1].endswith("\n"):
+        new_lines[-1] += "\n"
+    if new_lines and new_lines[-1].strip() != "":
+        new_lines.append("\n")
+    new_lines.append(f"[{sec}]\n")
+    new_lines.append(f"{key} = {val}\n")
+
+new_text = "".join(new_lines)
+try:
+    validated = tomllib.loads(new_text)
+except Exception as exc:
+    sys.stderr.write(f"Error: resulting TOML for {path} failed validation: {exc}\n")
+    sys.exit(1)
+
+if not isinstance(validated.get(sec), dict) or key not in validated[sec]:
+    sys.stderr.write(f"Error: failed to verify [{sec}].{key} in {path}\n")
+    sys.exit(1)
+
+fd, tmp_path = tempfile.mkstemp(prefix=".config.toml.", dir=parent)
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(new_text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, path)
+except BaseException:
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+    raise
+PYEOF
+}
+
+toml_is_false() {
+    python3 -I - "$1" "$2" "$3" <<'PYEOF'
+import os, sys, tomllib
+
+sec, key, path = sys.argv[1:4]
+if not os.path.exists(path):
+    sys.exit(1)
+try:
+    with open(path, "r", encoding="utf-8") as fh:
+        data = tomllib.loads(fh.read())
+except Exception as exc:
+    sys.stderr.write(f"Error: failed to parse {path} as TOML: {exc}\n")
+    sys.exit(2)
+tbl = data.get(sec)
+sys.exit(0 if isinstance(tbl, dict) and tbl.get(key) is False else 1)
+PYEOF
+}
+
+extract_stream_remotes() {
+    python3 -I - "$1" <<'PYEOF'
+import os, re, shlex, sys
+
+unit_path = sys.argv[1]
+if not os.path.exists(unit_path):
+    sys.exit(0)
+
+with open(unit_path, "r", encoding="utf-8") as fh:
+    raw_lines = fh.readlines()
+
+in_service = False
+exec_vals = []
+buf = None
+for raw in raw_lines:
+    line = raw.rstrip("\r\n")
+    if buf is None:
+        stripped = line.lstrip()
+        if not stripped or stripped[0] in ("#", ";"):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_service = (stripped == "[Service]")
+            continue
+        if not in_service:
+            continue
+        if line.endswith("\\"):
+            buf = line[:-1] + " "
+            continue
+        logical = line
+    else:
+        if line.endswith("\\"):
+            buf += line[:-1] + " "
+            continue
+        logical = buf + line
+        buf = None
+
+    m = re.match(r"^\s*ExecStart\s*=\s*(.*)$", logical)
+    if m:
+        val = m.group(1).strip()
+        if not val:
+            exec_vals.clear()
+        else:
+            exec_vals.append(val)
+
+if buf is not None:
+    m = re.match(r"^\s*ExecStart\s*=\s*(.*)$", buf)
+    if m and m.group(1).strip():
+        exec_vals.append(m.group(1).strip())
+
+sr_val = None
+for cmd in exec_vals:
+    try:
+        tokens = shlex.split(cmd, posix=True)
+    except ValueError:
+        continue
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--stream-remotes" and i + 1 < len(tokens):
+            sr_val = tokens[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--stream-remotes="):
+            sr_val = tok.split("=", 1)[1]
+        i += 1
+
+if sr_val and "\n" not in sr_val and "\r" not in sr_val:
+    if re.fullmatch(r"[A-Za-z0-9,._:@/+-]+", sr_val):
+        sys.stdout.write(f"--stream-remotes {sr_val}\n")
+    else:
+        escaped = sr_val.replace("\\", "\\\\").replace('"', '\\"')
+        sys.stdout.write(f'--stream-remotes "{escaped}"\n')
+PYEOF
+}
+REMOTE_HELPERS_EOF
+
+IFS= read -r -d '' REMOTE_UPDATE_BODY <<'REMOTE_UPDATE_EOF' || true
+STAGE_BIN="$HOME/$STAGE_REL"
+CUR_BIN="$HOME/.local/bin/agent-deck"
+CFG="$HOME/.config/agent-deck/config.toml"
+BACKUP_DIR=""
+cleanup_remote() {
+    rm -f "$STAGE_BIN"
+    if [ -n "$BACKUP_DIR" ]; then
+        rm -rf "$BACKUP_DIR"
+    fi
+}
+trap cleanup_remote EXIT
+
+chmod 755 "$STAGE_BIN"
+if ! "$STAGE_BIN" --version >/dev/null 2>&1; then
+    rm -f "$STAGE_BIN"
     echo 'Error: uploaded binary failed --version smoke check; existing binary left untouched.' >&2
     exit 1
 fi
-[ -f \"\$CUR_BIN\" ] && cp -p \"\$CUR_BIN\" \"\$PREV_BIN\"
-mv -f \"\$NEW_BIN\" \"\$CUR_BIN\"
-CFG=\"\$HOME/.config/agent-deck/config.toml\"
-set_toml_key web phone_view true \"\$CFG\" default
-set_toml_key web remote_control true \"\$CFG\" force
-set_toml_key updates auto_install false \"\$CFG\" force
+
+acquire_deploy_lock
+
+TIMER_WAS_ENABLED=0
+TIMER_WAS_ACTIVE=0
+if systemctl --user is-enabled agent-deck-autoupdate.timer >/dev/null 2>&1; then
+    TIMER_WAS_ENABLED=1
+fi
+if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
+    TIMER_WAS_ACTIVE=1
+fi
 systemctl --user disable --now agent-deck-autoupdate.timer 2>/dev/null || true
+systemctl --user stop agent-deck-autoupdate.service 2>/dev/null || true
 if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
     echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
 fi
-systemctl --user restart agent-deck-web.service || true
-sleep 2
-if ! systemctl --user is-active agent-deck-web.service >/dev/null 2>&1; then
-    if [ -f \"\$PREV_BIN\" ]; then
-        mv -f \"\$PREV_BIN\" \"\$CUR_BIN\"
-        systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
-        echo 'Error: agent-deck-web.service failed to become active after binary update; rolled back binary (config.toml left updated).' >&2
+
+BACKUP_DIR="$(mktemp -d)"
+chmod 700 "$BACKUP_DIR"
+HAD_BIN=0
+HAD_CFG=0
+if [ -f "$CUR_BIN" ]; then
+    HAD_BIN=1
+    cp -p "$CUR_BIN" "$BACKUP_DIR/agent-deck"
+fi
+if [ -f "$CFG" ]; then
+    HAD_CFG=1
+    cp -p "$CFG" "$BACKUP_DIR/config.toml"
+fi
+
+rollback_update() {
+    local bin_swapped="${1:-0}"
+    if [ "$HAD_CFG" -eq 1 ]; then
+        atomic_restore_file "$BACKUP_DIR/config.toml" "$CFG" 600 || true
     else
-        echo 'Error: agent-deck-web.service failed to become active after binary update (no previous binary to roll back).' >&2
+        rm -f "$CFG"
     fi
+    if [ "$bin_swapped" -eq 1 ]; then
+        if [ "$HAD_BIN" -eq 1 ]; then
+            atomic_restore_file "$BACKUP_DIR/agent-deck" "$CUR_BIN" || true
+        else
+            rm -f "$CUR_BIN"
+        fi
+    fi
+    if [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
+        systemctl --user enable --now agent-deck-autoupdate.timer 2>/dev/null || true
+    elif [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
+        systemctl --user start agent-deck-autoupdate.timer 2>/dev/null || true
+    fi
+    rm -f "$STAGE_BIN"
+    if [ "$bin_swapped" -eq 1 ]; then
+        systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
+    fi
+}
+
+cfg_ok=1
+set_toml_key web phone_view true "$CFG" default || cfg_ok=0
+if [ "$cfg_ok" -eq 1 ]; then
+    set_toml_key web remote_control true "$CFG" force || cfg_ok=0
+fi
+if [ "$cfg_ok" -eq 1 ]; then
+    set_toml_key updates auto_install false "$CFG" force || cfg_ok=0
+fi
+if [ "$cfg_ok" -ne 1 ]; then
+    rollback_update 0
+    echo 'Error: failed to update config.toml; restored config.toml and timer state without replacing agent-deck.' >&2
     exit 1
 fi
-rm -f \"\$PREV_BIN\"
-systemctl --user is-active agent-deck-web.service"
+
+if ! mv -f "$STAGE_BIN" "$CUR_BIN"; then
+    rollback_update 0
+    echo 'Error: failed to install uploaded binary; restored config.toml and timer state.' >&2
+    exit 1
+fi
+
+restart_ok=1
+if ! systemctl --user restart agent-deck-web.service; then
+    restart_ok=0
+fi
+sleep 2
+active_status=""
+active_ok=1
+if ! active_status="$(systemctl --user is-active agent-deck-web.service 2>/dev/null)"; then
+    active_ok=0
+fi
+if [ "$restart_ok" -ne 1 ] || [ "$active_ok" -ne 1 ]; then
+    rollback_update 1
+    echo "Error: agent-deck-web.service failed after binary update (restart_ok=${restart_ok}, active_ok=${active_ok}); rolled back binary, config.toml, and timer state." >&2
+    exit 1
+fi
+
+rm -rf "$BACKUP_DIR"
+BACKUP_DIR=""
+exec 9>&-
+printf '%s\n' "$active_status"
+REMOTE_UPDATE_EOF
+
+IFS= read -r -d '' REMOTE_DEPLOY_STEP1_BODY <<'REMOTE_DEPLOY_STEP1_EOF' || true
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux jq git curl python3
+command -v tailscale >/dev/null 2>&1 || curl -fsSL https://tailscale.com/install.sh | sudo sh
+if [ "$USE_FORK_BIN" -eq 1 ]; then
+    STAGE_BIN="$HOME/$STAGE_REL"
+    chmod 755 "$STAGE_BIN"
+    if ! "$STAGE_BIN" --version >/dev/null 2>&1; then
+        rm -f "$STAGE_BIN"
+        echo 'Error: uploaded binary failed --version smoke check; existing binary left untouched.' >&2
+        exit 1
+    fi
+else
+    acquire_deploy_lock
+    if [ ! -x "$HOME/.local/bin/agent-deck" ]; then
+        curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh \
+            | bash -s -- --dir "$HOME/.local/bin" --non-interactive --skip-tmux-config
+    fi
+    exec 9>&-
+fi
+grep -qF '$HOME/.local/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
+test -f "$HOME/.ssh/id_ed25519" || ssh-keygen -t ed25519 -N '' -C 'agent-deck-hub' -f "$HOME/.ssh/id_ed25519" >/dev/null
+sudo loginctl enable-linger "$USER"
+REMOTE_DEPLOY_STEP1_EOF
+
+IFS= read -r -d '' REMOTE_DEPLOY_STEP3_BODY <<'REMOTE_DEPLOY_STEP3_EOF' || true
+CUR_BIN="$HOME/.local/bin/agent-deck"
+STAGE_BIN=""
+if [ "$USE_FORK_BIN" -eq 1 ]; then
+    STAGE_BIN="$HOME/$STAGE_REL"
+fi
+CFG="$HOME/.config/agent-deck/config.toml"
+UNIT_DIR="$HOME/.config/systemd/user"
+UNIT_FILE="$UNIT_DIR/agent-deck-web.service"
+DROPIN_DIR="$UNIT_DIR/agent-deck-autoupdate.service.d"
+DROPIN_FILE="$DROPIN_DIR/restart-web.conf"
+BACKUP_DIR=""
+cleanup_remote() {
+    if [ -n "$STAGE_BIN" ]; then
+        rm -f "$STAGE_BIN"
+    fi
+    if [ -n "$BACKUP_DIR" ]; then
+        rm -rf "$BACKUP_DIR"
+    fi
+}
+trap cleanup_remote EXIT
+
+TS_HOST="$(tailscale status --self --json | jq -r '.Self.DNSName | rtrimstr(".")')"
+
+acquire_deploy_lock
+
+TIMER_WAS_ENABLED=0
+TIMER_WAS_ACTIVE=0
+TIMER_INSTALLED=0
+if systemctl --user is-enabled agent-deck-autoupdate.timer >/dev/null 2>&1; then
+    TIMER_WAS_ENABLED=1
+fi
+if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
+    TIMER_WAS_ACTIVE=1
+fi
+if [ "$USE_FORK_BIN" -eq 1 ]; then
+    systemctl --user disable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+    systemctl --user stop agent-deck-autoupdate.service >/dev/null 2>&1 || true
+    if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
+        echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
+    fi
+else
+    systemctl --user stop agent-deck-autoupdate.service >/dev/null 2>&1 || true
+fi
+
+BACKUP_DIR="$(mktemp -d)"
+chmod 700 "$BACKUP_DIR"
+HAD_BIN=0
+HAD_CFG=0
+HAD_UNIT=0
+HAD_DROPIN=0
+if [ -f "$CUR_BIN" ]; then
+    HAD_BIN=1
+    cp -p "$CUR_BIN" "$BACKUP_DIR/agent-deck"
+fi
+if [ -f "$CFG" ]; then
+    HAD_CFG=1
+    cp -p "$CFG" "$BACKUP_DIR/config.toml"
+fi
+if [ -f "$UNIT_FILE" ]; then
+    HAD_UNIT=1
+    cp -p "$UNIT_FILE" "$BACKUP_DIR/agent-deck-web.service"
+fi
+if [ -f "$DROPIN_FILE" ]; then
+    HAD_DROPIN=1
+    cp -p "$DROPIN_FILE" "$BACKUP_DIR/restart-web.conf"
+fi
+
+rollback_deploy() {
+    local bin_swapped="${1:-0}" unit_written="${2:-0}" service_touched="${3:-0}"
+    if [ "$HAD_CFG" -eq 1 ]; then
+        atomic_restore_file "$BACKUP_DIR/config.toml" "$CFG" 600 || true
+    else
+        rm -f "$CFG"
+    fi
+    if [ "$bin_swapped" -eq 1 ]; then
+        if [ "$HAD_BIN" -eq 1 ]; then
+            atomic_restore_file "$BACKUP_DIR/agent-deck" "$CUR_BIN" || true
+        else
+            rm -f "$CUR_BIN"
+        fi
+    fi
+    if [ "$unit_written" -eq 1 ]; then
+        if [ "$HAD_UNIT" -eq 1 ]; then
+            atomic_restore_file "$BACKUP_DIR/agent-deck-web.service" "$UNIT_FILE" || true
+        else
+            rm -f "$UNIT_FILE"
+        fi
+        if [ "$HAD_DROPIN" -eq 1 ]; then
+            atomic_restore_file "$BACKUP_DIR/restart-web.conf" "$DROPIN_FILE" || true
+        else
+            rm -f "$DROPIN_FILE"
+        fi
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
+    if [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
+        systemctl --user enable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+    elif [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
+        systemctl --user start agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+    elif [ "$TIMER_INSTALLED" -eq 1 ]; then
+        systemctl --user disable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+    fi
+    if [ -n "$STAGE_BIN" ]; then
+        rm -f "$STAGE_BIN"
+    fi
+    if [ "$service_touched" -eq 1 ] && [ "$HAD_UNIT" -eq 1 ]; then
+        systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
+    fi
+}
+
+cfg_ok=1
+set_toml_key web phone_view true "$CFG" default || cfg_ok=0
+if [ "$cfg_ok" -eq 1 ]; then
+    if [ "$USE_FORK_BIN" -eq 1 ]; then
+        set_toml_key web remote_control true "$CFG" force || cfg_ok=0
+        if [ "$cfg_ok" -eq 1 ]; then
+            set_toml_key updates auto_install false "$CFG" force || cfg_ok=0
+        fi
+    else
+        set_toml_key web remote_control true "$CFG" default || cfg_ok=0
+        if [ "$cfg_ok" -eq 1 ]; then
+            set_toml_key updates auto_install true "$CFG" default || cfg_ok=0
+        fi
+    fi
+fi
+if [ "$cfg_ok" -eq 1 ]; then
+    set_toml_key updates auto_restart true "$CFG" default || cfg_ok=0
+fi
+if [ "$cfg_ok" -ne 1 ]; then
+    rollback_deploy 0 0 0
+    echo 'Error: failed to update config.toml; rolled back changes.' >&2
+    exit 1
+fi
+
+bin_swapped=0
+if [ "$USE_FORK_BIN" -eq 1 ]; then
+    if ! mv -f "$STAGE_BIN" "$CUR_BIN"; then
+        rollback_deploy 0 0 0
+        echo 'Error: failed to install uploaded binary; rolled back config.toml and timer state.' >&2
+        exit 1
+    fi
+    bin_swapped=1
+fi
+
+mkdir -p "$UNIT_DIR" "$DROPIN_DIR"
+STREAM_REMOTES_ARG=""
+if [ -f "$UNIT_FILE" ]; then
+    existing_sr="$(extract_stream_remotes "$UNIT_FILE" || true)"
+    if [ -n "$existing_sr" ]; then
+        STREAM_REMOTES_ARG=" ${existing_sr}"
+    fi
+fi
+
+unit_ok=1
+cat > "$UNIT_FILE" <<UNIT_EOF || unit_ok=0
+[Unit]
+Description=Agent Deck Cloud Hub
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=$HOME/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host ${TS_HOST}${STREAM_REMOTES_ARG}
+Restart=on-failure
+RestartSec=3
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target
+UNIT_EOF
+if [ "$unit_ok" -eq 1 ]; then
+    # Restart the headless web service automatically whenever agent-deck self-updates
+    cat > "$DROPIN_FILE" <<'DROPIN_EOF' || unit_ok=0
+[Service]
+ExecStartPost=-/usr/bin/systemctl --user try-restart agent-deck-web.service
+DROPIN_EOF
+fi
+if [ "$unit_ok" -ne 1 ]; then
+    rollback_deploy "$bin_swapped" 1 0
+    echo 'Error: failed to write systemd unit files; rolled back changes.' >&2
+    exit 1
+fi
+
+if [ "$USE_FORK_BIN" -eq 0 ]; then
+    if toml_is_false updates auto_install "$CFG"; then
+        systemctl --user disable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+        systemctl --user stop agent-deck-autoupdate.service >/dev/null 2>&1 || true
+        if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
+            echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
+        fi
+    else
+        "$CUR_BIN" update --install-timer >/dev/null 2>&1 || true
+        TIMER_INSTALLED=1
+    fi
+fi
+
+reload_ok=1
+systemctl --user daemon-reload >/dev/null || reload_ok=0
+if [ "$reload_ok" -eq 1 ]; then
+    systemctl --user enable agent-deck-web.service >/dev/null || reload_ok=0
+fi
+restart_ok=0
+if [ "$reload_ok" -eq 1 ]; then
+    restart_ok=1
+    systemctl --user restart agent-deck-web.service >/dev/null || restart_ok=0
+fi
+sleep 2
+active_ok=1
+if ! systemctl --user is-active agent-deck-web.service >/dev/null 2>&1; then
+    active_ok=0
+fi
+if [ "$reload_ok" -ne 1 ] || [ "$restart_ok" -ne 1 ] || [ "$active_ok" -ne 1 ]; then
+    rollback_deploy "$bin_swapped" 1 1
+    echo "Error: agent-deck-web.service failed during deploy (reload_ok=${reload_ok}, restart_ok=${restart_ok}, active_ok=${active_ok}); rolled back changes." >&2
+    exit 1
+fi
+
+rm -rf "$BACKUP_DIR"
+BACKUP_DIR=""
+sudo tailscale serve --bg 8420 >/dev/null
+exec 9>&-
+printf '%s\t%s\t%s\n' "$USER" "$TS_HOST" "$(cat "$HOME/.ssh/id_ed25519.pub")"
+REMOTE_DEPLOY_STEP3_EOF
+
+case "$ACTION" in
+    update-binary)
+        STAGE_REL=".local/bin/.agent-deck.new.$$.${RANDOM}"
+        echo "==> Uploading fork binary to $VM_NAME ($PROJECT / $ZONE)"
+        gssh 'mkdir -p "$HOME/.local/bin"'
+        if ! gscp "$BINARY_PATH" "$STAGE_REL"; then
+            gssh "rm -f \"\$HOME/${STAGE_REL}\"" >/dev/null 2>&1 || true
+            exit 1
+        fi
+        gssh "set -euo pipefail
+STAGE_REL='${STAGE_REL}'
+${REMOTE_HELPERS}
+${REMOTE_UPDATE_BODY}"
         echo "==> Updated $VM_NAME with local binary, enabled [web] remote_control = true, and paused upstream auto-update."
         exit 0
         ;;
@@ -291,98 +880,39 @@ else
     echo "  VM $VM_NAME already exists; proceeding to configure it."
 fi
 
-echo "==> Installing tmux, jq, Tailscale, and agent-deck on $VM_NAME"
+echo "==> Installing tmux, jq, python3, Tailscale, and agent-deck on $VM_NAME"
 USE_FORK_BIN=0
+STAGE_REL=""
+STAGE_UPLOADED=0
+cleanup_remote_stage() {
+    if [ "${STAGE_UPLOADED:-0}" -eq 1 ] && [ -n "${STAGE_REL:-}" ]; then
+        gssh "rm -f \"\$HOME/${STAGE_REL}\"" >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup_remote_stage EXIT
 if [ -n "$BINARY_PATH" ]; then
     USE_FORK_BIN=1
+    STAGE_REL=".local/bin/.agent-deck.new.$$.${RANDOM}"
     gssh 'mkdir -p "$HOME/.local/bin"'
-    gscp "$BINARY_PATH" '.local/bin/.agent-deck.new'
+    STAGE_UPLOADED=1
+    gscp "$BINARY_PATH" "$STAGE_REL"
 fi
 gssh "set -euo pipefail
-${REMOTE_SET_TOML}
-sudo apt-get update -qq
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux jq git curl
-command -v tailscale >/dev/null 2>&1 || curl -fsSL https://tailscale.com/install.sh | sudo sh
-if [ \"${USE_FORK_BIN}\" -eq 1 ]; then
-    NEW_BIN=\"\$HOME/.local/bin/.agent-deck.new\"
-    chmod 755 \"\$NEW_BIN\"
-    if ! \"\$NEW_BIN\" --version >/dev/null 2>&1; then
-        rm -f \"\$NEW_BIN\"
-        echo 'Error: uploaded binary failed --version smoke check; existing binary left untouched.' >&2
-        exit 1
-    fi
-    mv -f \"\$NEW_BIN\" \"\$HOME/.local/bin/agent-deck\"
-else
-    rm -f \"\$HOME/.local/bin/.agent-deck.new\"
-    if [ ! -x \"\$HOME/.local/bin/agent-deck\" ]; then
-        curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh \
-            | bash -s -- --dir \"\$HOME/.local/bin\" --non-interactive --skip-tmux-config
-    fi
-fi
-grep -qF '\$HOME/.local/bin' \"\$HOME/.bashrc\" || echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> \"\$HOME/.bashrc\"
-CFG=\"\$HOME/.config/agent-deck/config.toml\"
-set_toml_key web phone_view true \"\$CFG\" default
-if [ \"${USE_FORK_BIN}\" -eq 1 ]; then
-    set_toml_key web remote_control true \"\$CFG\" force
-    set_toml_key updates auto_install false \"\$CFG\" force
-else
-    set_toml_key web remote_control true \"\$CFG\" default
-    set_toml_key updates auto_install true \"\$CFG\" default
-fi
-set_toml_key updates auto_restart true \"\$CFG\" default
-test -f \"\$HOME/.ssh/id_ed25519\" || ssh-keygen -t ed25519 -N '' -C 'agent-deck-hub' -f \"\$HOME/.ssh/id_ed25519\" >/dev/null
-sudo loginctl enable-linger \"\$USER\""
+USE_FORK_BIN=${USE_FORK_BIN}
+STAGE_REL='${STAGE_REL}'
+${REMOTE_HELPERS}
+${REMOTE_DEPLOY_STEP1_BODY}"
 
 echo "==> Connecting $VM_NAME to Tailscale (click the link if prompted)"
 gssh 'sudo tailscale up --ssh && sudo tailscale set --auto-update'
 
 echo "==> Starting agent-deck-web.service, auto-update policy, and private Tailscale Serve"
 HUB_META=$(gssh "set -euo pipefail
-${REMOTE_SET_TOML}
-TS_HOST=\$(tailscale status --self --json | jq -r '.Self.DNSName | rtrimstr(\".\")')
-mkdir -p \"\$HOME/.config/systemd/user\" \"\$HOME/.config/systemd/user/agent-deck-autoupdate.service.d\"
-UNIT_FILE=\"\$HOME/.config/systemd/user/agent-deck-web.service\"
-STREAM_REMOTES_ARG=\"\"
-if [ -f \"\$UNIT_FILE\" ]; then
-    existing_sr=\$(sed -nE 's/.*(--stream-remotes[[:space:]]+[^[:space:]]+).*/\\1/p' \"\$UNIT_FILE\" | head -n 1 || true)
-    [ -n \"\$existing_sr\" ] && STREAM_REMOTES_ARG=\" \${existing_sr}\"
-fi
-cat > \"\$UNIT_FILE\" <<EOF
-[Unit]
-Description=Agent Deck Cloud Hub
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=\$HOME/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host \$TS_HOST\${STREAM_REMOTES_ARG}
-Restart=on-failure
-RestartSec=3
-Environment=PATH=\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
-
-[Install]
-WantedBy=default.target
-EOF
-# Restart the headless web service automatically whenever agent-deck self-updates
-cat > \"\$HOME/.config/systemd/user/agent-deck-autoupdate.service.d/restart-web.conf\" <<EOF
-[Service]
-ExecStartPost=-/usr/bin/systemctl --user try-restart agent-deck-web.service
-EOF
-CFG=\"\$HOME/.config/agent-deck/config.toml\"
-if [ \"${USE_FORK_BIN}\" -eq 1 ] || toml_is_false updates auto_install \"\$CFG\"; then
-    systemctl --user disable --now agent-deck-autoupdate.timer 2>/dev/null || true
-    if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
-        echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
-    fi
-else
-    \"\$HOME/.local/bin/agent-deck\" update --install-timer >/dev/null 2>&1 || true
-fi
-systemctl --user daemon-reload
-systemctl --user enable agent-deck-web.service
-systemctl --user restart agent-deck-web.service
-sleep 2
-systemctl --user is-active agent-deck-web.service >/dev/null
-sudo tailscale serve --bg 8420 >/dev/null
-printf '%s\t%s\t%s\n' \"\$USER\" \"\$TS_HOST\" \"\$(cat \"\$HOME/.ssh/id_ed25519.pub\")\"")
+USE_FORK_BIN=${USE_FORK_BIN}
+STAGE_REL='${STAGE_REL}'
+${REMOTE_HELPERS}
+${REMOTE_DEPLOY_STEP3_BODY}")
+STAGE_UPLOADED=0
 
 IFS=$'\t' read -r HUB_USER HUB_TS_HOST HUB_PUBKEY <<< "$HUB_META"
 
