@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# vix — multi-agent, multi-PC launcher and verification CLI for Antigravity (agy),
+# Claude Code (personal + work profiles), and Codex over agent-deck.
+#
+# Usage:
+#   vix                             Open agent-deck TUI
+#   vix agy [--bg] [title]          Start & attach Antigravity (agy) session in $PWD
+#   vix claude [--bg] [title]       Auto-pick work profile under $VIX_WORK_DIR, else personal
+#   vix work [--bg] [title]         Start & attach work Claude Code profile
+#   vix personal [--bg] [title]     Start & attach personal Claude Code profile
+#   vix codex [--bg] [title]        Start & attach Codex
+#   vix verify [args...]            Run repo verification harness (./checks/run.sh)
+#   vix token                       Print this PC's Tailscale web URL and bearer token
+#   vix hub-token [--hub user@host] Print the cloud hub's web URL and bearer token over SSH
+#   vix --version | version         Print installed vix version
+#   vix <agent-deck subcmd>         Pass through (e.g. vix ls, vix attach <id>, vix rm <id>)
+#
+# Optional env overrides (loaded from ~/.config/vix/config.env, with legacy
+# fallback to ~/.config/agent-ctl/config.env):
+#   VIX_WORK_DIR      Path prefix that auto-selects the work Claude profile (default: $HOME/dev/work)
+#   VIX_WORK_ACCOUNT  agent-deck account slot for work Claude (default: work)
+set -euo pipefail
+
+CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
+
+WORK_DIR="${VIX_WORK_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
+WORK_ACCOUNT="${VIX_WORK_ACCOUNT:-${AGENT_CTL_WORK_ACCOUNT:-work}}"
+
+resolve_self_dir() {
+    local src="${BASH_SOURCE[0]}"
+    while [ -L "$src" ]; do
+        local dir target
+        dir="$(cd -P "$(dirname "$src")" && pwd)"
+        target="$(readlink "$src")"
+        case "$target" in
+            /*) src="$target" ;;
+            *)  src="${dir}/${target}" ;;
+        esac
+    done
+    cd -P "$(dirname "$src")" && pwd
+}
+
+find_tailscale() {
+    local ts_bin
+    ts_bin="$(command -v tailscale || true)"
+    if [ -z "$ts_bin" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
+        ts_bin="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    fi
+    printf '%s' "$ts_bin"
+}
+
+discover_hub_host() {
+    local ts_bin
+    ts_bin="$(find_tailscale)"
+    [ -n "$ts_bin" ] && command -v jq >/dev/null 2>&1 || return 1
+    local matches count
+    matches="$("$ts_bin" status --json 2>/dev/null | jq -r '(.Self.UserID // null) as $uid | select($uid != null) | .Peer // {} | to_entries[].value | select((.UserID // null) == $uid and ((.HostName // "") | startswith("agent-deck-hub"))) | (.DNSName // "" | rtrimstr(".")) | select(. != "")' || true)"
+    count="$(printf '%s\n' "$matches" | grep -c '[^[:space:]]' || true)"
+    [ "$count" -eq 1 ] || return 1
+    printf '%s' "$matches"
+}
+
+[ "$#" -eq 0 ] && exec agent-deck
+
+sub="$1"
+case "$sub" in
+    agy|antigravity|claude|work|personal|codex) shift ;;
+    attach) shift; exec agent-deck session attach "$@" ;;
+    -V|--version|version)
+        self_dir="$(resolve_self_dir)"
+        ver_file="${self_dir}/../VERSION"
+        if [ -f "$ver_file" ]; then
+            printf 'vix %s\n' "$(tr -d '[:space:]' < "$ver_file")"
+        else
+            echo "vix dev"
+        fi
+        exit 0
+        ;;
+    verify)
+        shift
+        repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+        harness="${repo_root}/checks/run.sh"
+        if [ ! -e "$harness" ]; then
+            echo "Error: verification harness not found at ${harness}." >&2
+            exit 1
+        fi
+        if [ ! -x "$harness" ]; then
+            echo "Error: verification harness is not executable: ${harness}." >&2
+            exit 1
+        fi
+        exec "$harness" "$@"
+        ;;
+    token)
+        tok="${XDG_DATA_HOME:-$HOME/.local/share}/agent-deck/web-default-token"
+        [ -f "$tok" ] || { echo "No local web token yet — start agent-deck-web first (or run 'vix hub-token' for your cloud hub)." >&2; exit 1; }
+        ts_bin="$(find_tailscale)"
+        ts_dns=""
+        if [ -n "$ts_bin" ] && command -v jq >/dev/null 2>&1; then
+            ts_dns="$("$ts_bin" status --self --json 2>/dev/null | jq -r '.Self.DNSName // "" | rtrimstr(".")' || true)"
+        fi
+        [ -n "$ts_dns" ] && echo "URL:   https://${ts_dns}/"
+        printf 'Token: %s\n' "$(tr -d '\r\n' < "$tok")"
+        exit 0
+        ;;
+    hub-token)
+        shift
+        # shellcheck disable=SC1090,SC1091
+        [ -f "${CFG_BASE}/agent-ctl/hub.env" ] && source "${CFG_BASE}/agent-ctl/hub.env"
+        # shellcheck disable=SC1090,SC1091
+        [ -f "${CFG_BASE}/vix/hub.env" ] && source "${CFG_BASE}/vix/hub.env"
+        hub_ssh="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:-}}}"
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --hub) hub_ssh="${2:?--hub requires user@host}"; shift ;;
+                -h|--help)
+                    echo "Usage: vix hub-token [--hub <user@hub.ts.net>]"
+                    exit 0
+                    ;;
+                *) echo "Unknown option: $1" >&2; exit 1 ;;
+            esac
+            shift
+        done
+        if [ -z "$hub_ssh" ]; then
+            if hub_host="$(discover_hub_host)"; then
+                hub_ssh="${VIX_HUB_USER:-$USER}@${hub_host}"
+            else
+                echo "Error: hub address not configured. Run join-hub.sh or pass --hub <user@hub.ts.net>." >&2
+                exit 1
+            fi
+        fi
+        hub_host="${hub_ssh#*@}"
+        hub_tok="$(ssh -o ConnectTimeout=10 "$hub_ssh" 'cat "$HOME/.local/share/agent-deck/web-default-token"' | tr -d '\r\n')"
+        [ -n "$hub_tok" ] || { echo "Error: hub returned an empty web token." >&2; exit 1; }
+        echo "URL:   https://${hub_host}/"
+        printf 'Token: %s\n' "$hub_tok"
+        exit 0
+        ;;
+    *)      exec agent-deck "$@" ;;
+esac
+
+bg=0
+title=""
+has_title_flag=0
+extra=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --bg) bg=1 ;;
+        -t|--title)
+            has_title_flag=1
+            extra+=("$1" "${2:?$1 requires a value}")
+            shift
+            ;;
+        -t=*|--title=*)
+            has_title_flag=1
+            extra+=("$1")
+            ;;
+        -g|--group|-p|--parent|-w|--worktree|-c|--cmd|-m|--message|--message-file|--model|--effort|--account|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--ssh|--extra-arg)
+            extra+=("$1" "${2:?$1 requires a value}")
+            shift
+            ;;
+        -*)   extra+=("$1") ;;
+        *)    if [ -z "$title" ] && [ "$has_title_flag" -eq 0 ]; then title="$1"; else extra+=("$1"); fi ;;
+    esac
+    shift
+done
+
+args=(.)
+[ -n "$title" ] && args+=(-t "$title")
+
+case "$sub" in
+    agy|antigravity) args+=(-c antigravity) ;;
+    work)            args+=(-c claude --account "$WORK_ACCOUNT" --auto-mode) ;;
+    personal)
+        unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
+        args+=(-c claude --auto-mode)
+        ;;
+    claude)
+        resolved_pwd="$(pwd -P)"
+        resolved_work="${WORK_DIR%/}"
+        if [ -d "$resolved_work" ]; then
+            resolved_work="$(cd -P "$resolved_work" && pwd)"
+        fi
+        case "$resolved_pwd" in
+            "$resolved_work"|"$resolved_work"/*)
+                args+=(-c claude --account "$WORK_ACCOUNT" --auto-mode)
+                ;;
+            *)
+                unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
+                args+=(-c claude --auto-mode)
+                ;;
+        esac
+        ;;
+    codex)           args+=(-c codex) ;;
+esac
+
+[ "${#extra[@]}" -gt 0 ] && args+=("${extra[@]}")
+
+if [ "$bg" -eq 1 ]; then
+    exec agent-deck launch "${args[@]}"
+else
+    exec agent-deck add --attach "${args[@]}"
+fi
