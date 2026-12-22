@@ -1,0 +1,18 @@
+# CodeRabbit configuration for viplix3/vix
+language: "en-US"
+tone_instructions: "Be concise, concrete, and high-signal. Flag real bugs, security issues, and regressions; skip stylistic nitpicks."
+
+reviews:
+  profile: "assertive"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "main"
+
+chat:
+  auto_reply: true

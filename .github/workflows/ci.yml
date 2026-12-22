@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check conventional commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          commits="$(git log --format=%s "${BASE_SHA}..${HEAD_SHA}")"
+          if [ -z "$commits" ]; then
+            echo "No commits found in range ${BASE_SHA}..${HEAD_SHA}." >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "$commits" | grep -Eq '^(feat|fix|hotfix|docs?|perf|refactor|test|chore|build|ci)(\([^)]+\))?(!)?: .+'; then
+            echo "No conventional commits found in ${BASE_SHA}..${HEAD_SHA}." >&2
+            echo "Expected format: type(scope)!: subject" >&2
+            exit 1
+          fi
+          echo "Conventional commit check passed."
+
+      - name: Check release PR base
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'chore/release-v')
+        run: bash .release/check-base.sh
+
+      - name: Bash syntax and ShellCheck
+        run: |
+          set -euo pipefail
+          mapfile -t scripts < <(
+            git ls-files '*.sh' 'bin/*' '.release/*.sh' | sort -u | while IFS= read -r f; do
+              [ -f "$f" ] || continue
+              head -n 1 "$f" | grep -qE '^#!.*(ba)?sh' && printf '%s\n' "$f"
+            done
+          )
+          echo "Checking ${#scripts[@]} shell scripts..."
+          for f in "${scripts[@]}"; do
+            bash -n "$f"
+          done
+          shellcheck -S warning "${scripts[@]}"
+
+      - name: Validate JSON files
+        run: |
+          set -euo pipefail
+          mapfile -t jsons < <(git ls-files '*.json')
+          for f in "${jsons[@]}"; do
+            [ -f "$f" ] || continue
+            jq empty "$f"
+          done
+
+      - name: Secret hygiene check
+        run: |
+          set -euo pipefail
+          pattern='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}'
+          if matches="$(git grep -l -I -E "$pattern")"; then
+            echo "::error::Potential secret or private key detected in tracked files:"
+            printf '%s\n' "$matches"
+            exit 1
+          fi
+
+      - name: Run repo verification harness (when present)
+        run: |
+          set -euo pipefail
+          if [ -e checks/run.sh ]; then
+            ./checks/run.sh
+          else
+            echo "checks/run.sh not present yet (will be enforced once added)."
+          fi

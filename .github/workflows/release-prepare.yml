@@ -1,0 +1,171 @@
+name: Prepare Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Explicit X.Y.Z version (leave empty to compute from conventional commits)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-prepare
+  cancel-in-progress: false
+
+jobs:
+  prepare-release:
+    name: prepare-release
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    env:
+      GIT_CLIFF_VERSION: "2.14.2"
+      GIT_CLIFF_SHA512: "26d1f7c8ea2400f2ccb0b2e7f321635f600b583bf4cd1f7afaa5e8c24068ad1088a2504e0a4d9f4333d4bb20a80329327d9462634343ee3af91e1a7fbdc6f18a"
+      RELEASE_VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+
+      - name: Install pinned git-cliff
+        run: |
+          set -euo pipefail
+          tarball="git-cliff-${GIT_CLIFF_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          url="https://github.com/orhun/git-cliff/releases/download/v${GIT_CLIFF_VERSION}/${tarball}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "$url" -o "${tmp}/${tarball}"
+          printf '%s  %s\n' "$GIT_CLIFF_SHA512" "${tmp}/${tarball}" | sha512sum -c -
+          tar -xzf "${tmp}/${tarball}" -C "$tmp"
+          mkdir -p "${HOME}/.local/bin"
+          install -m 755 "${tmp}/git-cliff-${GIT_CLIFF_VERSION}/git-cliff" "${HOME}/.local/bin/git-cliff"
+          printf '%s\n' "${HOME}/.local/bin" >> "$GITHUB_PATH"
+          "${HOME}/.local/bin/git-cliff" --version
+
+      - name: Bump version, update changelog, and open release PR
+        run: |
+          set -euo pipefail
+
+          PREFIX="v"
+          CLIFF="cliff.toml"
+          CHANGELOG="CHANGELOG.md"
+          READ=".release/read-version.sh"
+          WRITE=".release/write-version.sh"
+
+          for f in "$CLIFF" "$READ" "$WRITE"; do
+            [ -f "$f" ] || { echo "missing ${f}" >&2; exit 1; }
+          done
+
+          git fetch --quiet --tags origin
+
+          BASE="$(git rev-parse HEAD)"
+          LATEST="$(git ls-remote origin "refs/heads/main" | cut -f1)"
+          [ "$BASE" = "$LATEST" ] || {
+            echo "run this from the latest main commit (${LATEST:-unknown}), not ${BASE}" >&2
+            exit 1
+          }
+
+          OPEN="$(git ls-remote origin "refs/heads/chore/release-${PREFIX}*" | cut -f2)"
+          [ -z "$OPEN" ] || {
+            echo "a release is already prepared; merge its PR or close it and delete the branch: ${OPEN}" >&2
+            exit 1
+          }
+
+          CURRENT="$(bash "$READ")"
+          echo "current version: ${CURRENT}"
+
+          if [ "$CURRENT" != "0.0.0" ]; then
+            git rev-parse -q --verify "refs/tags/${PREFIX}${CURRENT}" >/dev/null || {
+              echo "${PREFIX}${CURRENT} is not published yet; wait for release-publish or revert its release PR first." >&2
+              exit 1
+            }
+          fi
+
+          if [ -n "$RELEASE_VERSION" ]; then
+            VERSION="${RELEASE_VERSION#"$PREFIX"}"
+            echo "using requested version: ${VERSION}"
+          else
+            VERSION="$(git-cliff -c "$CLIFF" --bumped-version | tail -1)"
+            VERSION="${VERSION#"$PREFIX"}"
+            echo "computed version from commits: ${VERSION}"
+          fi
+
+          printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
+            echo "'${VERSION}' is not an X.Y.Z version" >&2
+            exit 1
+          }
+          [ "$VERSION" != "$CURRENT" ] || {
+            echo "already on ${VERSION}, nothing to release" >&2
+            exit 1
+          }
+          [ "$(printf '%s\n' "$CURRENT" "$VERSION" | sort -V | tail -1)" = "$VERSION" ] || {
+            echo "${VERSION} is older than current ${CURRENT}" >&2
+            exit 1
+          }
+
+          TAG="${PREFIX}${VERSION}"
+          ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || {
+            echo "${TAG} already exists" >&2
+            exit 1
+          }
+
+          BRANCH="chore/release-${TAG}"
+          git checkout -q -B "$BRANCH"
+
+          bash "$WRITE" "$VERSION"
+          AFTER="$(bash "$READ")"
+          [ "$AFTER" = "$VERSION" ] || {
+            echo "${WRITE} ran but ${READ} still reports ${AFTER}" >&2
+            exit 1
+          }
+
+          touch "$CHANGELOG"
+          git-cliff -c "$CLIFF" --unreleased --tag "$TAG" --prepend "$CHANGELOG"
+
+          bash .release/changelog-section.sh "$VERSION" < "$CHANGELOG" | grep '[^[:space:]]' >/dev/null || {
+            echo "no changelog entries for ${VERSION}" >&2
+            exit 1
+          }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add VERSION "$CHANGELOG"
+          git status --short
+
+          git commit --quiet -m "chore(release): ${TAG}" -m "Prepared-from: ${BASE}"
+          git push -u origin "HEAD:refs/heads/${BRANCH}"
+
+          RANGE="$BASE"
+          if [ "$CURRENT" != "0.0.0" ]; then
+            RANGE="${PREFIX}${CURRENT}..${BASE}"
+          fi
+          MERGED="$(bash .release/list-merged-prs.sh "$RANGE" || true)"
+
+          BODY="Version bump and changelog for ${TAG}.
+
+          Merging this PR creates tag \`${TAG}\` and publishes the GitHub Release automatically. Nothing to tag by hand."
+          if [ -n "$MERGED" ]; then
+            BODY="${BODY}
+
+          ### Pull requests in this release
+
+          ${MERGED}"
+          fi
+          BODY="${BODY}
+
+          Prepared-from: ${BASE}"
+
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "chore(release): ${TAG}" \
+            --body "$BODY"
+
+          echo "Opened release PR for ${TAG}. Review and merge it to ship."

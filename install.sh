@@ -55,7 +55,8 @@ link_item() {
     if [ -L "$dst" ]; then
         rm -f "$dst"
     elif [ -e "$dst" ]; then
-        local bak="${dst}.bak.$(date +%Y%m%d%H%M%S)"
+        local bak
+        bak="${dst}.bak.$(date +%Y%m%d%H%M%S)"
         mv "$dst" "$bak"
         echo "  backed up existing $dst -> $bak"
     fi
@@ -100,7 +101,8 @@ link_item "$REPO_DIR/claude/CLAUDE.md" "$WORK_CONFIG_DIR/CLAUDE.md"
 link_item "$REPO_DIR/claude/CLAUDE.md" "$HOME/.gemini/config/GEMINI.md"
 link_item "$REPO_DIR/tmux/tmux.conf" "$HOME/.tmux.conf"
 
-mkdir -p -m 700 "$HOME/.config/agent-deck"
+mkdir -p "$HOME/.config/agent-deck"
+chmod 700 "$HOME/.config/agent-deck"
 AD_CFG="$HOME/.config/agent-deck/config.toml"
 # agent-deck mutates config.toml at runtime (e.g. trusted_folders), so keep a
 # machine-local copy rather than symlinking into this git repo.
