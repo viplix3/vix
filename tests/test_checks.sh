@@ -237,7 +237,23 @@ fi
 [[ "$em_colon" == *"a b:c.md:2"* ]] || fail "04-no-em-dash.sh misparsed colon filename: $em_colon"
 rm -f "$GIT_EM/a b:c.md"
 
-# 5e. Corrupt .git/index must fail closed (never silently pass)
+# 5e. Newline-containing filenames alongside a clean namesake must still fail (both git & non-git)
+NL_DIR="$TMP/nl-nongit"
+mkdir -p "$NL_DIR"
+printf 'clean\n' > "$NL_DIR/note.md"
+printf 'bad %s hit\n' "$EM_DASH" > "$NL_DIR/"$'note.md\n'
+if "$RULE_EMDASH" "$NL_DIR" >/dev/null 2>&1; then
+    fail "04-no-em-dash.sh missed em-dash in newline-containing filename (non-git)"
+fi
+
+printf 'clean\n' > "$GIT_EM/note.md"
+printf 'bad %s hit\n' "$EM_DASH" > "$GIT_EM/"$'note.md\n'
+if "$RULE_EMDASH" "$GIT_EM" >/dev/null 2>&1; then
+    fail "04-no-em-dash.sh missed em-dash in newline-containing filename (git)"
+fi
+rm -f "$GIT_EM/note.md" "$GIT_EM/"$'note.md\n'
+
+# 5f. Corrupt .git/index must fail closed (never silently pass)
 printf 'not-a-valid-git-index\n' > "$GIT_EM/.git/index"
 if "$RULE_EMDASH" "$GIT_EM" >/dev/null 2>&1; then
     fail "04-no-em-dash.sh failed open when git ls-files errored on corrupt index"
