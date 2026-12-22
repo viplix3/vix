@@ -34,6 +34,25 @@ chmod 600 "$XDG_CONFIG_HOME/agent-ctl/hub.env"
 mkdir -p "$HOME/.local/bin"
 ln -s "$REPO_DIR/bin/agctl" "$HOME/.local/bin/agctl"
 
+# Pre-seed an existing Claude settings.json with agent-deck PreToolUse hook to verify non-destructive merge.
+mkdir -p "$HOME/.claude"
+cat > "$HOME/.claude/settings.json" <<'EOF'
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/agent-deck hook-handler"
+          }
+        ]
+      }
+    ]
+  }
+}
+EOF
+
 # Run install.sh --no-plugins twice to assert idempotency.
 "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" >/dev/null
 "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" >/dev/null
@@ -72,9 +91,21 @@ assert_link "$WORK_DIR/skills/handoff-agy" "$REPO_DIR/skills/claude/handoff-agy"
 grep -qxF 'HUB_SSH=user@hub.example' "$XDG_CONFIG_HOME/vix/hub.env" || fail "migrated hub.env contents mismatch"
 [ -f "$XDG_CONFIG_HOME/agent-ctl/hub.env" ] || fail "legacy hub.env must be preserved"
 
-# 7. Merged JSON settings are valid and expand __HOME__.
+# 7. Merged JSON settings are valid, expand __HOME__, link vix-tool-guard, and preserve existing PreToolUse hooks without duplicates.
+assert_link "$HOME/.local/bin/vix-tool-guard" "$REPO_DIR/hooks/tool-guard.sh"
 jq -e --arg h "$HOME" '.statusLine.command | contains($h)' "$HOME/.gemini/antigravity-cli/settings.json" >/dev/null || fail "agy settings.json invalid"
 jq -e --arg h "$HOME" '.statusLine.command | contains($h)' "$HOME/.claude/settings.json" >/dev/null || fail "claude settings.json invalid"
+jq -e '([.hooks.PreToolUse[].hooks[].command] | map(select(contains("agent-deck hook-handler"))) | length) == 1' "$HOME/.claude/settings.json" >/dev/null || fail "install.sh clobbered existing agent-deck PreToolUse hook"
+jq -e --arg h "$HOME" '([.hooks.PreToolUse[].hooks[].command] | map(select(. == ("bash \"" + $h + "/.local/bin/vix-tool-guard\""))) | length) == 1' "$HOME/.claude/settings.json" >/dev/null || fail "install.sh did not idempotently register quoted vix-tool-guard PreToolUse hook"
+
+# 7b. Invalid or unexpected-shape standalone work settings.json must warn and not abort install or leave .tmp files
+mkdir -p "$HOME/.claude-bad-work"
+printf '{not valid json' > "$HOME/.claude-bad-work/settings.json"
+"$REPO_DIR/install.sh" --no-plugins --work-config-dir "$HOME/.claude-bad-work" >/dev/null 2>&1 || fail "install.sh aborted on invalid standalone work settings.json"
+[ -z "$(find "$HOME/.claude-bad-work" -name 'settings.json.tmp.*')" ] || fail "install.sh left tmp file behind on invalid work settings.json"
+printf '{"hooks":[]}\n' > "$HOME/.claude-bad-work/settings.json"
+"$REPO_DIR/install.sh" --no-plugins --work-config-dir "$HOME/.claude-bad-work" >/dev/null 2>&1 || fail "install.sh aborted on unexpected-shape work settings.json"
+[ -z "$(find "$HOME/.claude-bad-work" -name 'settings.json.tmp.*')" ] || fail "install.sh left tmp file behind on unexpected-shape work settings.json"
 
 # 8. install.sh honors CLAUDE_WORK_CONFIG_DIR from ~/.config/vix/config.env when --work-config-dir is omitted.
 printf 'CLAUDE_WORK_CONFIG_DIR="%s"\n' "$HOME/.claude-env-work" > "$XDG_CONFIG_HOME/vix/config.env"

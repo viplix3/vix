@@ -263,3 +263,53 @@ printf 'not-a-valid-git-index\n' > "$GIT_EM/.git/index"
 if "$RULE_EMDASH" "$GIT_EM" >/dev/null 2>&1; then
     fail "04-no-em-dash.sh failed open when git ls-files errored on corrupt index"
 fi
+
+# 6. Extensionless hooks/* are checked by 01-strict-bash.sh and checks/run.sh, while .worktrees/ is pruned
+HOOK_FIX="$TMP/hook-strict"
+mkdir -p "$HOOK_FIX/hooks" "$HOOK_FIX/.worktrees/wt/bin"
+cat > "$HOOK_FIX/hooks/pre-commit" <<'EOF'
+#!/usr/bin/env bash
+echo "missing strict mode"
+EOF
+if "$RULE_STRICT" "$HOOK_FIX" >/dev/null 2>&1; then
+    fail "01-strict-bash.sh failed to reject extensionless hooks/pre-commit without strict mode"
+fi
+cat > "$HOOK_FIX/hooks/pre-commit" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "strict ok"
+EOF
+cat > "$HOOK_FIX/.worktrees/wt/bin/ignored.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "no strict inside .worktrees"
+EOF
+"$RULE_STRICT" "$HOOK_FIX" >/dev/null || fail "01-strict-bash.sh did not prune .worktrees or rejected strict hook"
+
+# Harness syntax check catches broken syntax in hooks/* and ignores .worktrees/*
+HARNESS_FIX="$TMP/harness-hooks"
+mkdir -p "$HARNESS_FIX/checks/rules" "$HARNESS_FIX/hooks" "$HARNESS_FIX/.worktrees/wt/bin"
+cp "$REPO_DIR/checks/run.sh" "$HARNESS_FIX/checks/run.sh"
+cat > "$HARNESS_FIX/checks/rules/00-noop.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+exit 0
+EOF
+chmod +x "$HARNESS_FIX/checks/run.sh" "$HARNESS_FIX/checks/rules/00-noop.sh"
+cat > "$HARNESS_FIX/.worktrees/wt/bin/broken.sh" <<'EOF'
+#!/usr/bin/env bash
+if then fi
+EOF
+cat > "$HARNESS_FIX/hooks/pre-commit" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "ok"
+EOF
+"$HARNESS_FIX/checks/run.sh" --fast >/dev/null || fail "checks/run.sh did not prune broken script under .worktrees"
+cat > "$HARNESS_FIX/hooks/pre-commit" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if then fi
+EOF
+if "$HARNESS_FIX/checks/run.sh" --fast >/dev/null 2>&1; then
+    fail "checks/run.sh failed to catch syntax error in extensionless hooks/pre-commit"
+fi

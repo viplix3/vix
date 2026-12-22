@@ -49,7 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t scripts < <(
-            git ls-files '*.sh' 'bin/*' '.release/*.sh' | sort -u | while IFS= read -r f; do
+            git ls-files '*.sh' 'bin/*' 'hooks/*' '.release/*.sh' | sort -u | while IFS= read -r f; do
               [ -f "$f" ] || continue
               head -n 1 "$f" | grep -qE '^#!.*(ba)?sh' && printf '%s\n' "$f"
             done

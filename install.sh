@@ -96,18 +96,46 @@ merge_json() {
     echo "  merged settings -> $dst"
 }
 
+install_claude_tool_guard_hook() {
+    local dst="$1"
+    if ! jq -e 'type == "object"' "$dst" >/dev/null 2>&1; then
+        echo "  warn: skipping PreToolUse tool-guard hook for invalid JSON in $dst" >&2
+        return 0
+    fi
+    local guard_cmd="bash \"${HOME}/.local/bin/vix-tool-guard\""
+    local tmp="${dst}.tmp.$$"
+    if ! jq --arg cmd "$guard_cmd" '
+        .hooks = (.hooks // {})
+        | .hooks.PreToolUse = (
+            ((.hooks.PreToolUse // [])
+              | map(.hooks = ((.hooks // []) | map(select(((.command // "") | contains("vix-tool-guard")) | not))))
+              | map(select((.hooks | length) > 0)))
+            + [{"matcher": "Bash", "hooks": [{"type": "command", "command": $cmd}]}]
+          )
+    ' "$dst" > "$tmp" 2>/dev/null; then
+        rm -f "$tmp"
+        echo "  warn: skipping PreToolUse tool-guard hook for unexpected JSON shape in $dst" >&2
+        return 0
+    fi
+    mv -f "$tmp" "$dst"
+    echo "  registered PreToolUse tool-guard hook -> $dst"
+}
+
 echo "==> Linking executable launchers & statuslines"
 chmod +x "$REPO_DIR/bin/"* "$REPO_DIR/claude/statusline-command.sh" \
          "$REPO_DIR/install.sh" "$REPO_DIR/sync.sh" "$REPO_DIR/join-hub.sh" "$REPO_DIR/hub/deploy-gcp.sh"
 [ -f "$REPO_DIR/bootstrap.sh" ] && chmod +x "$REPO_DIR/bootstrap.sh"
 [ -f "$REPO_DIR/checks/run.sh" ] && chmod +x "$REPO_DIR/checks/run.sh"
-for f in "$REPO_DIR/checks/rules/"*.sh "$REPO_DIR/tests/"*.sh "$REPO_DIR/.release/"*.sh "$REPO_DIR/lib/"*.sh; do
+for f in "$REPO_DIR/checks/rules/"*.sh "$REPO_DIR/tests/"*.sh "$REPO_DIR/.release/"*.sh "$REPO_DIR/lib/"*.sh "$REPO_DIR/hooks/"*; do
     [ -f "$f" ] && chmod +x "$f"
 done
 
 for f in "$REPO_DIR/bin/"*; do
     link_item "$f" "$HOME/.local/bin/$(basename "$f")"
 done
+if [ -f "$REPO_DIR/hooks/tool-guard.sh" ]; then
+    link_item "$REPO_DIR/hooks/tool-guard.sh" "$HOME/.local/bin/vix-tool-guard"
+fi
 # Remove dangling symlinks in ~/.local/bin that pointed to renamed scripts in this repo or legacy agent-ctl
 for l in "$HOME/.local/bin/"*; do
     [ -L "$l" ] || continue
@@ -179,8 +207,11 @@ done
 
 echo "==> Merging non-secret base settings"
 merge_json "$REPO_DIR/claude/settings.base.json" "$HOME/.claude/settings.json"
+install_claude_tool_guard_hook "$HOME/.claude/settings.json"
 if [ ! -e "$WORK_CONFIG_DIR/settings.json" ] || [ -L "$WORK_CONFIG_DIR/settings.json" ]; then
     link_item "$HOME/.claude/settings.json" "$WORK_CONFIG_DIR/settings.json"
+elif [ -f "$WORK_CONFIG_DIR/settings.json" ]; then
+    install_claude_tool_guard_hook "$WORK_CONFIG_DIR/settings.json"
 fi
 merge_json "$REPO_DIR/agy/settings.base.json" "$HOME/.gemini/antigravity-cli/settings.json"
 

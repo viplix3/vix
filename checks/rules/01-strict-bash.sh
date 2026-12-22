@@ -30,13 +30,13 @@ while IFS= read -r -d '' f; do
                 ;;
         esac
         # First non-comment executable line must enable strict mode
-        if printf '%s\n' "$trimmed" | grep -qE '^set[[:space:]]+-euo[[:space:]]+pipefail([[:space:]]|#|$)'; then
+        if grep -qE '^set[[:space:]]+-euo[[:space:]]+pipefail([[:space:]]|#|$)' <<<"$trimmed"; then
             ok=1
         fi
         break
     done < "$f"
     [ "$ok" -eq 1 ] || violations+=("${f#"$ROOT/"}")
-done < <(find "$ROOT" -path "$ROOT/.git" -prune -o -type f \( -name '*.sh' -o -path "$ROOT/bin/*" \) -print0)
+done < <(find "$ROOT" \( -path "$ROOT/.git" -o -path "$ROOT/.worktrees" \) -prune -o -type f \( -name '*.sh' -o -path "$ROOT/bin/*" -o -path "$ROOT/hooks/*" \) -print0)
 
 if [ "${#violations[@]}" -gt 0 ]; then
     echo "01-strict-bash: missing 'set -euo pipefail' prologue (or '# vix:allow-non-strict') in:" >&2

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Git pre-push hook: block pushes to main/master, optionally require a current
+# `vix review`, then run the repo's ./checks/run.sh if it has one.
+#   VIX_SKIP_HOOKS=1       bypass this hook
+#   VIX_ALLOW_MAIN_PUSH=1  allow pushing to main/master
+#   VIX_REQUIRE_REVIEW=1   require <git-dir>/vix-reviewed-sha to match
+#   VIX_PREPUSH_FULL=1     run the full checks instead of --fast
+set -euo pipefail
+
+if [ "${VIX_SKIP_HOOKS:-}" = 1 ]; then
+    echo "pre-push: skipped (VIX_SKIP_HOOKS=1)" >&2
+    exit 0
+fi
+
+git_dir="$(git rev-parse --git-dir)"
+failed=0
+pushing=0
+
+while IFS= read -r line || [ -n "${line:-}" ]; do
+    line="${line%$'\r'}"
+    [ -n "${line//[[:space:]]/}" ] || continue
+    # Format: <local_ref> <local_sha> <remote_ref> <remote_sha>.
+    # Local ref can contain spaces (e.g. "HEAD@{1 day ago}"), so parse from the right.
+    rest="${line%[[:space:]]*}"
+    remote_ref="${rest##*[[:space:]]}"
+    rest="${rest%[[:space:]]*}"
+    local_sha="${rest##*[[:space:]]}"
+    case "$remote_ref" in
+        refs/heads/main|refs/heads/master)
+            if [ "${VIX_ALLOW_MAIN_PUSH:-}" != 1 ]; then
+                echo "pre-push: direct push to ${remote_ref#refs/heads/} is blocked; open a pull request" >&2
+                failed=1
+            fi
+            ;;
+    esac
+    # An all-zero id (40 digits, or 64 in SHA-256 repos) means the ref is deleted.
+    case "$local_sha" in
+        *[!0]*) pushing=1 ;;
+        *) continue ;;
+    esac
+    if [ "${VIX_REQUIRE_REVIEW:-}" = 1 ]; then
+        stamp="$git_dir/vix-reviewed-sha"
+        if ! grep -qxF "sha=${local_sha}" "$stamp" 2>/dev/null; then
+            echo "pre-push: no current review for ${local_sha}. Run 'vix review' first" >&2
+            failed=1
+        elif grep -qxF "dirty=1" "$stamp" 2>/dev/null; then
+            echo "pre-push: review for ${local_sha} was run on a dirty working tree. Commit cleanly and run 'vix review' again" >&2
+            failed=1
+        fi
+    fi
+done
+
+[ "$failed" -eq 0 ] || exit 1
+[ "$pushing" -eq 1 ] || exit 0
+
+if [ "$(git rev-parse --is-bare-repository)" = false ]; then
+    cd "$(git rev-parse --show-toplevel)"
+fi
+if [ -x ./checks/run.sh ]; then
+    args=(--fast)
+    [ "${VIX_PREPUSH_FULL:-}" != 1 ] || args=()
+    # Git exports GIT_DIR to hooks; leaking it would point any git command run
+    # by the checks at this repository.
+    # shellcheck disable=SC2046
+    unset $(git rev-parse --local-env-vars)
+    if ! ./checks/run.sh ${args[@]+"${args[@]}"} </dev/null >&2; then
+        echo "pre-push: ./checks/run.sh failed" >&2
+        exit 1
+    fi
+fi

@@ -633,3 +633,9 @@ claude_sl="$(printf '%s' "$sl_payload" | bash "$REPO_DIR/claude/statusline-comma
 grep -q '0/1: Step one with a very lon\.\.\.' <<<"$agy_sl" || fail "agy-statusline missing truncated plan badge: $agy_sl"
 grep -q '0/1: Step one with a very lon\.\.\.' <<<"$claude_sl" || fail "claude statusline missing truncated plan badge: $claude_sl"
 (cd "$STATUS_DIR" && "$VIX_BIN" plan clear >/dev/null)
+
+# 15. vix hooks subcommand dispatches to lib/vix-hooks.sh
+hooks_help="$("$VIX_BIN" hooks --help)"
+grep -q 'Usage: vix-hooks.sh' <<<"$hooks_help" || fail "vix hooks --help failed: $hooks_help"
+hooks_status="$(GIT_CONFIG_GLOBAL="$TMP/hooks-global.cfg" "$VIX_BIN" hooks status)"
+grep -q 'global core.hooksPath:' <<<"$hooks_status" || fail "vix hooks status output mismatch: $hooks_status"
