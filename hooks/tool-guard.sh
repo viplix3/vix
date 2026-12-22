@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Claude Code PreToolUse hook for the Bash tool. Reads the tool call as JSON on
+# stdin; exit 2 blocks it and shows stderr to the agent. Blocks:
+#   1. `git push` naming main/master as a destination (VIX_ALLOW_MAIN_PUSH=1 allows)
+#   2. the personal Claude profile inside the auto-profile directory
+#      (VIX_ALLOW_PERSONAL_IN_WORK=1 allows)
+# Overrides are read from this hook's own environment, so an agent cannot grant
+# itself one by prefixing its command. VIX_SKIP_HOOKS=1 disables the guard.
+#
+# shortcut: a guard against mistakes, not a sandbox. It reads the command text
+# only, so variables, aliases, scripts, `cd` into the directory, and a bare
+# `git push` on main pass; hooks/pre-push sees the real refs and covers pushes.
+set -euo pipefail
+
+[ "${VIX_SKIP_HOOKS:-}" != 1 ] || exit 0
+
+# Claude Code only blocks on exit 2: turn every unexpected failure into one.
+trap '[ "$?" -eq 0 ] || exit 2' EXIT
+
+input="$(cat)"
+[ -n "${input//[[:space:]]/}" ] || exit 0
+if ! cmd="$(printf '%s' "$input" | jq -r 'select(.tool_name == "Bash") | .tool_input.command // empty')"; then
+    echo "Blocked by vix tool-guard: could not parse the tool call (invalid JSON, or jq is missing)." >&2
+    exit 2
+fi
+case "$cmd" in
+    *push*|*personal*) ;;
+    *) exit 0 ;;
+esac
+
+# Split the command the way a shell would (quotes, substitutions, heredocs,
+# redirections) and print "push" / "personal" for each offending simple command.
+# \047 is a single quote. State is indexed by d, the nesting depth: C = finished
+# words, W = current word, H = have a word, K = skip next word (redirect target),
+# NQ/QD/QT = pending heredocs (count, delimiter, strip tabs).
+# Held in a variable because Bash 3.2 misparses quotes nested inside $(...).
+# shellcheck disable=SC2016
+SCAN='
+function put(c) { W[d] = W[d] c; H[d] = 1 }
+function endword() {
+    if (H[d]) { if (K[d]) K[d] = 0; else C[d] = C[d] W[d] SEP }
+    W[d] = ""; H[d] = 0
+}
+function endcmd(   words) {
+    endword(); K[d] = 0
+    words = C[d]; C[d] = ""
+    if (words != "") check(words)
+}
+function single(ansi,   c) {
+    put("")
+    while (p <= n && (c = substr(s, p++, 1)) != "\047") {
+        if (ansi && c == "\\") c = substr(s, p++, 1)
+        put(c)
+    }
+}
+# Consume a substitution starting at c; returns 0 if c does not start one.
+function subst(c) {
+    if (c == "`") parse("`")
+    else if (c == "$" && substr(s, p, 1) == "(") { p++; parse(")") }
+    else return 0
+    put("$()")
+    return 1
+}
+function dquote(   c) {
+    put("")
+    while (p <= n && (c = substr(s, p++, 1)) != "\"") {
+        if (c == "\\") { c = substr(s, p++, 1); if (c != "\n") put(c) }
+        else if (!subst(c)) put(c)
+    }
+}
+function redirect(c,   delim) {
+    if (W[d] ~ /^[0-9]+$/) { W[d] = ""; H[d] = 0 }
+    endword()
+    if (c == "<" && substr(s, p, 1) == "<" && substr(s, p + 1, 1) != "<") {
+        p++
+        NQ[d]++
+        QT[d, NQ[d]] = (substr(s, p, 1) == "-")
+        if (QT[d, NQ[d]]) p++
+        while (substr(s, p, 1) ~ /[ \t]/) p++
+        while (p <= n && (c = substr(s, p, 1)) !~ /[ \t\n;|&<>()]/) {
+            if (c !~ /[\047"\\]/) delim = delim c
+            p++
+        }
+        QD[d, NQ[d]] = delim
+        return
+    }
+    while (p <= n && substr(s, p, 1) ~ /[<>&|]/) p++
+    K[d] = (substr(s, p, 1) != "(")
+}
+function heredocs(   i, len, line) {
+    for (i = 1; i <= NQ[d]; i++) {
+        while (p <= n) {
+            len = index(substr(s, p), "\n")
+            if (!len) len = n - p + 2
+            line = substr(s, p, len - 1)
+            p += len
+            if (QT[d, i]) sub(/^\t+/, "", line)
+            if (line == QD[d, i]) break
+        }
+    }
+    NQ[d] = 0
+}
+function parse(term,   c) {
+    d++
+    C[d] = W[d] = ""
+    H[d] = K[d] = NQ[d] = 0
+    while (p <= n) {
+        c = substr(s, p++, 1)
+        if (c == term) break
+        if (c == "\\") { c = substr(s, p++, 1); if (c != "\n") put(c) }
+        else if (c == "\047") single(0)
+        else if (c == "$" && substr(s, p, 1) == "\047") { p++; single(1) }
+        else if (c == "\"") dquote()
+        else if (c == "(") parse(")")
+        else if (c ~ /[ \t\r]/) endword()
+        else if (c == "#" && !H[d]) { while (p <= n && substr(s, p, 1) != "\n") p++ }
+        else if (c == "\n") { endcmd(); heredocs() }
+        else if (c == "<" || c == ">" || (c == "&" && substr(s, p, 1) == ">")) redirect(c)
+        else if (c ~ /[;|&)]/) endcmd()
+        else if (!subst(c)) put(c)
+    }
+    endcmd()
+    d--
+}
+function reparse(text,   s0, p0, n0) {
+    s0 = s; p0 = p; n0 = n
+    s = text; p = 1; n = length(s)
+    parse("")
+    s = s0; p = p0; n = n0
+}
+function base(w) { sub(/^.*\//, "", w); return w }
+function check(words,   a, k, i, w, remote, dest) {
+    k = split(words, a, SEP) - 1
+    # Skip assignments, shell keywords, and wrappers with their options.
+    for (i = 1; i <= k; i++) {
+        if (a[i] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
+        w = base(a[i])
+        if (w ~ /^([{]|!|if|then|elif|else|while|until|do)$/) continue
+        if (w !~ /^(command|exec|env|sudo|nohup|nice|time|timeout)$/) break
+        while (i < k && a[i + 1] ~ /^(-.*|[0-9.]+[smhd]?)$/) {
+            i++
+            if (w == "command" && a[i] ~ /^-[vV]/) return
+            if (a[i] == "-u") i++
+        }
+    }
+    if (i > k) return
+    if (w ~ /^(ba|z|da|k)?sh$/) {
+        while (++i < k) if (a[i] ~ /^-[a-z]*c$/) { reparse(a[i + 1]); return }
+    } else if (w == "claude-personal") {
+        print "personal"
+    } else if (w == "vix" && a[i + 1] == "claude") {
+        for (i += 2; i <= k; i++)
+            if (a[i] ~ /^(-p|--profile|--account)=personal$/ ||
+                (a[i] ~ /^(-p|--profile|--account)$/ && a[i + 1] == "personal")) print "personal"
+    } else if (w == "git") {
+        for (i++; i <= k && a[i] ~ /^-/; i++)
+            if (a[i] ~ /^(-C|-c|--git-dir|--work-tree|--namespace)$/) i++
+        if (a[i] != "push") return
+        for (i++; i <= k; i++) {
+            if (a[i] ~ /^(-o|--push-option|--repo|--receive-pack|--exec)$/) { i++; continue }
+            if (a[i] ~ /^-/) continue
+            if (!remote) { remote = 1; continue }
+            dest = a[i]
+            sub(/^[+]/, "", dest); sub(/^.*:/, "", dest); sub(/^(refs\/)?heads\//, "", dest)
+            if (dest == "main" || dest == "master") print "push"
+        }
+    }
+}
+BEGIN { SEP = "\001" }
+{ s = s $0 "\n" }
+END { p = 1; n = length(s); parse("") }
+'
+found="$(printf '%s\n' "$cmd" | LC_ALL=C awk "$SCAN")"
+
+case "$found" in
+    *push*)
+        if [ "${VIX_ALLOW_MAIN_PUSH:-}" != 1 ]; then
+            echo "Blocked by vix tool-guard: direct push to main/master. Push a feature branch and open a pull request." >&2
+            exit 2
+        fi
+        ;;
+esac
+
+case "$found" in
+    *personal*) [ "${VIX_ALLOW_PERSONAL_IN_WORK:-}" != 1 ] || exit 0 ;;
+    *) exit 0 ;;
+esac
+
+# Same lookup as bin/vix, so both agree on where the work profile applies.
+CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
+AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
+AUTO_DIR="${AUTO_DIR%/}"
+if [ -d "$AUTO_DIR" ]; then
+    AUTO_DIR="$(cd -P "$AUTO_DIR" && pwd)"
+fi
+case "$(pwd -P)" in
+    "$AUTO_DIR"|"$AUTO_DIR"/*)
+        echo "Blocked by vix tool-guard: the personal Claude profile must not be used inside ${AUTO_DIR}. Use claude-work or 'vix claude' instead." >&2
+        exit 2
+        ;;
+esac
