@@ -198,11 +198,12 @@ body="$(jq -r '.body' <<<"$reply" | tr -d '\r')"
 session="$(jq -r '.session | tostring | gsub("[[:cntrl:]]"; "")' <<<"$reply")"
 
 verdict=MISSING
+first_line="$(printf '%s\n' "$body" | awk 'NF { print; exit }')"
 if [ "$(jq -r '.ok' <<<"$reply")" != true ]; then
     verdict=ERROR
 elif grep -qE '^[^[:alnum:]]*VERDICT:[^[:alnum:]]*CHANGES_REQUIRED' <<<"$body"; then
     verdict=CHANGES_REQUIRED
-elif grep -qE '^VERDICT:[[:space:]]*PASS$' <<<"$body"; then
+elif grep -qE '^VERDICT:[[:space:]]*PASS$' <<<"$first_line"; then
     verdict=PASS
 fi
 
@@ -220,10 +221,12 @@ if [ "$verdict" != PASS ]; then
 fi
 
 if [ -n "$git_dir" ]; then
-    printf 'sha=%s\nverifier=%s\nsession=%s\ntimestamp=%s\n' \
-        "$head_sha" "$by" "$session" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$stamp"
+    dirty=0
     if [ -n "$(git -C "$root" status --porcelain)" ]; then
+        dirty=1
         echo "Warning: uncommitted changes were part of this review; the stamp only names ${head_sha}" >&2
     fi
+    printf 'sha=%s\nverifier=%s\nsession=%s\ntimestamp=%s\ndirty=%s\n' \
+        "$head_sha" "$by" "$session" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$dirty" > "$stamp"
 fi
 passed=1

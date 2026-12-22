@@ -53,6 +53,7 @@ start_group() {
     export HOME="$TMP/home"
     export XDG_CONFIG_HOME="$HOME/.config"
     export XDG_DATA_HOME="$HOME/.local/share"
+    export XDG_STATE_HOME="$HOME/.local/state"
     export STUB_LOG="$TMP/stub.log"
     R="$HOME/oss/repo"
     new_repo "$R"
@@ -136,11 +137,12 @@ assert_eq "$("$PLAN" summary)" "0/3: Write tests" "summary shows running title"
 "$PLAN" skip 4 >/dev/null
 "$PLAN" show --json | jq -e '.steps[2] | .status == "skipped" and (.finished_at | type) == "number"' >/dev/null || fail "skip"
 
-# 4. File mode, no temp leftovers, worktrees + subdirs share one board, other repos do not
-plan_files=("$XDG_DATA_HOME"/vix/plans/*.json)
-assert_eq "${#plan_files[@]}" "1" "one plan file per repo"
+# 4. File mode, no temp leftovers, stored under XDG_STATE_HOME (outside bootstrap ~/.local/share/vix), worktrees share one board
+plan_files=("$XDG_STATE_HOME"/vix/plans/*.json)
+assert_eq "${#plan_files[@]}" "1" "one plan file per repo under XDG_STATE_HOME"
+[ ! -d "$XDG_DATA_HOME/vix/plans" ] || fail "plans must not live under XDG_DATA_HOME/vix (bootstrap wipes that dir)"
 assert_eq "$(find "${plan_files[0]}" -perm 600 | wc -l | tr -d ' ')" "1" "plan file must be mode 600"
-assert_eq "$(find "$XDG_DATA_HOME/vix/plans" -type f ! -name '*.json' ! -name .plan.lock | wc -l | tr -d ' ')" "0" "temp files left behind"
+assert_eq "$(find "$XDG_STATE_HOME/vix/plans" -type f ! -name '*.json' ! -name .plan.lock | wc -l | tr -d ' ')" "0" "temp files left behind"
 git worktree add -q "$TMP/wt" -b wt
 mkdir -p "$TMP/wt/sub"
 assert_eq "$(cd "$TMP/wt/sub" && "$PLAN" show --json)" "$("$PLAN" show --json)" "worktree must share the plan"
@@ -222,6 +224,7 @@ for s in claude "PASS" "sess-1" "None."; do assert_has "$out" "$s" "report"; don
 grep -qxF "sha=$(git rev-parse HEAD)" "$stamp" || fail "stamp sha"
 grep -qxF "verifier=claude" "$stamp" || fail "stamp verifier"
 grep -qxF "session=sess-1" "$stamp" || fail "stamp session"
+grep -qxF "dirty=1" "$stamp" || fail "stamp must mark dirty=1 when untracked/uncommitted files exist"
 grep -qE '^timestamp=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$stamp" || fail "stamp timestamp"
 
 # 11. The stamp names the commit that was reviewed, even if HEAD moves mid-review
@@ -249,6 +252,7 @@ expect_fail "CHANGES_REQUIRED" '{"result":"VERDICT: CHANGES_REQUIRED"}'
 expect_fail "contradictory verdicts" '{"result":"VERDICT: PASS\n**VERDICT: CHANGES_REQUIRED**"}'
 expect_fail "missing verdict" '{"result":"looks fine"}'
 expect_fail "template echo" '{"result":"VERDICT: PASS | CHANGES_REQUIRED"}'
+expect_fail "non-first-line PASS" '{"result":"Preamble\nVERDICT: PASS"}'
 expect_fail "inline mention" '{"result":"I would say VERDICT: PASS"}'
 expect_fail "invalid JSON" 'VERDICT: PASS'
 expect_fail "empty output" ''

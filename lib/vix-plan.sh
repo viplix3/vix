@@ -15,7 +15,7 @@ Usage:
   vix-plan.sh clear
 
 Metadata: --brief <text> --agent <label> --branch <branch> --session <name>
-Plan file: $VIX_PLAN_FILE, or one per repo under ~/.local/share/vix/plans/
+Plan file: $VIX_PLAN_FILE, or one per repo under ~/.local/state/vix/plans/
 USAGE
 }
 
@@ -33,7 +33,7 @@ default_plan_file() {
     fi
     name="$(basename "${dir%/.git}" | tr -c 'A-Za-z0-9._\n-' '_')"
     sum="$(printf '%s' "$dir" | cksum | cut -d ' ' -f 1)"
-    printf '%s/vix/plans/%s-%s.json' "${XDG_DATA_HOME:-$HOME/.local/share}" "$name" "$sum"
+    printf '%s/vix/plans/%s-%s.json' "${XDG_STATE_HOME:-$HOME/.local/state}" "$name" "$sum"
 }
 
 PLAN_FILE="${VIX_PLAN_FILE:-$(default_plan_file)}"

@@ -64,7 +64,7 @@ case "$*" in
         mv "$TMP/statuses.next" "$TMP/statuses"
         [ -n "$st" ] || { echo '{"error":"not found"}'; exit 2; }
         printf '{"status":"%s"}\n' "$st" ;;
-    "session output "*) printf '{"content":"%s"}\n' "${FAKE_OUTPUT:-worker says hi}"; exit "${FAKE_OUTPUT_RC:-0}" ;;
+    "session output "*) printf '{"content":"%s"}\n' "${FAKE_OUTPUT:-worker says hi\n===AGENTDECK_DONE=== status=ok summary=done}"; exit "${FAKE_OUTPUT_RC:-0}" ;;
     *) echo "unexpected agent-deck call: $*" >&2; exit 9 ;;
 esac
 EOF
@@ -114,7 +114,7 @@ rejects "unknown option" "--bogus" "$DISPATCH" claude -w b -t t -m hi --bogus
 "$DISPATCH" codex -w feat/x -t my-title -m "do the thing" -g grp -p alt >/dev/null
 got="$(cat "$LOG")"
 has "$got" "VIX <codex> <--bg>" "launch prefix"
-has "$got" "<--trust-folder> <-w> <feat/x> <-b> <-t> <my-title> <-m> <$CONTRACT" "launch flags and contract"
+has "$got" "<--trust-folder> <--assert-done> <-w> <feat/x> <-b> <-t> <my-title> <-m> <$CONTRACT" "launch flags and contract"
 has "$got" "do the thing>" "message body"
 has "$got" "<-p> <alt>" "profile"
 has "$got" "<-g> <grp>" "group"
@@ -155,6 +155,20 @@ has "$(cat "$LOG")" "<-p> <personal>" "--allow-personal override"
 ln -s "$HOME/dev/work/proj" "$HOME/oss/link"
 cd "$HOME/oss/link"
 rejects "personal through symlink" "--allow-personal" "$DISPATCH" claude -w b -t t -m hi -p personal
+# Outside linked worktree of a repo inside AUTO_DIR must STILL enforce work guardrail
+git -C "$HOME/dev/work/proj" init -q
+git -C "$HOME/dev/work/proj" config user.name t
+git -C "$HOME/dev/work/proj" config user.email t@example.com
+touch "$HOME/dev/work/proj/f"
+git -C "$HOME/dev/work/proj" add f
+git -C "$HOME/dev/work/proj" commit -qm init
+git -C "$HOME/dev/work/proj" worktree add -q "$HOME/oss/work-wt" -b wt-work
+cd "$HOME/oss/work-wt"
+rejects "personal from outside worktree of work repo" "--allow-personal" "$DISPATCH" claude -w b -t t -m hi -p personal
+: > "$LOG"
+"$DISPATCH" claude -w b -t t -m hi >/dev/null
+has "$(cat "$LOG")" "<-p> <work>" "outside worktree of work repo defaults to work profile"
+has "$(cat "$LOG")" "<--assert-done>" "dispatch passes --assert-done"
 cd "$HOME/dev/workshop"
 : > "$LOG"
 "$DISPATCH" claude -w b -t t -m hi -p personal >/dev/null
@@ -180,7 +194,7 @@ has "$out" "fake-vix claude --bg" "dry-run command"
 has "$out" "-w feat/x -b -t t" "dry-run flags"
 [ ! -s "$LOG" ] || fail "dry-run must not call vix or the plan: $(cat "$LOG")"
 
-# 7. --wait polls until waiting or idle, then prints the worker's output
+# 7. --wait polls until waiting or idle, requires ===AGENTDECK_DONE=== status=ok, then prints output
 wait_run() { "$DISPATCH" claude -w b -t t -m hi --wait --poll 0 "$@"; }
 printf 'starting\nrunning\nwaiting\n' > "$TMP/statuses"
 has "$(wait_run)" "worker says hi" "--wait output"
@@ -188,6 +202,9 @@ has "$(wait_run)" "worker says hi" "--wait output"
 printf 'running\nidle\n' > "$TMP/statuses"
 has "$(wait_run)" "worker says hi" "--wait output on idle status"
 [ ! -s "$TMP/statuses" ] || fail "--wait stopped polling early on idle"
+printf 'waiting\n' > "$TMP/statuses"
+FAKE_OUTPUT="worker stopped with a question" rejects "missing completion sentinel" "completion sentinel" wait_run --step S1
+has "$(cat "$LOG")" "PLAN <fail> <S1>" "plan fail when completion sentinel missing"
 printf 'running\nerror\n' > "$TMP/statuses"
 rejects "unexpected status" "error" wait_run
 : > "$TMP/statuses"

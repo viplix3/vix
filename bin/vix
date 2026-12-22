@@ -32,7 +32,7 @@ Usage:
   vix token                                              Print this PC's web URL and token
   vix hub-token [--hub user@host]                        Print the cloud hub's web URL and token
   vix --version                                          Print installed vix version
-  vix <agent-deck subcommand>                            Pass through (e.g. vix ls, vix rm <name>)
+  vix <agent-deck subcommand>                            Pass through (use `agent-deck fleet|update` directly)
 
 Tools: agy (antigravity), claude, codex
 
@@ -557,17 +557,42 @@ case "$sub" in
         shift
         self_dir="$(resolve_self_dir)"
         repo_dir="$(cd -P "${self_dir}/.." && pwd)"
-        if [ -d "${repo_dir}/.git" ]; then
-            exec "${repo_dir}/sync.sh" "$@"
+        if [ -e "${repo_dir}/.git" ]; then
+            branch="$(git -C "$repo_dir" symbolic-ref --short HEAD 2>/dev/null || true)"
+            if [ "$branch" != "main" ]; then
+                echo "Error: cannot update git checkout on branch '${branch:-detached}' (switch to main first)." >&2
+                exit 1
+            fi
+            if [ -n "$(git -C "$repo_dir" status --porcelain)" ]; then
+                echo "Error: working tree in ${repo_dir} is dirty; commit or stash changes before updating." >&2
+                exit 1
+            fi
+            git -C "$repo_dir" fetch --quiet origin main
+            local_head="$(git -C "$repo_dir" rev-parse HEAD)"
+            remote_head="$(git -C "$repo_dir" rev-parse origin/main)"
+            if [ "$local_head" != "$remote_head" ]; then
+                if ! git -C "$repo_dir" merge --ff-only --quiet origin/main; then
+                    echo "Error: local main (${local_head:0:7}) diverged from origin/main (${remote_head:0:7}); sync manually." >&2
+                    exit 1
+                fi
+                echo "Updated ${repo_dir} to $(git -C "$repo_dir" rev-parse --short HEAD)."
+            else
+                echo "Already up to date ($(git -C "$repo_dir" rev-parse --short HEAD))."
+            fi
+            if [ "$#" -gt 0 ]; then
+                exec "${repo_dir}/install.sh" "$@"
+            else
+                exec "${repo_dir}/install.sh" --no-plugins
+            fi
         fi
         command -v curl >/dev/null 2>&1 || { echo "Error: curl is required to update a release install." >&2; exit 1; }
         tmp_bs="$(mktemp)"
         trap 'rm -f "$tmp_bs"' EXIT
         curl -fsSL "https://github.com/${VIX_REPO:-viplix3/vix}/releases/latest/download/bootstrap.sh" -o "$tmp_bs"
         if [ "$#" -gt 0 ]; then
-            bash "$tmp_bs" "$@"
+            bash "$tmp_bs" --dir "$repo_dir" "$@"
         else
-            bash "$tmp_bs"
+            bash "$tmp_bs" --dir "$repo_dir"
         fi
         exit $?
         ;;

@@ -106,16 +106,25 @@ esac
 
 if [ "$tool" = claude ]; then
     here="$(pwd -P)"
+    root="" common_dir=""
+    if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
+        root="$(cd -P "$top" && pwd)"
+        common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+    fi
     auto="${AUTO_DIR%/}"
     [ -d "$auto" ] && auto="$(cd -P "$auto" && pwd)"
-    case "$here" in
-        "$auto"|"$auto"/*)
-            if [ "$profile" = personal ] && [ "$allow_personal" -eq 0 ]; then
-                die "refusing the personal Claude profile inside $auto; use -p $AUTO_PROFILE, or --allow-personal to override."
-            fi
-            profile="${profile:-$AUTO_PROFILE}"
-            ;;
-    esac
+    in_work=0
+    for path in "$here" "$root" "$common_dir"; do
+        case "$path" in
+            "$auto"|"$auto"/*) [ -z "$path" ] || in_work=1 ;;
+        esac
+    done
+    if [ "$in_work" -eq 1 ]; then
+        if [ "$profile" = personal ] && [ "$allow_personal" -eq 0 ]; then
+            die "refusing the personal Claude profile inside $auto; use -p $AUTO_PROFILE, or --allow-personal to override."
+        fi
+        profile="${profile:-$AUTO_PROFILE}"
+    fi
 fi
 
 args=("$tool" --bg)
@@ -129,7 +138,7 @@ else
     [ -n "$parent_id" ] || parent_id="$(agent-deck session show --json 2>/dev/null | jq -r '.id // empty' || true)"
     [ -n "$parent_id" ] && args+=(--parent "$parent_id")
 fi
-args+=(--trust-folder -w "$branch" -b -t "$title" -m "${CONTRACT}"$'\n\n'"${msg}")
+args+=(--trust-folder --assert-done -w "$branch" -b -t "$title" -m "${CONTRACT}"$'\n\n'"${msg}")
 
 if [ "$dry_run" -eq 1 ]; then
     printf '%q ' "$VIX" "${args[@]}"
@@ -171,9 +180,11 @@ while true; do
 done
 output="$(agent-deck session output "$title" --json)" || fail_step "could not read the output of '$title'."
 printf '%s\n' "$output"
-# "waiting" only means idle; the worker's own completion line can still report failure.
+# Waiting/idle alone does not prove completion; fail closed without explicit status=ok.
 case "$output" in
     *"===AGENTDECK_DONE=== status=fail"*) fail_step "worker '$title' reported status=fail." ;;
+    *"===AGENTDECK_DONE=== status=ok"*) ;;
+    *) fail_step "worker '$title' stopped without completion sentinel (===AGENTDECK_DONE=== status=ok)." ;;
 esac
 if [ -n "$step" ]; then
     "$PLAN" "done" "$step" || die "could not mark step $step as done."

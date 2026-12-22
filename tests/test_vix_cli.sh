@@ -496,3 +496,82 @@ grep -q '0/1 steps' <<<"$out" || fail "vix plan show header mismatch: $out"
 grep -q 'Build CLI' <<<"$out" || fail "vix plan show step mismatch: $out"
 grep -q 'Wire subcommands' <<<"$out" || fail "vix plan show brief mismatch: $out"
 VIX_PLAN_FILE="$PLAN_TMP" "$VIX_BIN" plan clear >/dev/null
+
+# 14b. vix update on git checkout (happy fast-forward + dirty failure + non-main failure)
+UPD_REMOTE="$TMP/upd-remote.git"
+UPD_REPO="$TMP/upd-repo"
+git init -q --bare "$UPD_REMOTE"
+git clone -q "$UPD_REMOTE" "$UPD_REPO"
+git -C "$UPD_REPO" config user.name t
+git -C "$UPD_REPO" config user.email t@example.com
+git -C "$UPD_REPO" checkout -q -b main
+mkdir -p "$UPD_REPO/bin"
+cp "$VIX_BIN" "$UPD_REPO/bin/vix"
+cat > "$UPD_REPO/install.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'INSTALL_ARGS=%s\n' "$*"
+EOF
+chmod +x "$UPD_REPO/bin/vix" "$UPD_REPO/install.sh"
+git -C "$UPD_REPO" add bin/vix install.sh
+git -C "$UPD_REPO" commit -qm init
+git -C "$UPD_REPO" push -q -u origin main
+
+# Dirty tree must fail closed
+touch "$UPD_REPO/dirty.txt"
+if "$UPD_REPO/bin/vix" update >/dev/null 2>&1; then
+    fail "vix update must fail on dirty git checkout"
+fi
+rm -f "$UPD_REPO/dirty.txt"
+
+# Non-main branch must fail closed
+git -C "$UPD_REPO" checkout -q -b feat/other
+if "$UPD_REPO/bin/vix" update >/dev/null 2>&1; then
+    fail "vix update must fail on non-main branch"
+fi
+git -C "$UPD_REPO" checkout -q main
+
+# Clean main runs install.sh --no-plugins by default and forwards explicit flags
+out="$("$UPD_REPO/bin/vix" update)"
+grep -q 'INSTALL_ARGS=--no-plugins' <<<"$out" || fail "vix update git default install args: $out"
+out="$("$UPD_REPO/bin/vix" update --plugins)"
+grep -q 'INSTALL_ARGS=--plugins' <<<"$out" || fail "vix update git forwarded args: $out"
+
+# 14c. vix update on release install (no .git): passes --dir <repo_dir> to bootstrap.sh and fails on curl error
+REL_DIR="$TMP/custom-rel"
+mkdir -p "$REL_DIR/bin"
+cp "$VIX_BIN" "$REL_DIR/bin/vix"
+chmod +x "$REL_DIR/bin/vix"
+cat > "$STUB_BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${FAKE_CURL_RC:-0}" -eq 0 ] || exit "$FAKE_CURL_RC"
+out=""
+while [ "$#" -gt 0 ]; do
+    [ "$1" = "-o" ] && { out="$2"; shift; }
+    shift
+done
+cat > "$out" <<'BS'
+#!/usr/bin/env bash
+printf 'BS_ARGS=%s\n' "$*"
+BS
+EOF
+chmod +x "$STUB_BIN/curl"
+out="$("$REL_DIR/bin/vix" update --no-plugins)"
+grep -q "BS_ARGS=--dir ${REL_DIR} --no-plugins" <<<"$out" || fail "vix update release must pass --dir: $out"
+if FAKE_CURL_RC=22 "$REL_DIR/bin/vix" update >/dev/null 2>&1; then
+    fail "vix update release must fail closed when curl fails"
+fi
+
+# 14d. Both statusline scripts render and truncate active plan badge cleanly
+export XDG_STATE_HOME="$HOME/.local/state"
+STATUS_DIR="$TMP/status-proj"
+mkdir -p "$STATUS_DIR"
+ln -sf "$VIX_BIN" "$STUB_BIN/vix"
+(cd "$STATUS_DIR" && "$VIX_BIN" plan init "A very long workflow goal title for truncation testing" >/dev/null && "$VIX_BIN" plan add "Step one with a very long descriptive title" >/dev/null && "$VIX_BIN" plan start 1 >/dev/null)
+sl_payload="{\"workspace\":{\"current_dir\":\"${STATUS_DIR}\"},\"model\":{\"display_name\":\"Test\"}}"
+agy_sl="$(printf '%s' "$sl_payload" | bash "$REPO_DIR/bin/agy-statusline.sh")"
+claude_sl="$(printf '%s' "$sl_payload" | bash "$REPO_DIR/claude/statusline-command.sh")"
+grep -q '0/1: Step one with a very lon\.\.\.' <<<"$agy_sl" || fail "agy-statusline missing truncated plan badge: $agy_sl"
+grep -q '0/1: Step one with a very lon\.\.\.' <<<"$claude_sl" || fail "claude statusline missing truncated plan badge: $claude_sl"
+(cd "$STATUS_DIR" && "$VIX_BIN" plan clear >/dev/null)

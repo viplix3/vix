@@ -184,7 +184,7 @@ if [ -n "$rl_7d" ]; then
 fi
 
 plan_txt=""
-if [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/vix/plans" ] && command -v vix >/dev/null 2>&1; then
+if [ -d "${XDG_STATE_HOME:-$HOME/.local/state}/vix/plans" ] && command -v vix >/dev/null 2>&1; then
     plan_txt=$(cd "$cwd" 2>/dev/null && vix plan summary 2>/dev/null || true)
     if [ "${#plan_txt}" -gt 32 ]; then plan_txt="${plan_txt:0:29}..."; fi
 fi
