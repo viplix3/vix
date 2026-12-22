@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# TDD tests for lib/vix-memory.sh (pure P2P cross-PC 2-tier memory sync over Tailscale SSH).
+set -euo pipefail
+
+REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+MEM_BIN="$REPO_DIR/lib/vix-memory.sh"
+
+unset VIX_MEMORY_DIR VIX_MEMORY_PEERS VIX_MEMORY_SYNC_PROFILES VIX_HOST_ID \
+      VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
+      HUB_SSH HUB_URL GCP_VM_NAME VIX_HUB_SSH AGENT_CTL_HUB_SSH
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+fail() { echo "ASSERT FAILED: $*" >&2; exit 1; }
+assert_eq() {
+    local got="$1" want="$2" msg="$3"
+    [ "$got" = "$want" ] || fail "$msg (got: '$got', want: '$want')"
+}
+
+[ -x "$MEM_BIN" ] || fail "lib/vix-memory.sh must exist and be executable"
+
+export HOME="$TMP/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export XDG_DATA_HOME="$HOME/.local/share"
+export VIX_AUTO_PROFILE_DIR="$HOME/dev/work"
+export VIX_AUTO_PROFILE="work"
+mkdir -p "$HOME/personal/app" "$HOME/dev/work/corp-app" "$HOME/dev/workshop/side" "$HOME/personal/atpass"
+
+# Set up git repos with remotes (SSH, HTTPS with creds, HTTPS with raw @ in password)
+git -C "$HOME/personal/app" init -q -b main
+git -C "$HOME/personal/app" remote add origin "git@github.com:ExampleOrg/MyApp.git"
+
+git -C "$HOME/dev/work/corp-app" init -q -b feat/auth-flow
+git -C "$HOME/dev/work/corp-app" remote add origin "https://user:topsecret@git.internal.example/Team/CorpApp.git/"
+
+git -C "$HOME/personal/atpass" init -q -b main
+git -C "$HOME/personal/atpass" remote add origin "https://user:p@ssw0rd@git.example.com/Team/Repo.git"
+
+# 1. Slug normalization & profile auto-isolation (strips credentials including raw @, normalizes trailing /)
+slug_p="$(cd "$HOME/personal/app" && "$MEM_BIN" slug)"
+assert_eq "$slug_p" "github.com-exampleorg-myapp" "personal repo slug"
+
+slug_w="$(cd "$HOME/dev/work/corp-app" && "$MEM_BIN" slug)"
+assert_eq "$slug_w" "git.internal.example-team-corpapp" "work repo slug must strip creds and trailing slash"
+case "$slug_w" in *topsecret*|*user*) fail "slug leaked remote credentials: $slug_w" ;; esac
+
+slug_at="$(cd "$HOME/personal/atpass" && "$MEM_BIN" slug)"
+assert_eq "$slug_at" "git.example.com-team-repo" "slug must strip creds containing raw @"
+case "$slug_at" in *ssw0rd*|*user*) fail "slug leaked password containing @: $slug_at" ;; esac
+
+# 1b. Persistent unique host-id is created outside memory dir when VIX_HOST_ID is unset
+hid1="$("$MEM_BIN" host-id)"
+hid2="$("$MEM_BIN" host-id)"
+assert_eq "$hid1" "$hid2" "host-id must be stable across calls"
+[ -f "$XDG_CONFIG_HOME/vix/host-id" ] || fail "host-id file must be persisted in config dir"
+case "$hid1" in *-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; *) fail "host-id missing random hex suffix: $hid1" ;; esac
+
+# 2. Project-tier memory add & paths (default branch main -> PROJECT.md only, mode 600 inside 700 dir)
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Use strict bash everywhere") >/dev/null
+proj_file="$XDG_DATA_HOME/vix/memory/default/github.com-exampleorg-myapp/PROJECT.md"
+host_a_file="$XDG_DATA_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+[ -f "$proj_file" ] || fail "missing compiled PROJECT.md at $proj_file"
+[ -f "$host_a_file" ] || fail "missing host file at $host_a_file"
+case "$(ls -ld "$XDG_DATA_HOME/vix/memory")" in drwx------*) ;; *) fail "memory root must be mode 700" ;; esac
+case "$(ls -l "$proj_file")" in -rw-------*) ;; *) fail "PROJECT.md must be mode 600" ;; esac
+grep -qF "Use strict bash everywhere" "$proj_file" || fail "PROJECT.md missing added note"
+
+paths_main="$(cd "$HOME/personal/app" && "$MEM_BIN" paths)"
+assert_eq "$paths_main" "$proj_file" "paths on main must return only PROJECT.md"
+
+# 3. Work repo on feature branch -> isolated under 'work' profile + 2-tier PROJECT.md and features/<branch>/FEATURE.md
+(cd "$HOME/dev/work/corp-app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Work project rule") >/dev/null
+(cd "$HOME/dev/work/corp-app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "Auth token rotation note") >/dev/null
+work_proj="$XDG_DATA_HOME/vix/memory/work/git.internal.example-team-corpapp/PROJECT.md"
+work_feat="$XDG_DATA_HOME/vix/memory/work/git.internal.example-team-corpapp/features/feat-auth-flow/FEATURE.md"
+[ -f "$work_proj" ] || fail "missing work PROJECT.md"
+[ -f "$work_feat" ] || fail "missing work FEATURE.md"
+if grep -qF "Auth token rotation note" "$work_proj"; then
+    fail "feature note leaked into project memory"
+fi
+paths_feat="$(cd "$HOME/dev/work/corp-app" && "$MEM_BIN" paths)"
+assert_eq "$paths_feat" "${work_proj}
+${work_feat}" "paths on feature branch must return PROJECT.md then FEATURE.md"
+
+# show --feature (without explicit name) works cleanly and propagates invalid profile errors
+show_feat="$(cd "$HOME/dev/work/corp-app" && "$MEM_BIN" show --feature)"
+grep -qF "Auth token rotation note" <<<"$show_feat" || fail "show --feature missing feature note: $show_feat"
+if (cd "$HOME/dev/work/corp-app" && "$MEM_BIN" show -p 'bad/x' >/dev/null 2>&1); then
+    fail "show with invalid profile must fail closed"
+fi
+
+# Rejects path-traversal feature names like '.' and '..'
+for bad_feat in "." ".."; do
+    if (cd "$HOME/personal/app" && "$MEM_BIN" add --feature "$bad_feat" "escape" >/dev/null 2>&1); then
+        fail "add --feature must reject '$bad_feat'"
+    fi
+done
+
+# Sibling dir ~/dev/workshop must stay under 'default' profile, NOT 'work'
+(cd "$HOME/dev/workshop/side" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Sibling note") >/dev/null
+sib_paths="$(cd "$HOME/dev/workshop/side" && "$MEM_BIN" paths)"
+case "$sib_paths" in */memory/default/*) ;; *) fail "sibling dir leaked into wrong profile: $sib_paths" ;; esac
+
+# 4. Secret guard refuses storing tokens or private keys in memory
+for fake_sec in \
+    "token=ghp_""1234567890abcdef1234567890abcdef1234" \
+    "-----BEGIN OPENSSH"" PRIVATE KEY-----" \
+    "tskey-auth-""k1234567890abcdef" \
+    "glpat-""1234567890abcdefghij"; do
+    if (cd "$HOME/personal/app" && "$MEM_BIN" add "$fake_sec" >/dev/null 2>&1); then
+        fail "vix memory add must refuse secret shape"
+    fi
+done
+
+# 5. Pure P2P Tailscale peer discovery + custom hub.env exclusion + strict peer validation
+mkdir -p "$XDG_CONFIG_HOME/vix"
+cat > "$XDG_CONFIG_HOME/vix/hub.env" <<'EOF'
+GCP_VM_NAME="my-custom-hub"
+HUB_SSH="hubuser@my-custom-hub.tailnet.ts.net"
+HUB_URL="https://my-custom-hub.tailnet.ts.net/"
+EOF
+
+STUB_BIN="$TMP/bin"
+mkdir -p "$STUB_BIN"
+cat > "$STUB_BIN/tailscale" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+cat <<'JSON'
+{
+  "Self": {"UserID": 42, "HostName": "pc-a", "DNSName": "pc-a.tailnet.ts.net."},
+  "Peer": {
+    "p_hub":      {"UserID": 42, "HostName": "agent-deck-hub", "DNSName": "agent-deck-hub.tailnet.ts.net.", "Online": true,  "OS": "linux"},
+    "p_cust_hub": {"UserID": 42, "HostName": "my-custom-hub",  "DNSName": "my-custom-hub.tailnet.ts.net.",  "Online": true,  "OS": "linux"},
+    "p_laptop":   {"UserID": 42, "HostName": "pc-b",           "DNSName": "pc-b.tailnet.ts.net.",           "Online": true,  "OS": "linux"},
+    "p_mac":      {"UserID": 42, "HostName": "mac-c",          "DNSName": "mac-c.tailnet.ts.net.",          "Online": true,  "OS": "macOS"},
+    "p_offline":  {"UserID": 42, "HostName": "pc-off",         "DNSName": "pc-off.tailnet.ts.net.",         "Online": false, "OS": "linux"},
+    "p_ios":      {"UserID": 42, "HostName": "iphone",         "DNSName": "iphone.tailnet.ts.net.",         "Online": true,  "OS": "iOS"},
+    "p_other":    {"UserID": 99, "HostName": "other-pc",       "DNSName": "other-pc.tailnet.ts.net.",       "Online": true,  "OS": "linux"}
+  }
+}
+JSON
+EOF
+chmod +x "$STUB_BIN/tailscale"
+
+peers_out="$(PATH="$STUB_BIN:$PATH" "$MEM_BIN" peers)"
+grep -qxF "pc-b.tailnet.ts.net" <<<"$peers_out" || fail "missing online linux peer pc-b: $peers_out"
+grep -qxF "mac-c.tailnet.ts.net" <<<"$peers_out" || fail "missing online macOS peer mac-c: $peers_out"
+for forbidden in agent-deck-hub my-custom-hub pc-off iphone other-pc; do
+    if grep -q "$forbidden" <<<"$peers_out"; then
+        fail "peers list must exclude $forbidden: $peers_out"
+    fi
+done
+
+# Refuses explicit sync to default hub, custom hub, numbered hub, multi-@ spoofing, or raw IP
+for bad_peer in \
+    "user@agent-deck-hub.tailnet.ts.net" \
+    "user@agent-deck-hub1.tailnet.ts.net" \
+    "user@my-custom-hub.tailnet.ts.net" \
+    "x@y@agent-deck-hub.tailnet.ts.net" \
+    "user@100.64.0.1"; do
+    if PATH="$STUB_BIN:$PATH" "$MEM_BIN" sync --peer "$bad_peer" >/dev/null 2>&1; then
+        fail "vix memory sync must refuse peer '$bad_peer'"
+    fi
+done
+
+# Discovery failure (tailscale errors) must fail closed, never print 'No online peers' and exit 0
+FAIL_TS_BIN="$TMP/fail-ts"
+mkdir -p "$FAIL_TS_BIN"
+cat > "$FAIL_TS_BIN/tailscale" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$FAIL_TS_BIN/tailscale"
+if PATH="$FAIL_TS_BIN:$PATH" "$MEM_BIN" sync >/dev/null 2>&1; then
+    fail "sync must fail closed when tailscale peer discovery fails"
+fi
+
+# 6. Bidirectional conflict-free P2P sync between pc-a and pc-b (resolving absolute remote path over ssh, zero $ in rsync args)
+PC_B_MEM="$TMP/pc-b-mem"
+mkdir -p "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts"
+printf -- '- [2026-12-22 07:00Z] Remote note from pc-b\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
+chmod 644 "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
+# Seed a stale copy of pc-a.md on pc-b to confirm pull NEVER overwrites existing local host file
+printf -- '- [2026-12-22 06:00Z] STALE pc-a note\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+
+cat > "$STUB_BIN/ssh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p -m 700 "$FAKE_REMOTE_MEM"
+printf '%s\n' "$FAKE_REMOTE_MEM"
+EOF
+cat > "$STUB_BIN/rsync" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+args=()
+skip_next=0
+for a in "$@"; do
+    if [ "$skip_next" -eq 1 ]; then
+        skip_next=0
+        continue
+    fi
+    if [ "$a" = "-e" ]; then
+        skip_next=1
+        continue
+    fi
+    case "$a" in
+        *:*'$'*)
+            echo "stub rsync: remote path must be pre-resolved absolute path without $: $a" >&2
+            exit 2
+            ;;
+        *:/?*)
+            args+=("${a#*:}")
+            ;;
+        *)
+            args+=("$a")
+            ;;
+    esac
+done
+exec /usr/bin/rsync "${args[@]}"
+EOF
+chmod +x "$STUB_BIN/ssh" "$STUB_BIN/rsync"
+
+PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
+
+# After sync: pc-a has BOTH notes compiled, pulled file is mode 600, local pc-a.md was NOT overwritten, pc-b received pc-a.md
+grep -qF "Use strict bash everywhere" "$proj_file" || fail "pc-a lost its own note after sync"
+grep -qF "Remote note from pc-b" "$proj_file" || fail "pc-a did not merge pc-b note after sync"
+case "$(ls -l "$XDG_DATA_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-b.md")" in -rw-------*) ;; *) fail "pulled host file must be mode 600" ;; esac
+if grep -qF "STALE pc-a note" "$host_a_file"; then
+    fail "pull overwrote existing local host file hosts/pc-a.md"
+fi
+grep -qF "Use strict bash everywhere" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" \
+    || fail "push did not propagate pc-a.md to pc-b"
+# Profile filter kept 'work' profile strictly off the personal-only peer
+if [ -d "$PC_B_MEM/work" ]; then
+    fail "VIX_MEMORY_SYNC_PROFILES=default leaked work profile to peer"
+fi

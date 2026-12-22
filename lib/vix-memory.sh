@@ -1,0 +1,586 @@
+#!/usr/bin/env bash
+# Pure P2P cross-PC 2-tier memory store and Tailscale mesh rsync sync for vix.
+# Never stored in git repos or cloud hubs; conflict-free per-host append files
+# compiled deterministically into PROJECT.md and features/<branch>/FEATURE.md.
+set -euo pipefail
+umask 077
+
+CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+DATA_BASE="${XDG_DATA_HOME:-$HOME/.local/share}"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/vix/memory.env" ] && source "${CFG_BASE}/vix/memory.env"
+
+MEM_ROOT="${VIX_MEMORY_DIR:-${DATA_BASE}/vix/memory}"
+AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
+AUTO_PROFILE="${VIX_AUTO_PROFILE:-${AGENT_CTL_WORK_ACCOUNT:-work}}"
+SECRET_PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant|proj)-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{16,}|tskey-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}'
+
+usage() {
+    cat <<'EOF'
+Usage:
+  vix memory add [-p <profile>] [--feature [name]] <note>   Append a memory note
+  vix memory show [-p <profile>] [--feature [name]]         Show project/feature memory
+  vix memory paths [-p <profile>] [--feature [name]]        Print existing memory file paths
+  vix memory slug                                           Print normalized project slug
+  vix memory host-id                                        Print persistent per-machine host ID
+  vix memory peers                                          List online same-user Tailscale PCs
+  vix memory sync [--peer <user@host> ...] [--dry-run]      P2P rsync across Tailscale PCs
+  vix memory rebuild                                        Recompile PROJECT.md / FEATURE.md
+  vix memory enable-sync | disable-sync                     Install/remove 5m P2P sync timer
+EOF
+}
+
+sanitize_slug() {
+    local out
+    out="$(printf '%s' "$1" \
+        | tr '[:upper:]' '[:lower:]' \
+        | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//; s/-+/-/g')"
+    case "$out" in
+        .|..|"") printf '' ;;
+        *) printf '%s' "$out" ;;
+    esac
+}
+
+host_id() {
+    if [ -n "${VIX_HOST_ID:-}" ]; then
+        local clean
+        clean="$(sanitize_slug "$VIX_HOST_ID")"
+        printf '%s' "${clean:-host}"
+        return 0
+    fi
+    local id_file="${CFG_BASE}/vix/host-id"
+    if [ -s "$id_file" ]; then
+        local saved
+        saved="$(tr -d '[:space:]' < "$id_file")"
+        if [[ "$saved" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$saved" != "." ] && [ "$saved" != ".." ]; then
+            printf '%s' "$saved"
+            return 0
+        fi
+    fi
+    mkdir -p "${CFG_BASE}/vix"
+    chmod 700 "${CFG_BASE}/vix"
+    local base suffix generated
+    base="$(sanitize_slug "$(hostname -s 2>/dev/null || hostname)")"
+    suffix="$(od -An -tx1 -N4 /dev/urandom | tr -d ' \n')"
+    generated="${base:-host}-${suffix}"
+    printf '%s\n' "$generated" > "$id_file"
+    chmod 600 "$id_file"
+    printf '%s' "$generated"
+}
+
+resolve_profile() {
+    local explicit="${1:-}"
+    if [ -n "$explicit" ]; then
+        if [[ ! "$explicit" =~ ^[A-Za-z0-9_-]+$ ]]; then
+            echo "Error: invalid profile name '${explicit}'." >&2
+            exit 1
+        fi
+        printf '%s' "$explicit"
+        return 0
+    fi
+    local resolved_pwd resolved_auto
+    resolved_pwd="$(pwd -P)"
+    resolved_auto="${AUTO_DIR%/}"
+    if [ -d "$resolved_auto" ]; then
+        resolved_auto="$(cd -P "$resolved_auto" && pwd)"
+    fi
+    case "$resolved_pwd" in
+        "$resolved_auto"|"$resolved_auto"/*) printf '%s' "$AUTO_PROFILE" ;;
+        *) printf 'default' ;;
+    esac
+}
+
+resolve_project_slug() {
+    local top="" url=""
+    top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -n "$top" ]; then
+        url="$(git -C "$top" remote get-url origin 2>/dev/null || true)"
+    fi
+    if [ -n "$url" ]; then
+        # Strip protocol, credentials through the last '@' before '/', trailing slashes, then '.git'.
+        local cleaned slug
+        cleaned="$(printf '%s' "$url" | sed -E '
+            s|^[a-zA-Z0-9+.-]+://||;
+            s|^[^/]*@||;
+            s|/+$||;
+            s|\.git$||;
+            s|:[0-9]+/|/|;
+            s|:|/|
+        ')"
+        slug="$(sanitize_slug "$cleaned")"
+        if [ -n "$slug" ]; then
+            printf '%s' "$slug"
+            return 0
+        fi
+    fi
+    local base_dir="${top:-$(pwd -P)}"
+    local base hash
+    base="$(sanitize_slug "$(basename "$base_dir")")"
+    hash="$(printf '%s' "$base_dir" | cksum | awk '{print $1}')"
+    printf '%s-%s' "${base:-repo}" "$hash"
+}
+
+resolve_feature_slug() {
+    local explicit="${1:-}"
+    if [ -n "$explicit" ]; then
+        sanitize_slug "$explicit"
+        return 0
+    fi
+    local br=""
+    br="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    case "$br" in
+        ""|HEAD|main|master) printf '' ;;
+        *) sanitize_slug "$br" ;;
+    esac
+}
+
+compile_tier_unlocked() {
+    local tier_dir="$1" out_name="$2" label="$3"
+    local hosts_dir="${tier_dir}/hosts"
+    [ -d "$hosts_dir" ] || return 0
+    local host_files=()
+    local f
+    shopt -s nullglob
+    for f in "$hosts_dir"/*.md; do
+        [ -f "$f" ] && [ -s "$f" ] && host_files+=("$f")
+    done
+    shopt -u nullglob
+    [ "${#host_files[@]}" -gt 0 ] || return 0
+
+    local tmp="${tier_dir}/.${out_name}.tmp.$$"
+    : > "$tmp"
+    chmod 600 "$tmp"
+    printf '# vix Memory (%s)\n' "$label" >> "$tmp"
+    local hname
+    for f in "${host_files[@]}"; do
+        hname="$(basename "$f" .md)"
+        printf '\n## Host: %s\n\n' "$hname" >> "$tmp"
+        cat "$f" >> "$tmp"
+    done
+    mv -f "$tmp" "${tier_dir}/${out_name}"
+    chmod 600 "${tier_dir}/${out_name}"
+}
+
+compile_tier() {
+    local tier_dir="$1" out_name="$2" label="$3"
+    if command -v flock >/dev/null 2>&1; then
+        (flock 9; compile_tier_unlocked "$tier_dir" "$out_name" "$label") 9>"${tier_dir}/.mem.lock"
+    else
+        compile_tier_unlocked "$tier_dir" "$out_name" "$label"
+    fi
+}
+
+rebuild_all() {
+    [ -d "$MEM_ROOT" ] || return 0
+    local hdir parent pname
+    while IFS= read -r -d '' hdir; do
+        parent="$(dirname "$hdir")"
+        pname="$(basename "$(dirname "$parent")")"
+        if [ "$pname" = "features" ]; then
+            compile_tier "$parent" "FEATURE.md" "Feature: $(basename "$parent")"
+        else
+            compile_tier "$parent" "PROJECT.md" "Project: $(basename "$parent")"
+        fi
+    done < <(find "$MEM_ROOT" -type d -name hosts -print0)
+}
+
+find_tailscale() {
+    local ts_bin
+    ts_bin="$(command -v tailscale || true)"
+    if [ -z "$ts_bin" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
+        ts_bin="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    fi
+    printf '%s' "$ts_bin"
+}
+
+load_hub_exclusions() {
+    local env_file
+    for env_file in "${CFG_BASE}/vix/hub.env" "${CFG_BASE}/agent-ctl/hub.env"; do
+        [ -f "$env_file" ] || continue
+        (
+            GCP_VM_NAME="" HUB_SSH="" HUB_URL="" VIX_HUB_SSH="" AGENT_CTL_HUB_SSH=""
+            # shellcheck disable=SC1090,SC1091
+            source "$env_file"
+            local h
+            for h in "${GCP_VM_NAME:-}" "${HUB_SSH##*@}" "${VIX_HUB_SSH##*@}" "${AGENT_CTL_HUB_SSH##*@}"; do
+                [ -n "$h" ] && printf '%s\n' "$h"
+            done
+            if [ -n "${HUB_URL:-}" ]; then
+                h="${HUB_URL#*://}"
+                h="${h%%/*}"
+                [ -n "$h" ] && printf '%s\n' "$h"
+            fi
+        )
+    done | tr '[:upper:]' '[:lower:]' | sed 's/\.$//' | sort -u
+}
+
+is_hub_host() {
+    local lower_host="$1"
+    local short_host="${lower_host%%.*}"
+    case "$lower_host" in
+        agent-deck-hub*) return 0 ;;
+    esac
+    local excluded
+    while IFS= read -r excluded; do
+        [ -n "$excluded" ] || continue
+        if [ "$lower_host" = "$excluded" ] || [ "$short_host" = "${excluded%%.*}" ]; then
+            return 0
+        fi
+    done < <(load_hub_exclusions)
+    return 1
+}
+
+discover_peers() {
+    local ts_bin
+    ts_bin="$(find_tailscale)"
+    [ -n "$ts_bin" ] || { echo "Error: tailscale is required for peer discovery." >&2; return 1; }
+    command -v jq >/dev/null 2>&1 || { echo "Error: jq is required for peer discovery." >&2; return 1; }
+    local raw
+    raw="$("$ts_bin" status --json 2>/dev/null)" || { echo "Error: tailscale status failed." >&2; return 1; }
+    local candidates dns
+    candidates="$(printf '%s\n' "$raw" | jq -r '
+        (.Self.UserID // null) as $uid
+        | select($uid != null)
+        | .Peer // {}
+        | to_entries[].value
+        | select(
+            (.UserID // null) == $uid
+            and (.Online == true)
+            and (((.OS // "") | ascii_downcase) | IN("linux", "macos", "darwin"))
+            and (((.HostName // "") | ascii_downcase) | startswith("agent-deck-hub") | not)
+          )
+        | (.DNSName // "" | rtrimstr("."))
+        | select(. != "")
+    ')" || return 1
+    while IFS= read -r dns; do
+        [ -n "$dns" ] || continue
+        local lower_dns
+        lower_dns="$(printf '%s' "$dns" | tr '[:upper:]' '[:lower:]')"
+        if is_hub_host "$lower_dns"; then
+            continue
+        fi
+        printf '%s\n' "$dns"
+    done <<< "$candidates"
+}
+
+validate_peer() {
+    local target="$1"
+    if [[ ! "$target" =~ ^[A-Za-z0-9._-]+(@[A-Za-z0-9._-]+)?$ ]]; then
+        echo "Error: invalid peer target '${target}'." >&2
+        return 1
+    fi
+    local host_part="${target##*@}"
+    local lower_host
+    lower_host="$(printf '%s' "$host_part" | tr '[:upper:]' '[:lower:]')"
+    lower_host="${lower_host%.}"
+    if [[ "$lower_host" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+        echo "Error: refusing raw IP peer '${target}'; use Tailscale MagicDNS hostname so hub/user checks apply." >&2
+        return 1
+    fi
+    if is_hub_host "$lower_host"; then
+        echo "Error: refusing to sync private memory to cloud hub '${target}' (P2P user PCs only)." >&2
+        return 1
+    fi
+}
+
+cmd_add() {
+    local profile_arg="" use_feature=0 feature_arg="" note=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            -p|--profile) profile_arg="${2:?$1 requires a value}"; shift ;;
+            --feature)
+                use_feature=1
+                if [ "$#" -gt 2 ] && [[ "${2:-}" != -* ]]; then
+                    feature_arg="$2"
+                    shift
+                fi
+                ;;
+            --feature=*)
+                use_feature=1
+                feature_arg="${1#*=}"
+                ;;
+            -h|--help) usage; return 0 ;;
+            -*) echo "Unknown option: $1" >&2; return 1 ;;
+            *) note="${note:+${note} }$1" ;;
+        esac
+        shift
+    done
+    [ -n "$note" ] || { echo "Error: memory note cannot be empty." >&2; return 1; }
+    if grep -Eq "$SECRET_PATTERN" <<< "$note"; then
+        echo "Error: refusing to store potential secret or private key in memory." >&2
+        return 1
+    fi
+
+    local profile slug tier_dir out_name label hid
+    profile="$(resolve_profile "$profile_arg")" || return 1
+    slug="$(resolve_project_slug)" || return 1
+    hid="$(host_id)" || return 1
+
+    if [ "$use_feature" -eq 1 ]; then
+        local fslug
+        fslug="$(resolve_feature_slug "$feature_arg")"
+        if [ -z "$fslug" ]; then
+            if [ -n "$feature_arg" ]; then
+                echo "Error: invalid feature name '${feature_arg}'." >&2
+            else
+                echo "Error: on default branch; pass --feature <name> to write feature memory." >&2
+            fi
+            return 1
+        fi
+        tier_dir="${MEM_ROOT}/${profile}/${slug}/features/${fslug}"
+        out_name="FEATURE.md"
+        label="Feature: ${fslug}"
+    else
+        tier_dir="${MEM_ROOT}/${profile}/${slug}"
+        out_name="PROJECT.md"
+        label="Project: ${slug}"
+    fi
+
+    mkdir -p "$MEM_ROOT" "${tier_dir}/hosts"
+    chmod 700 "$MEM_ROOT" "$tier_dir" "${tier_dir}/hosts"
+
+    local hfile="${tier_dir}/hosts/${hid}.md"
+    local ts
+    ts="$(date -u +%Y-%m-%d\ %H:%MZ)"
+    _append_note() {
+        touch "$hfile"
+        chmod 600 "$hfile"
+        printf -- '- [%s] %s\n' "$ts" "$note" >> "$hfile"
+        compile_tier_unlocked "$tier_dir" "$out_name" "$label"
+    }
+    if command -v flock >/dev/null 2>&1; then
+        (flock 9; _append_note) 9>"${tier_dir}/.mem.lock"
+    else
+        _append_note
+    fi
+    echo "Saved note to ${tier_dir}/${out_name} (host: ${hid})"
+}
+
+cmd_paths() {
+    local profile_arg="" feature_only=0 feature_arg=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            -p|--profile) profile_arg="${2:?$1 requires a value}"; shift ;;
+            --feature)
+                feature_only=1
+                if [ "$#" -gt 1 ] && [[ "${2:-}" != -* ]]; then
+                    feature_arg="$2"
+                    shift
+                fi
+                ;;
+            --feature=*)
+                feature_only=1
+                feature_arg="${1#*=}"
+                ;;
+            -h|--help) usage; return 0 ;;
+            *) echo "Unknown option: $1" >&2; return 1 ;;
+        esac
+        shift
+    done
+    local profile slug proj_file fslug feat_file
+    profile="$(resolve_profile "$profile_arg")" || return 1
+    slug="$(resolve_project_slug)" || return 1
+    proj_file="${MEM_ROOT}/${profile}/${slug}/PROJECT.md"
+    if [ "$feature_only" -eq 0 ] && [ -s "$proj_file" ]; then
+        printf '%s\n' "$proj_file"
+    fi
+    fslug="$(resolve_feature_slug "$feature_arg")"
+    if [ -n "$fslug" ]; then
+        feat_file="${MEM_ROOT}/${profile}/${slug}/features/${fslug}/FEATURE.md"
+        [ -s "$feat_file" ] && printf '%s\n' "$feat_file"
+    fi
+    return 0
+}
+
+cmd_show() {
+    local paths_out
+    paths_out="$(cmd_paths "$@")" || return $?
+    local paths=()
+    local p
+    while IFS= read -r p; do
+        [ -n "$p" ] && paths+=("$p")
+    done <<< "$paths_out"
+    if [ "${#paths[@]}" -eq 0 ]; then
+        echo "(no memory recorded for this project)"
+        return 0
+    fi
+    for p in "${paths[@]}"; do
+        cat "$p"
+        printf '\n'
+    done
+}
+
+cmd_sync() {
+    local dry_run=0
+    local peers=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --peer) peers+=("${2:?--peer requires user@host or host}"); shift ;;
+            --dry-run) dry_run=1 ;;
+            -h|--help) usage; return 0 ;;
+            *) echo "Unknown option: $1" >&2; return 1 ;;
+        esac
+        shift
+    done
+
+    command -v rsync >/dev/null 2>&1 || { echo "Error: rsync is required for P2P memory sync." >&2; return 1; }
+
+    if [ "${#peers[@]}" -eq 0 ] && [ -n "${VIX_MEMORY_PEERS:-}" ]; then
+        local p
+        for p in $VIX_MEMORY_PEERS; do
+            peers+=("$p")
+        done
+    fi
+    if [ "${#peers[@]}" -eq 0 ]; then
+        local discovered p
+        discovered="$(discover_peers)" || return 1
+        while IFS= read -r p; do
+            [ -n "$p" ] && peers+=("${USER}@${p}")
+        done <<< "$discovered"
+    fi
+
+    if [ "${#peers[@]}" -eq 0 ]; then
+        echo "No online Tailscale PC peers discovered."
+        return 0
+    fi
+
+    local hid
+    hid="$(host_id)"
+    mkdir -p "$MEM_ROOT"
+    chmod 700 "$MEM_ROOT"
+
+    local peer synced=0 failed=0
+    local ssh_cmd="ssh -o BatchMode=yes -o ConnectTimeout=8"
+
+    local profile_filters=()
+    if [ -n "${VIX_MEMORY_SYNC_PROFILES:-}" ]; then
+        local prof
+        for prof in ${VIX_MEMORY_SYNC_PROFILES//,/ }; do
+            [ -n "$prof" ] && profile_filters+=("--include=/${prof}/")
+        done
+    fi
+
+    for peer in "${peers[@]}"; do
+        validate_peer "$peer" || return 1
+        if [ "$dry_run" -eq 1 ]; then
+            echo "DRY-RUN P2P sync: ${peer} (host_id=${hid}, root=${MEM_ROOT})"
+            continue
+        fi
+        # Resolve remote absolute memory path over SSH first (modern rsync escapes $ in remote paths).
+        local remote_mem
+        if ! remote_mem="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" \
+            'd="${XDG_DATA_HOME:-$HOME/.local/share}/vix/memory"; mkdir -p -m 700 "$d" && cd -P "$d" && pwd' 2>/dev/null)"; then
+            echo "warn: could not reach peer ${peer}; skipping" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+        remote_mem="${remote_mem%/}"
+        if [[ ! "$remote_mem" =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then
+            echo "warn: peer ${peer} returned unsafe remote memory path; skipping" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+
+        local pull_args=(-az --update --prune-empty-dirs "--chmod=D700,F600" "--exclude=hosts/${hid}.md")
+        local push_args=(-az --prune-empty-dirs "--chmod=D700,F600")
+        if [ "${#profile_filters[@]}" -gt 0 ]; then
+            pull_args+=("${profile_filters[@]}" "--exclude=/*/")
+            push_args+=("${profile_filters[@]}" "--exclude=/*/")
+        fi
+        pull_args+=(--include='*/' --include='hosts/' --include='hosts/*.md' --exclude='*' -e "$ssh_cmd")
+        push_args+=(--include='*/' --include='hosts/' "--include=hosts/${hid}.md" --exclude='*' -e "$ssh_cmd")
+
+        if ! rsync "${pull_args[@]}" "${peer}:${remote_mem}/" "${MEM_ROOT}/"; then
+            echo "warn: pull from ${peer} failed" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+        if ! rsync "${push_args[@]}" "${MEM_ROOT}/" "${peer}:${remote_mem}/"; then
+            echo "warn: push to ${peer} failed" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+        echo "Synced memory with ${peer}"
+        synced=$((synced + 1))
+    done
+
+    if [ "$dry_run" -eq 0 ]; then
+        rebuild_all
+        echo "P2P memory sync complete: ${synced} peer(s) synced, ${failed} skipped/failed."
+        [ "$synced" -gt 0 ] || [ "$failed" -eq 0 ]
+    fi
+}
+
+cmd_timer() {
+    local mode="$1"
+    local self_path
+    self_path="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+    if [ "$mode" = "enable" ]; then
+        if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+            local udir="$HOME/.config/systemd/user"
+            mkdir -p "$udir"
+            cat > "$udir/vix-memory-sync.service" <<EOF
+[Unit]
+Description=Pure P2P Tailscale memory sync for vix
+
+[Service]
+Type=oneshot
+ExecStart=${self_path} sync
+EOF
+            cat > "$udir/vix-memory-sync.timer" <<'EOF'
+[Unit]
+Description=Pure P2P Tailscale memory sync every 5 minutes
+
+[Timer]
+OnBootSec=2m
+OnUnitActiveSec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+            systemctl --user daemon-reload
+            systemctl --user enable --now vix-memory-sync.timer
+            echo "Enabled systemd user timer: vix-memory-sync.timer (pure P2P, every 5m)"
+        elif command -v crontab >/dev/null 2>&1; then
+            local marker="# vix-memory-sync"
+            local line="*/5 * * * * ${self_path} sync ${marker}"
+            (crontab -l 2>/dev/null | grep -vF "$marker" || true; echo "$line") | crontab -
+            echo "Enabled cron job: vix-memory-sync (pure P2P, every 5m)"
+        else
+            echo "Error: neither systemd user daemon nor crontab available." >&2
+            return 1
+        fi
+    else
+        if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+            systemctl --user disable --now vix-memory-sync.timer 2>/dev/null || true
+            rm -f "$HOME/.config/systemd/user/vix-memory-sync.timer" \
+                  "$HOME/.config/systemd/user/vix-memory-sync.service"
+            systemctl --user daemon-reload 2>/dev/null || true
+        fi
+        if command -v crontab >/dev/null 2>&1; then
+            (crontab -l 2>/dev/null | grep -vF "# vix-memory-sync" || true) | crontab - 2>/dev/null || true
+        fi
+        echo "Disabled vix P2P memory sync timer"
+    fi
+}
+
+sub="${1:-}"
+case "$sub" in
+    -h|--help|help|"") usage; [ -n "$sub" ] && exit 0 || exit 1 ;;
+    slug)         resolve_project_slug; printf '\n' ;;
+    host-id)      host_id; printf '\n' ;;
+    add)          shift; cmd_add "$@" ;;
+    paths)        shift; cmd_paths "$@" ;;
+    show)         shift; cmd_show "$@" ;;
+    peers)        discover_peers ;;
+    sync)         shift; cmd_sync "$@" ;;
+    rebuild)      rebuild_all ;;
+    enable-sync)  cmd_timer enable ;;
+    disable-sync) cmd_timer disable ;;
+    *)            echo "Unknown memory command: ${sub}" >&2; usage >&2; exit 1 ;;
+esac
