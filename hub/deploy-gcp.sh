@@ -473,9 +473,14 @@ fi
 
 restore_update_timer() {
     if [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
-        systemctl --user enable --now agent-deck-autoupdate.timer 2>/dev/null || true
-    elif [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
+        systemctl --user enable agent-deck-autoupdate.timer 2>/dev/null || true
+    else
+        systemctl --user disable agent-deck-autoupdate.timer 2>/dev/null || true
+    fi
+    if [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
         systemctl --user start agent-deck-autoupdate.timer 2>/dev/null || true
+    else
+        systemctl --user stop agent-deck-autoupdate.timer 2>/dev/null || true
     fi
 }
 
@@ -636,7 +641,6 @@ acquire_deploy_lock
 
 TIMER_WAS_ENABLED=0
 TIMER_WAS_ACTIVE=0
-TIMER_INSTALLED=0
 if systemctl --user is-enabled agent-deck-autoupdate.timer >/dev/null 2>&1; then
     TIMER_WAS_ENABLED=1
 fi
@@ -650,16 +654,20 @@ if [ "$USE_FORK_BIN" -eq 1 ]; then
         echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
     fi
 else
+    systemctl --user stop agent-deck-autoupdate.timer >/dev/null 2>&1 || true
     systemctl --user stop agent-deck-autoupdate.service >/dev/null 2>&1 || true
 fi
 
 restore_deploy_timer() {
     if [ "$TIMER_WAS_ENABLED" -eq 1 ]; then
-        systemctl --user enable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
-    elif [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
+        systemctl --user enable agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+    else
+        systemctl --user disable agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+    fi
+    if [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
         systemctl --user start agent-deck-autoupdate.timer >/dev/null 2>&1 || true
-    elif [ "$TIMER_INSTALLED" -eq 1 ]; then
-        systemctl --user disable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+    else
+        systemctl --user stop agent-deck-autoupdate.timer >/dev/null 2>&1 || true
     fi
 }
 
@@ -831,19 +839,6 @@ if [ "$unit_ok" -ne 1 ]; then
     exit 1
 fi
 
-if [ "$USE_FORK_BIN" -eq 0 ]; then
-    if toml_is_false updates auto_install "$CFG"; then
-        systemctl --user disable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
-        systemctl --user stop agent-deck-autoupdate.service >/dev/null 2>&1 || true
-        if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
-            echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
-        fi
-    else
-        "$CUR_BIN" update --install-timer >/dev/null 2>&1 || true
-        TIMER_INSTALLED=1
-    fi
-fi
-
 reload_ok=1
 systemctl --user daemon-reload >/dev/null || reload_ok=0
 if [ "$reload_ok" -eq 1 ]; then
@@ -871,6 +866,20 @@ fi
 
 rm -rf "$BACKUP_DIR"
 BACKUP_DIR=""
+if [ "$USE_FORK_BIN" -eq 0 ]; then
+    if toml_is_false updates auto_install "$CFG"; then
+        systemctl --user disable --now agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+        systemctl --user stop agent-deck-autoupdate.service >/dev/null 2>&1 || true
+        if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
+            echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
+        fi
+    else
+        "$CUR_BIN" update --install-timer >/dev/null 2>&1 || true
+        if [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
+            systemctl --user start agent-deck-autoupdate.timer >/dev/null 2>&1 || true
+        fi
+    fi
+fi
 sudo tailscale serve --bg 8420 >/dev/null
 exec 9>&-
 printf '%s\t%s\t%s\n' "$USER" "$TS_HOST" "$(cat "$HOME/.ssh/id_ed25519.pub")"

@@ -52,9 +52,9 @@ git -C "$HOME/personal/atpass" init -q -b main
 git -C "$HOME/personal/atpass" remote add origin "https://user:p@ssw0rd@git.example.com/Team/Repo.git"
 
 # 1. Slug normalization, collision resistance & profile auto-isolation (strips credentials including raw @, normalizes trailing /)
-app_slug="github.com-exampleorg-myapp-$(expected_hash "github.com/exampleorg/myapp")"
-corp_slug="git.internal.example-team-corpapp-$(expected_hash "git.internal.example/team/corpapp")"
-at_slug="git.example.com-team-repo-$(expected_hash "git.example.com/team/repo")"
+app_slug="github.com-exampleorg-myapp-$(expected_hash "github.com/ExampleOrg/MyApp")"
+corp_slug="git.internal.example-team-corpapp-$(expected_hash "git.internal.example/Team/CorpApp")"
+at_slug="git.example.com-team-repo-$(expected_hash "git.example.com/Team/Repo")"
 auth_fslug="feat-auth-flow-$(expected_hash "feat/auth-flow")"
 trail_fslug="trail-feat-$(expected_hash "trail-feat")"
 hosts_fslug="hosts-$(expected_hash "hosts")"
@@ -71,12 +71,21 @@ slug_at="$(cd "$HOME/personal/atpass" && "$MEM_BIN" slug)"
 assert_eq "$slug_at" "$at_slug" "slug must strip creds containing raw @"
 case "$slug_at" in *ssw0rd*|*user*) fail "slug leaked password containing @: $slug_at" ;; esac
 
-# SSH and HTTPS URLs (with creds and trailing slash) for the same repo MUST produce the exact same slug
-mkdir -p "$HOME/personal/app-https" "$HOME/personal/acme-a" "$HOME/personal/acme-b"
+# SSH and HTTPS URLs (with mixed-case host, creds, trailing slash) for the same repo MUST produce the exact same slug
+mkdir -p "$HOME/personal/app-https" "$HOME/personal/acme-a" "$HOME/personal/acme-b" "$HOME/personal/case-upper" "$HOME/personal/case-lower"
 git -C "$HOME/personal/app-https" init -q -b main
-git -C "$HOME/personal/app-https" remote add origin "https://user:pass@github.com/ExampleOrg/MyApp.git/"
+git -C "$HOME/personal/app-https" remote add origin "https://user:pass@GITHUB.COM/ExampleOrg/MyApp.git/"
 slug_https="$(cd "$HOME/personal/app-https" && "$MEM_BIN" slug)"
-assert_eq "$slug_https" "$slug_p" "SSH and HTTPS URLs for same repo must produce identical slug"
+assert_eq "$slug_https" "$slug_p" "SSH and HTTPS URLs for same repo (even mixed-case host) must produce identical slug"
+
+# Repos whose paths differ only in case (team/App vs team/app) MUST get distinct slugs & memory on case-sensitive Git servers
+git -C "$HOME/personal/case-upper" init -q -b main
+git -C "$HOME/personal/case-upper" remote add origin "git@git.example:team/App.git"
+git -C "$HOME/personal/case-lower" init -q -b main
+git -C "$HOME/personal/case-lower" remote add origin "git@git.example:team/app.git"
+slug_case_u="$(cd "$HOME/personal/case-upper" && "$MEM_BIN" slug)"
+slug_case_l="$(cd "$HOME/personal/case-lower" && "$MEM_BIN" slug)"
+[ "$slug_case_u" != "$slug_case_l" ] || fail "case-differing remote paths collided on slug: $slug_case_u"
 
 # Distinct repos whose sanitized paths collide (acme-team/app vs acme/team-app) MUST get distinct slugs & memory
 git -C "$HOME/personal/acme-a" init -q -b main
@@ -127,6 +136,31 @@ for stray in "$CONC_CFG/vix"/host-id.tmp.*; do
     [ ! -e "$stray" ] || fail "concurrent host-id left temp file behind: $stray"
 done
 
+# Concurrent host-id repair on an EMPTY or INVALID existing host-id file must still agree on one persisted ID
+for repair_case in empty invalid; do
+    REP_CFG="$TMP/repair-host-id-${repair_case}"
+    mkdir -p "$REP_CFG/vix"
+    if [ "$repair_case" = "empty" ]; then
+        : > "$REP_CFG/vix/host-id"
+    else
+        printf '..\n' > "$REP_CFG/vix/host-id"
+    fi
+    rep_pids=()
+    for i in 1 2 3 4 5 6 7 8; do
+        (XDG_CONFIG_HOME="$REP_CFG" "$MEM_BIN" host-id > "$TMP/rep-${repair_case}-${i}.out") &
+        rep_pids+=("$!")
+    done
+    for pid in "${rep_pids[@]}"; do
+        wait "$pid" || fail "concurrent host-id repair ($repair_case) failed"
+    done
+    rep_disk="$(tr -d '[:space:]' < "$REP_CFG/vix/host-id")"
+    [ -n "$rep_disk" ] && [ "$rep_disk" != ".." ] || fail "host-id repair ($repair_case) left invalid file: $rep_disk"
+    for i in 1 2 3 4 5 6 7 8; do
+        rep_got="$(tr -d '[:space:]' < "$TMP/rep-${repair_case}-${i}.out")"
+        assert_eq "$rep_got" "$rep_disk" "concurrent host-id repair ($repair_case) caller $i diverged"
+    done
+done
+
 # 2. Project-tier memory add & paths (stored under XDG_STATE_HOME so bootstrap updates never wipe it)
 (cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Use strict bash everywhere") >/dev/null
 proj_file="$XDG_STATE_HOME/vix/memory/default/${app_slug}/PROJECT.md"
@@ -169,6 +203,26 @@ grep -qF "Hyphen feature note" "$fx_hyphen_path" || fail "feat-x missing its own
 if grep -qF "Slash feature note" "$fx_hyphen_path"; then
     fail "feat/x note leaked into feat-x FEATURE.md"
 fi
+
+# Case-differing branches (feat/Auth vs feat/auth) MUST get distinct slugs & FEATURE.md files
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Upper Auth note" --feature feat/Auth) >/dev/null
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Lower auth note" --feature feat/auth) >/dev/null
+auth_upper_show="$(cd "$HOME/personal/app" && "$MEM_BIN" show --feature feat/Auth)"
+auth_lower_show="$(cd "$HOME/personal/app" && "$MEM_BIN" show --feature feat/auth)"
+grep -qF "Upper Auth note" <<<"$auth_upper_show" || fail "feat/Auth missing its own note"
+if grep -qF "Lower auth note" <<<"$auth_upper_show"; then
+    fail "feat/auth note leaked into feat/Auth FEATURE.md"
+fi
+grep -qF "Lower auth note" <<<"$auth_lower_show" || fail "feat/auth missing its own note"
+if grep -qF "Upper Auth note" <<<"$auth_lower_show"; then
+    fail "feat/Auth note leaked into feat/auth FEATURE.md"
+fi
+
+# Very long feature name (250 chars) must bound readable prefix so hashed dir never hits ENAMETOOLONG
+long_feat="feat/$(printf 'a%.0s' $(seq 1 245))"
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Long branch note" --feature "$long_feat") >/dev/null
+long_feat_show="$(cd "$HOME/personal/app" && "$MEM_BIN" show --feature "$long_feat")"
+grep -qF "Long branch note" <<<"$long_feat_show" || fail "long feature name note missing"
 
 # Trailing --feature <name> after the note AND --feature "note" -p <profile> both parse cleanly
 (cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Trailing flag note" --feature trail-feat) >/dev/null
@@ -714,6 +768,10 @@ cat > "$SYSD_BIN/systemctl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "SYSTEMCTL $*" >> "$TMP/timer.log"
+if [ "${FAKE_ENABLE_FAIL:-0}" = "1" ] && [ "${2:-}" = "enable" ]; then
+    echo "Failed to enable unit" >&2
+    exit 1
+fi
 exit 0
 EOF
 # Sentinel crontab stub: simulates normal 'no crontab for' on -l and fails test if disable-sync ever tries to mutate crontab
@@ -758,17 +816,23 @@ TMP="$TMP" PATH="$SYSD_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "disable-sync did not remove systemd timer"
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "disable-sync did not remove systemd service"
 
-# Custom XDG_CONFIG_HOME distinct from $HOME/.config must be honored for systemd user units
+# Custom XDG_CONFIG_HOME distinct from $HOME/.config must be honored and linked for systemd user units
 CUSTOM_CFG="$TMP/custom-xdg-cfg"
 mkdir -p "$CUSTOM_CFG/vix"
 printf 'VIX_MEMORY_SYNC_PROFILES="default"\n' > "$CUSTOM_CFG/vix/memory.env"
 chmod 600 "$CUSTOM_CFG/vix/memory.env"
+: > "$TMP/timer.log"
 TMP="$TMP" PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$CUSTOM_CFG" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null
 [ -f "$CUSTOM_CFG/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync did not honor custom XDG_CONFIG_HOME for systemd timer"
 [ -f "$CUSTOM_CFG/systemd/user/vix-memory-sync.service" ] || fail "enable-sync did not honor custom XDG_CONFIG_HOME for systemd service"
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync wrote systemd timer into HOME/.config instead of custom XDG_CONFIG_HOME"
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "enable-sync wrote systemd service into HOME/.config instead of custom XDG_CONFIG_HOME"
+grep -qF "SYSTEMCTL --user link ${CUSTOM_CFG}/systemd/user/vix-memory-sync.service ${CUSTOM_CFG}/systemd/user/vix-memory-sync.timer" "$TMP/timer.log" \
+    || fail "enable-sync did not link custom XDG_CONFIG_HOME units into systemd manager: $(cat "$TMP/timer.log")"
 grep -qF "XDG_CONFIG_HOME=${CUSTOM_CFG}" "$CUSTOM_CFG/systemd/user/vix-memory-sync.service" || fail "custom systemd service missing XDG_CONFIG_HOME"
+if TMP="$TMP" FAKE_ENABLE_FAIL=1 PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$CUSTOM_CFG" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null 2>&1; then
+    fail "enable-sync must fail closed when systemctl --user enable fails"
+fi
 TMP="$TMP" PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$CUSTOM_CFG" "$MEM_BIN" disable-sync >/dev/null
 [ ! -e "$CUSTOM_CFG/systemd/user/vix-memory-sync.timer" ] || fail "disable-sync did not remove systemd timer under custom XDG_CONFIG_HOME"
 [ ! -e "$CUSTOM_CFG/systemd/user/vix-memory-sync.service" ] || fail "disable-sync did not remove systemd service under custom XDG_CONFIG_HOME"

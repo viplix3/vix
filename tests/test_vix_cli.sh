@@ -661,7 +661,7 @@ git -C "$MEM_PROJ" init -q -b feat/mem-inject
 git -C "$MEM_PROJ" remote add origin "git@github.com:ExampleOrg/MemInject.git"
 (cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Project wide rule") >/dev/null
 (cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add --feature "Feature specific rule") >/dev/null
-mem_proj_slug="github.com-exampleorg-meminject-$(mem_short_hash "github.com/exampleorg/meminject")"
+mem_proj_slug="github.com-exampleorg-meminject-$(mem_short_hash "github.com/ExampleOrg/MemInject")"
 mem_feat_slug="feat-mem-inject-$(mem_short_hash "feat/mem-inject")"
 mem_feat_b_slug="feat-b-$(mem_short_hash "feat/b")"
 mem_proj_md="$XDG_STATE_HOME/vix/memory/default/${mem_proj_slug}/PROJECT.md"
@@ -718,7 +718,7 @@ git -C "$WORK_MEM_REPO" config user.email t@example.invalid
 git -C "$WORK_MEM_REPO" commit -q --allow-empty -m init
 git -C "$WORK_MEM_REPO" worktree add -q "$TMP/outside-auto-wt" -b wt-auto
 (cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Private team rule") >/dev/null
-team_proj_slug="git.internal.example-team-workmem-$(mem_short_hash "git.internal.example/team/workmem")"
+team_proj_slug="git.internal.example-team-workmem-$(mem_short_hash "git.internal.example/Team/WorkMem")"
 team_proj_md="$XDG_STATE_HOME/vix/memory/team/${team_proj_slug}/PROJECT.md"
 got="$(cd "$TMP/outside-auto-wt" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" claude --bg wt-task)"
 assert_line "$got" "ARGS=launch . -t wt-task -c claude --account team --auto-mode --instructions-file ${team_proj_md} " \

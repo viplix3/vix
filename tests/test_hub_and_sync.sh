@@ -526,36 +526,43 @@ fi
 grep -qF 'PREVIOUS_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "--update-binary did not roll back to previous binary after failed is-active"
 grep -qxF 'remote_control = false' "$cfg_vm" || fail "--update-binary did not roll back config.toml remote_control after failed is-active: $(cat "$cfg_vm")"
 grep -qxF 'auto_install = true' "$cfg_vm" || fail "--update-binary did not roll back config.toml auto_install after failed is-active: $(cat "$cfg_vm")"
-grep -qF "SYSTEMCTL --user enable --now agent-deck-autoupdate.timer" "$SC_LOG" \
-    || fail "--update-binary did not re-enable previously enabled autoupdate timer on rollback: $(cat "$SC_LOG")"
+# Enabled-but-stopped timer (ENABLED_RC=0, ACTIVE_RC=3) must be re-enabled WITHOUT starting it!
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "--update-binary did not restore enabled-but-stopped timer via enable: $(cat "$SC_LOG")"
+if grep -qE '^SYSTEMCTL --user (enable --now|start) agent-deck-autoupdate\.timer$' "$SC_LOG"; then
+    fail "--update-binary started a previously stopped timer on rollback: $(cat "$SC_LOG")"
+fi
 assert_no_staging_left
 
-# (iii-b) Non-zero restart exit status (EVEN when is-active returns 0 for old process!) must fail AND roll back binary, config.toml, AND timer!
+# (iii-b) Non-zero restart exit status (EVEN when is-active returns 0 for old process!) must fail AND roll back binary, config.toml, AND active timer!
 FAIL_RESTART_FLAG="$TMP/fail-restart-once"
 : > "$FAIL_RESTART_FLAG"
 : > "$SC_LOG"
-if FAIL_RESTART_ONCE_FILE="$FAIL_RESTART_FLAG" FAKE_TIMER_ENABLED_RC=0 FAKE_WEB_ACTIVE_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+if FAIL_RESTART_ONCE_FILE="$FAIL_RESTART_FLAG" FAKE_TIMER_ENABLED_RC=0 FAKE_TIMER_ACTIVE_RC=0 FAKE_WEB_ACTIVE_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
     PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null 2>&1; then
     fail "deploy-gcp.sh --update-binary must fail when systemctl restart exits non-zero even if is-active returns 0"
 fi
 grep -qF 'PREVIOUS_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "--update-binary did not roll back binary after restart failure"
 grep -qxF 'remote_control = false' "$cfg_vm" || fail "--update-binary did not roll back config.toml after restart failure: $(cat "$cfg_vm")"
 grep -qxF 'auto_install = true' "$cfg_vm" || fail "--update-binary did not roll back auto_install after restart failure: $(cat "$cfg_vm")"
-grep -qF "SYSTEMCTL --user enable --now agent-deck-autoupdate.timer" "$SC_LOG" \
-    || fail "--update-binary did not re-enable autoupdate timer after restart failure"
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "--update-binary did not re-enable active timer after restart failure: $(cat "$SC_LOG")"
+grep -qxF "SYSTEMCTL --user start agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "--update-binary did not restart previously active timer after restart failure: $(cat "$SC_LOG")"
 assert_no_staging_left
 
 # (iii-c) Invalid TOML in config.toml must fail closed on --update-binary without replacing binary or mutating config.toml
 printf '[web\nbroken = true\n' > "$cfg_vm"
 chmod 600 "$cfg_vm"
+cp "$cfg_vm" "$TMP/bad-cfg.orig"
 : > "$SC_LOG"
 if FAKE_TIMER_ENABLED_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
     PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null 2>&1; then
     fail "deploy-gcp.sh --update-binary must fail closed on invalid config.toml"
 fi
 grep -qF 'PREVIOUS_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "invalid config.toml replaced existing binary"
-grep -qF '[web' "$cfg_vm" || fail "invalid config.toml was clobbered instead of restored"
-grep -qF "SYSTEMCTL --user enable --now agent-deck-autoupdate.timer" "$SC_LOG" || fail "invalid config.toml did not restore timer state"
+cmp -s "$TMP/bad-cfg.orig" "$cfg_vm" || fail "invalid config.toml was mutated instead of preserved: $(cat "$cfg_vm")"
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" || fail "invalid config.toml did not restore timer enablement"
 assert_no_staging_left
 
 # (iv) Plain redeploy against an existing fork/customized VM: preserves quoted ["web"] + "remote_control" = false +
@@ -612,6 +619,8 @@ fi
 if grep -qF "AD_CALL update --install-timer" "$SC_LOG"; then
     fail "plain redeploy installed auto-update timer despite quoted auto_install = false"
 fi
+grep -qF "SYSTEMCTL --user stop agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "plain redeploy did not pause agent-deck-autoupdate.timer before modifying config/units: $(cat "$SC_LOG")"
 grep -qF "SYSTEMCTL --user restart agent-deck-web.service" "$SC_LOG" || fail "plain redeploy did not restart agent-deck-web.service"
 
 # (iv-b) Systemd ExecStart= quoted --stream-remotes "pc1, pc2" is preserved AND comment-only --stream-remotes is ignored
@@ -670,8 +679,11 @@ grep -qF '"remote_control" = false' "$cfg_vm" || fail "deploy --binary did not r
 grep -qxF 'auto_install = true' "$cfg_vm" || fail "deploy --binary did not roll back previous auto_install: $(cat "$cfg_vm")"
 grep -qF 'PREVIOUS_UNIT_MARKER' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" \
     || fail "deploy --binary did not roll back previous systemd unit: $(cat "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service")"
-grep -qF "SYSTEMCTL --user enable --now agent-deck-autoupdate.timer" "$SC_LOG" \
-    || fail "deploy --binary did not re-enable previously enabled autoupdate timer on rollback"
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "deploy --binary did not re-enable previously enabled autoupdate timer on rollback: $(cat "$SC_LOG")"
+if grep -qE '^SYSTEMCTL --user (enable --now|start) agent-deck-autoupdate\.timer$' "$SC_LOG"; then
+    fail "deploy --binary started a previously stopped timer on rollback: $(cat "$SC_LOG")"
+fi
 assert_no_staging_left
 
 # (v-b) Deploy with --binary on an existing VM succeeds: stops autoupdate timer & service BEFORE binary swap,
@@ -739,7 +751,7 @@ if FAKE_TIMER_ENABLED_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$FAILCP_STUB" 
 fi
 grep -qF 'KEEP_EXISTING_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "backup failure clobbered binary"
 grep -qxF 'remote_control = false' "$cfg_vm" || fail "backup failure clobbered config.toml"
-grep -qF "SYSTEMCTL --user enable --now agent-deck-autoupdate.timer" "$SC_LOG" \
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
     || fail "--update-binary did not re-enable autoupdate timer when backup cp failed: $(cat "$SC_LOG")"
 assert_no_staging_left
 
@@ -750,7 +762,7 @@ if FAKE_TIMER_ENABLED_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$FAILCP_STUB" 
 fi
 grep -qF 'KEEP_EXISTING_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "deploy --binary backup failure clobbered binary"
 grep -qxF 'remote_control = false' "$cfg_vm" || fail "deploy --binary backup failure clobbered config.toml"
-grep -qF "SYSTEMCTL --user enable --now agent-deck-autoupdate.timer" "$SC_LOG" \
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
     || fail "deploy --binary did not re-enable autoupdate timer when backup cp failed: $(cat "$SC_LOG")"
 assert_no_staging_left
 
@@ -798,3 +810,53 @@ grep -qF "SYSTEMCTL --user disable --now agent-deck-web.service" "$SC_LOG" \
     || fail "failed first deploy did not disable --now agent-deck-web.service before deleting unit: $(cat "$SC_LOG")"
 [ ! -e "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" ] \
     || fail "failed first deploy left newly created unit file behind"
+
+# (xi) Plain deploy rollback with disabled-but-active timer restores disable + start independently
+printf '[web]\nremote_control = false\n[updates]\nauto_install = true\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+: > "$SC_LOG"
+if FAKE_TIMER_ENABLED_RC=1 FAKE_TIMER_ACTIVE_RC=0 FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm >/dev/null 2>&1; then
+    fail "plain deploy must fail when web service is inactive"
+fi
+grep -qxF "SYSTEMCTL --user disable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "plain deploy rollback did not keep previously disabled timer disabled: $(cat "$SC_LOG")"
+grep -qxF "SYSTEMCTL --user start agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "plain deploy rollback did not restart previously active timer: $(cat "$SC_LOG")"
+if grep -qF "AD_CALL update --install-timer" "$SC_LOG"; then
+    fail "plain deploy ran --install-timer before web service verification committed: $(cat "$SC_LOG")"
+fi
+
+# (xii) Failure-injection: mkdir failing on systemd unit dir after binary swap rolls back binary, config, and timer
+FAILMKDIR_STUB="$TMP/failmkdir-stub"
+mkdir -p "$FAILMKDIR_STUB"
+cp "$EXEC_STUB"/* "$FAILMKDIR_STUB/"
+cat > "$FAILMKDIR_STUB/mkdir" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do
+    case "$a" in
+        */systemd/user*)
+            echo "mkdir: simulated permission denied" >&2
+            exit 1
+            ;;
+    esac
+done
+exec /bin/mkdir "$@"
+EOF
+chmod +x "$FAILMKDIR_STUB/mkdir"
+printf '#!/usr/bin/env bash\necho BEFORE_MKDIR_FAIL_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf '[web]\nremote_control = false\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+: > "$SC_LOG"
+if FAKE_TIMER_ENABLED_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$FAILMKDIR_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "deploy --binary must fail when systemd unit mkdir fails"
+fi
+grep -qF 'BEFORE_MKDIR_FAIL_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" \
+    || fail "mkdir failure after binary swap did not roll back binary"
+grep -qxF 'remote_control = false' "$cfg_vm" \
+    || fail "mkdir failure after binary swap did not roll back config.toml"
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "mkdir failure after binary swap did not restore timer enablement"
+assert_no_staging_left

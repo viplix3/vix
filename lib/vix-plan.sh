@@ -40,9 +40,14 @@ PLAN_FILE="${VIX_PLAN_FILE:-$(default_plan_file)}"
 PLAN_DIR="$(dirname "$PLAN_FILE")"
 TMP_FILE=""
 LOCK_DIR=""
+RECLAIM_DIR=""
 cleanup_plan() {
     [ -z "$TMP_FILE" ] || rm -f "$TMP_FILE"
-    [ -z "$LOCK_DIR" ] || rm -rf "$LOCK_DIR"
+    [ -z "$RECLAIM_DIR" ] || rmdir "$RECLAIM_DIR" 2>/dev/null || true
+    if [ -n "$LOCK_DIR" ]; then
+        rm -f "${LOCK_DIR}/pid" 2>/dev/null || true
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
+    fi
 }
 trap cleanup_plan EXIT
 
@@ -55,18 +60,22 @@ lock_plan() {
     fi
     local ldir="${PLAN_DIR}/.plan.lock.d"
     local reclaim="${PLAN_DIR}/.plan.reclaim.d"
-    local attempts=0 holder="" reclaimed=0
+    local attempts=0 holder="" holder2="" reclaimed=0
     while ! mkdir "$ldir" 2>/dev/null; do
-        # Serialize stale-lock checks through a separate atomic mkdir so two waiters
-        # cannot both read a dead PID and have the second delete the first's fresh lock.
+        # Serialize stale-lock checks through a separate atomic mkdir and re-verify
+        # the PID after kill -0 fails so a new writer's live lock is never deleted.
         if [ -f "${ldir}/pid" ] && mkdir "$reclaim" 2>/dev/null; then
+            RECLAIM_DIR="$reclaim"
             reclaimed=0
             holder="$(tr -d '[:space:]' 2>/dev/null < "${ldir}/pid" || true)"
             if [[ "$holder" =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
-                rm -rf "$ldir" 2>/dev/null || true
-                reclaimed=1
+                holder2="$(tr -d '[:space:]' 2>/dev/null < "${ldir}/pid" || true)"
+                if [ "$holder2" = "$holder" ] && rm -rf "$ldir" 2>/dev/null; then
+                    reclaimed=1
+                fi
             fi
             rmdir "$reclaim" 2>/dev/null || true
+            RECLAIM_DIR=""
             [ "$reclaimed" -eq 0 ] || continue
         fi
         attempts=$((attempts + 1))

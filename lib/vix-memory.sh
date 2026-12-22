@@ -72,13 +72,26 @@ short_hash() {
         h="$(printf '%s' "$1" | shasum -a 256 | awk '{print $1}')" || return 1
     elif command -v openssl >/dev/null 2>&1; then
         h="$(printf '%s' "$1" | openssl dgst -sha256 | awk '{print $NF}')" || return 1
+    elif command -v python3 >/dev/null 2>&1; then
+        h="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:8])' "$1")" || return 1
     else
-        local c
-        c="$(printf '%s' "$1" | cksum | awk '{print $1}')" || return 1
-        h="$(printf '%08x' "$c")" || return 1
+        echo "Error: sha256sum, shasum, openssl, or python3 is required for memory slug hashing." >&2
+        return 1
     fi
     [ -n "$h" ] || return 1
     printf '%s' "${h:0:8}" | tr '[:upper:]' '[:lower:]'
+}
+
+bound_slug_prefix() {
+    local s="$1"
+    if [ "${#s}" -gt 200 ]; then
+        s="${s:0:200}"
+        s="$(printf '%s' "$s" | sed -E 's/-+$//')"
+    fi
+    case "$s" in
+        .|..|"") printf '' ;;
+        *) printf '%s' "$s" ;;
+    esac
 }
 
 host_id() {
@@ -99,34 +112,27 @@ host_id() {
     fi
     mkdir -p "${CFG_BASE}/vix" || return 1
     chmod 700 "${CFG_BASE}/vix" || return 1
-    local base suffix generated tmp
-    base="$(sanitize_slug "$(hostname -s 2>/dev/null || hostname)")"
-    suffix="$(od -An -tx1 -N4 /dev/urandom | tr -d ' \n')" || return 1
-    generated="${base:-host}-${suffix}"
-    tmp="${id_file}.tmp.$$"
-    : > "$tmp" || return 1
-    chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
-    printf '%s\n' "$generated" > "$tmp" || { rm -f "$tmp"; return 1; }
-    ln "$tmp" "$id_file" 2>/dev/null || (set -C; printf '%s\n' "$generated" > "$id_file") 2>/dev/null || true
-    rm -f "$tmp"
-    chmod 600 "$id_file" 2>/dev/null || true
-    local tries=0
-    while [ -e "$id_file" ] && [ ! -s "$id_file" ] && [ "$tries" -lt 5 ]; do
-        sleep 0.02
-        tries=$((tries + 1))
-    done
-    if [ -s "$id_file" ]; then
-        saved="$(tr -d '[:space:]' 2>/dev/null < "$id_file" || true)"
-        if [[ "$saved" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$saved" != "." ] && [ "$saved" != ".." ]; then
-            printf '%s' "$saved"
-            return 0
+    _init_host_id() {
+        local cur="" base suffix generated tmp
+        if [ -s "$id_file" ]; then
+            cur="$(tr -d '[:space:]' 2>/dev/null < "$id_file" || true)"
+            if [[ "$cur" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$cur" != "." ] && [ "$cur" != ".." ]; then
+                printf '%s' "$cur"
+                return 0
+            fi
         fi
-    fi
-    : > "$tmp" || return 1
-    chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
-    printf '%s\n' "$generated" > "$tmp" || { rm -f "$tmp"; return 1; }
-    mv -f "$tmp" "$id_file" || { rm -f "$tmp"; return 1; }
-    printf '%s' "$generated"
+        base="$(sanitize_slug "$(hostname -s 2>/dev/null || hostname)")"
+        suffix="$(od -An -tx1 -N4 /dev/urandom | tr -d ' \n')" || return 1
+        generated="${base:-host}-${suffix}"
+        tmp="${id_file}.tmp.$$"
+        : > "$tmp" || return 1
+        chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+        printf '%s\n' "$generated" > "$tmp" || { rm -f "$tmp"; return 1; }
+        mv -f "$tmp" "$id_file" || { rm -f "$tmp"; return 1; }
+        chmod 600 "$id_file" 2>/dev/null || true
+        printf '%s' "$generated"
+    }
+    with_tier_lock "${CFG_BASE}/vix" _init_host_id
 }
 
 resolve_profile() {
@@ -166,7 +172,8 @@ resolve_project_slug() {
     fi
     if [ -n "$url" ]; then
         # Strip protocol, credentials through the last '@' before '/', trailing slashes, then '.git'.
-        local cleaned canonical slug hash
+        # Lowercase only the hostname so case-sensitive repository paths remain distinct.
+        local cleaned host_part canonical slug hash
         cleaned="$(printf '%s' "$url" | sed -E '
             s|^[a-zA-Z0-9+.-]+://||;
             s|^[^/]*@||;
@@ -175,11 +182,17 @@ resolve_project_slug() {
             s|:[0-9]+/|/|;
             s|:|/|
         ')" || return 1
-        canonical="$(printf '%s' "$cleaned" | tr '[:upper:]' '[:lower:]')" || return 1
+        if [[ "$cleaned" == */* ]]; then
+            host_part="$(printf '%s' "${cleaned%%/*}" | tr '[:upper:]' '[:lower:]')" || return 1
+            canonical="${host_part}/${cleaned#*/}"
+        else
+            canonical="$cleaned"
+        fi
         slug="$(sanitize_slug "$cleaned")"
         if [ -n "$slug" ]; then
+            slug="$(bound_slug_prefix "$slug")"
             hash="$(short_hash "$canonical")" || return 1
-            printf '%s-%s' "$slug" "$hash"
+            printf '%s-%s' "${slug:-repo}" "$hash"
             return 0
         fi
     fi
@@ -195,8 +208,8 @@ resolve_project_slug() {
         base_dir="$(pwd -P)"
     fi
     local base hash
-    base="$(sanitize_slug "$(basename "$base_dir")")"
-    hash="$(printf '%s' "$base_dir" | cksum | awk '{print $1}')"
+    base="$(bound_slug_prefix "$(sanitize_slug "$(basename "$base_dir")")")"
+    hash="$(short_hash "$base_dir")" || return 1
     printf '%s-%s' "${base:-repo}" "$hash"
 }
 
@@ -247,12 +260,12 @@ resolve_feature_slug() {
             *) raw="$br" ;;
         esac
     fi
-    local slug canonical hash
+    local slug hash
     slug="$(sanitize_slug "$raw")"
     [ -n "$slug" ] || { printf ''; return 0; }
-    canonical="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')" || return 1
-    hash="$(short_hash "$canonical")" || return 1
-    printf '%s-%s' "$slug" "$hash"
+    slug="$(bound_slug_prefix "$slug")"
+    hash="$(short_hash "$raw")" || return 1
+    printf '%s-%s' "${slug:-feat}" "$hash"
 }
 
 with_tier_lock() {
@@ -272,8 +285,7 @@ with_tier_lock() {
                 holder_pid="$(tr -d '[:space:]' 2>/dev/null < "${lock_dir}/pid" || true)"
                 if [[ "$holder_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$holder_pid" 2>/dev/null; then
                     holder_pid2="$(tr -d '[:space:]' 2>/dev/null < "${lock_dir}/pid" || true)"
-                    if [ "$holder_pid2" = "$holder_pid" ]; then
-                        rm -rf "$lock_dir" 2>/dev/null || true
+                    if [ "$holder_pid2" = "$holder_pid" ] && rm -rf "$lock_dir" 2>/dev/null; then
                         reclaimed=1
                     fi
                 fi
@@ -1111,8 +1123,7 @@ with_tier_lock() {
                     *)
                         if ! kill -0 "$_wtl_pid" 2>/dev/null; then
                             _wtl_pid2="$(tr -d '[:space:]' 2>/dev/null < "${_wtl_lock}/pid" || true)"
-                            if [ "$_wtl_pid2" = "$_wtl_pid" ]; then
-                                rm -rf "$_wtl_lock" 2>/dev/null || true
+                            if [ "$_wtl_pid2" = "$_wtl_pid" ] && rm -rf "$_wtl_lock" 2>/dev/null; then
                                 _wtl_reclaimed=1
                             fi
                         fi
@@ -1316,8 +1327,13 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
-            systemctl --user daemon-reload
-            systemctl --user enable --now vix-memory-sync.timer
+            local mgr_xdg=""
+            mgr_xdg="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^XDG_CONFIG_HOME=//p' | head -n 1 || true)"
+            if [ "${mgr_xdg:-$HOME/.config}" != "$CFG_BASE" ]; then
+                systemctl --user link "${udir}/vix-memory-sync.service" "${udir}/vix-memory-sync.timer" || return 1
+            fi
+            systemctl --user daemon-reload || return 1
+            systemctl --user enable --now vix-memory-sync.timer || return 1
             echo "Enabled systemd user timer: vix-memory-sync.timer (pure P2P, every 5m)"
         elif command -v crontab >/dev/null 2>&1; then
             local marker="# vix-memory-sync"
