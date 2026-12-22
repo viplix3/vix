@@ -1,24 +1,6 @@
 #!/usr/bin/env bash
 # vix — multi-agent, multi-PC launcher and verification CLI for Antigravity (agy),
-# Claude Code (personal + work profiles), and Codex over agent-deck.
-#
-# Usage:
-#   vix                             Open agent-deck TUI
-#   vix agy [--bg] [title]          Start & attach Antigravity (agy) session in $PWD
-#   vix claude [--bg] [title]       Auto-pick work profile under $VIX_WORK_DIR, else personal
-#   vix work [--bg] [title]         Start & attach work Claude Code profile
-#   vix personal [--bg] [title]     Start & attach personal Claude Code profile
-#   vix codex [--bg] [title]        Start & attach Codex
-#   vix verify [args...]            Run repo verification harness (./checks/run.sh)
-#   vix token                       Print this PC's Tailscale web URL and bearer token
-#   vix hub-token [--hub user@host] Print the cloud hub's web URL and bearer token over SSH
-#   vix --version | version         Print installed vix version
-#   vix <agent-deck subcmd>         Pass through (e.g. vix ls, vix attach <id>, vix rm <id>)
-#
-# Optional env overrides (loaded from ~/.config/vix/config.env, with legacy
-# fallback to ~/.config/agent-ctl/config.env):
-#   VIX_WORK_DIR      Path prefix that auto-selects the work Claude profile (default: $HOME/dev/work)
-#   VIX_WORK_ACCOUNT  agent-deck account slot for work Claude (default: work)
+# Claude Code, and Codex over agent-deck. Run `vix --help` for usage.
 set -euo pipefail
 
 CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -27,8 +9,70 @@ CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
 
-WORK_DIR="${VIX_WORK_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
-WORK_ACCOUNT="${VIX_WORK_ACCOUNT:-${AGENT_CTL_WORK_ACCOUNT:-work}}"
+# VIX_WORK_* and AGENT_CTL_WORK_* are the legacy names for the same settings.
+AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${VIX_WORK_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}}"
+AUTO_PROFILE="${VIX_AUTO_PROFILE:-${VIX_WORK_ACCOUNT:-${AGENT_CTL_WORK_ACCOUNT:-work}}}"
+
+usage() {
+    cat <<'EOF'
+Usage:
+  vix                                                    Open agent-deck TUI
+  vix <tool> [-p <profile>] [-g <group>] [--bg] [title]  Start & attach a session in $PWD
+  vix <tool> ls [--json]                                 List that tool's sessions
+  vix <tool> attach <name>                               Attach to a session
+  vix <tool> rm [--force] <name>                         Remove a session
+  vix verify [args...]                                   Run the repo's ./checks/run.sh
+  vix token                                              Print this PC's web URL and token
+  vix hub-token [--hub user@host]                        Print the cloud hub's web URL and token
+  vix --version                                          Print installed vix version
+  vix <agent-deck subcommand>                            Pass through (e.g. vix ls, vix rm <name>)
+
+Tools: agy (antigravity), claude, codex
+
+Options:
+  -p, --profile, --account <profile>  Profile from ~/.config/agent-deck/config.toml
+  -g, --group <group>                 Session group
+      --parent <id>                   Parent session
+      --bg                            Start without attaching
+  Other flags are forwarded to agent-deck.
+
+Settings (~/.config/vix/config.env):
+  VIX_AUTO_PROFILE_DIR  Directory where `vix claude` auto-selects a profile (default: ~/dev/work)
+  VIX_AUTO_PROFILE      Profile selected there (default: work)
+EOF
+}
+
+# list_tool_sessions <tool label> <agent-deck tool name> [--json]
+list_tool_sessions() {
+    local label="$1" tool="$2" json=0 sessions
+    shift 2
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --json) json=1 ;;
+            *) echo "Unknown option: $1 (usage: vix ${label} ls [--json])" >&2; return 1 ;;
+        esac
+        shift
+    done
+    command -v jq >/dev/null 2>&1 || { echo "Error: jq is required to list sessions." >&2; return 1; }
+    sessions="$(agent-deck list --json | jq --arg tool "$tool" 'map(select(.tool == $tool))')" || return 1
+    if [ "$json" -eq 1 ]; then
+        printf '%s\n' "$sessions"
+    elif [ "$sessions" = "[]" ]; then
+        echo "(no ${label} sessions)"
+    else
+        printf '%s\n' "$sessions" | jq -r '
+            ["TITLE", "STATUS", "GROUP", "ACCOUNT", "PATH"],
+            (.[] | [.title, .status, .group, .account, .path] | map(if (. // "") == "" then "-" else . end))
+            | @tsv' | awk -F '\t' '
+            { for (i = 1; i <= NF; i++) { cell[NR, i] = $i; if (length($i) > width[i]) width[i] = length($i) } }
+            END {
+                for (r = 1; r <= NR; r++) {
+                    for (i = 1; i < 5; i++) printf "%-" width[i] "s  ", cell[r, i]
+                    print cell[r, 5]
+                }
+            }'
+    fi
+}
 
 resolve_self_dir() {
     local src="${BASH_SOURCE[0]}"
@@ -68,7 +112,9 @@ discover_hub_host() {
 
 sub="$1"
 case "$sub" in
-    agy|antigravity|claude|work|personal|codex) shift ;;
+    -h|--help|help) usage; exit 0 ;;
+    agy|antigravity) tool=antigravity; shift ;;
+    claude|codex) tool="$sub"; shift ;;
     attach) shift; exec agent-deck session attach "$@" ;;
     -V|--version|version)
         self_dir="$(resolve_self_dir)"
@@ -145,8 +191,15 @@ case "$sub" in
     *)      exec agent-deck "$@" ;;
 esac
 
+case "${1:-}" in
+    ls|list)   shift; list_tool_sessions "$sub" "$tool" "$@"; exit 0 ;;
+    attach)    shift; exec agent-deck session attach "$@" ;;
+    rm|remove) shift; exec agent-deck remove "$@" ;;
+esac
+
 bg=0
 title=""
+profile_set=0
 has_title_flag=0
 extra=()
 while [ "$#" -gt 0 ]; do
@@ -161,12 +214,34 @@ while [ "$#" -gt 0 ]; do
             has_title_flag=1
             extra+=("$1")
             ;;
-        -g|--group|-p|--parent|-w|--worktree|-c|--cmd|-m|--message|--message-file|--model|--effort|--account|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--ssh|--extra-arg)
+        -p|--profile|--account)
+            profile_set=1
+            extra+=(--account "${2:?$1 requires a value}")
+            shift
+            ;;
+        -p=*|--profile=*|--account=*)
+            profile="${1#*=}"
+            profile_set=1
+            extra+=(--account "${profile:?${1%%=*} requires a value}")
+            ;;
+        -g|--group|--parent|-w|--worktree|-c|--cmd|-m|--message|--message-file|--model|--effort|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--ssh|--extra-arg)
             extra+=("$1" "${2:?$1 requires a value}")
             shift
             ;;
         -*)   extra+=("$1") ;;
-        *)    if [ -z "$title" ] && [ "$has_title_flag" -eq 0 ]; then title="$1"; else extra+=("$1"); fi ;;
+        *)
+            if [ -z "$title" ] && [ "$has_title_flag" -eq 0 ]; then
+                case "$1" in
+                    ls|list|attach|rm|remove)
+                        echo "Error: '$1' must come right after 'vix ${sub}' (or use -t '$1' to name a session that)." >&2
+                        exit 1
+                        ;;
+                esac
+                title="$1"
+            else
+                extra+=("$1")
+            fi
+            ;;
     esac
     shift
 done
@@ -174,31 +249,23 @@ done
 args=(.)
 [ -n "$title" ] && args+=(-t "$title")
 
-case "$sub" in
-    agy|antigravity) args+=(-c antigravity) ;;
-    work)            args+=(-c claude --account "$WORK_ACCOUNT" --auto-mode) ;;
-    personal)
-        unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
-        args+=(-c claude --auto-mode)
-        ;;
-    claude)
+args+=(-c "$tool")
+
+if [ "$tool" = claude ]; then
+    # An inherited config dir would override the profile agent-deck resolves.
+    unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
+    if [ "$profile_set" -eq 0 ]; then
         resolved_pwd="$(pwd -P)"
-        resolved_work="${WORK_DIR%/}"
-        if [ -d "$resolved_work" ]; then
-            resolved_work="$(cd -P "$resolved_work" && pwd)"
+        resolved_auto="${AUTO_DIR%/}"
+        if [ -d "$resolved_auto" ]; then
+            resolved_auto="$(cd -P "$resolved_auto" && pwd)"
         fi
         case "$resolved_pwd" in
-            "$resolved_work"|"$resolved_work"/*)
-                args+=(-c claude --account "$WORK_ACCOUNT" --auto-mode)
-                ;;
-            *)
-                unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
-                args+=(-c claude --auto-mode)
-                ;;
+            "$resolved_auto"|"$resolved_auto"/*) args+=(--account "$AUTO_PROFILE") ;;
         esac
-        ;;
-    codex)           args+=(-c codex) ;;
-esac
+    fi
+    args+=(--auto-mode)
+fi
 
 [ "${#extra[@]}" -gt 0 ] && args+=("${extra[@]}")
 
