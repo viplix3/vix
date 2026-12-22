@@ -112,10 +112,10 @@ install_claude_tool_guard_hook() {
               | map(select((.hooks | length) > 0)))
             + [{"matcher": "Bash", "hooks": [{"type": "command", "command": $cmd}]}]
           )
-    ' "$dst" > "$tmp"; then
+    ' "$dst" > "$tmp" 2>/dev/null; then
         rm -f "$tmp"
-        echo "  warn: failed to update PreToolUse tool-guard hook in $dst" >&2
-        return 1
+        echo "  warn: skipping PreToolUse tool-guard hook for unexpected JSON shape in $dst" >&2
+        return 0
     fi
     mv -f "$tmp" "$dst"
     echo "  registered PreToolUse tool-guard hook -> $dst"

@@ -32,15 +32,15 @@ find_hooks_dir() {
 global_path() { git config --global --path --get core.hooksPath || true; }
 
 install_repo() {
-    local hook dest bak gpath
+    local hook dest bak custom_path
     find_hooks_dir || die "not inside a git repository"
     if [ "$HOOKS_DIR" = "$HOOKS_SRC" ]; then
         echo "Already active through core.hooksPath: $HOOKS_SRC"
         return 0
     fi
-    gpath="$(global_path)"
-    if [ -n "$gpath" ] && [ "$gpath" != "$HOOKS_SRC" ]; then
-        die "global core.hooksPath is set to '$gpath'; refusing --repo install into a shared hooks directory (unset core.hooksPath or use --global --force)"
+    custom_path="$(git config --path --get core.hooksPath 2>/dev/null || true)"
+    if [ -n "$custom_path" ] && [ "$custom_path" != "$HOOKS_SRC" ]; then
+        die "core.hooksPath is set to '$custom_path'; refusing --repo install into a custom hooks directory (unset core.hooksPath or use --global --force)"
     fi
     mkdir -p "$HOOKS_DIR"
     for hook in "${HOOKS[@]}"; do

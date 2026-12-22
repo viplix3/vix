@@ -261,6 +261,11 @@ blocked $'git push \\\n  origin main'
 blocked $'cat <<EOF > f\nbody\nEOF\ngit push origin main'
 blocked $'cat <<"E F" > f\nbody\nE F\ngit push origin main'
 blocked "timeout -s KILL 30 git push origin main"
+blocked "sudo -n git push origin main"
+blocked "sudo -k git push origin main"
+blocked "git push --all origin"
+blocked "git push --mirror origin"
+blocked "git push origin refs/heads/*:refs/heads/*"
 blocked "eval 'git push origin main'"
 
 while IFS= read -r c; do allowed "$c"; done <<'EOF'
@@ -397,6 +402,9 @@ run "$INSTALLER" uninstall --global; expect 0 "uninstall leaves foreign value"
 run "$INSTALLER" install --global --force; expect 0 "global --force"
 [ "$(git config --global core.hooksPath)" = "$SRC" ] || fail "--force did not set core.hooksPath"
 git config --global --unset core.hooksPath
+git config --local core.hooksPath "$TMP/local-hooks"
+run "$INSTALLER" install --repo; expect 1 "must refuse --repo when local core.hooksPath is set"
+git config --local --unset core.hooksPath
 
 cd "$TMP/norepo"
 run "$INSTALLER" install; expect 1 "outside a repository"

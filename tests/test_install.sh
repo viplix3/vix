@@ -98,12 +98,14 @@ jq -e --arg h "$HOME" '.statusLine.command | contains($h)' "$HOME/.claude/settin
 jq -e '([.hooks.PreToolUse[].hooks[].command] | map(select(contains("agent-deck hook-handler"))) | length) == 1' "$HOME/.claude/settings.json" >/dev/null || fail "install.sh clobbered existing agent-deck PreToolUse hook"
 jq -e --arg h "$HOME" '([.hooks.PreToolUse[].hooks[].command] | map(select(. == ("bash \"" + $h + "/.local/bin/vix-tool-guard\""))) | length) == 1' "$HOME/.claude/settings.json" >/dev/null || fail "install.sh did not idempotently register quoted vix-tool-guard PreToolUse hook"
 
-# 7b. Invalid standalone work settings.json must warn and not abort install or leave .tmp files
-printf '{not valid json' > "$HOME/.claude-bad-work-settings.json"
+# 7b. Invalid or unexpected-shape standalone work settings.json must warn and not abort install or leave .tmp files
 mkdir -p "$HOME/.claude-bad-work"
-mv "$HOME/.claude-bad-work-settings.json" "$HOME/.claude-bad-work/settings.json"
+printf '{not valid json' > "$HOME/.claude-bad-work/settings.json"
 "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$HOME/.claude-bad-work" >/dev/null 2>&1 || fail "install.sh aborted on invalid standalone work settings.json"
 [ -z "$(find "$HOME/.claude-bad-work" -name 'settings.json.tmp.*')" ] || fail "install.sh left tmp file behind on invalid work settings.json"
+printf '{"hooks":[]}\n' > "$HOME/.claude-bad-work/settings.json"
+"$REPO_DIR/install.sh" --no-plugins --work-config-dir "$HOME/.claude-bad-work" >/dev/null 2>&1 || fail "install.sh aborted on unexpected-shape work settings.json"
+[ -z "$(find "$HOME/.claude-bad-work" -name 'settings.json.tmp.*')" ] || fail "install.sh left tmp file behind on unexpected-shape work settings.json"
 
 # 8. install.sh honors CLAUDE_WORK_CONFIG_DIR from ~/.config/vix/config.env when --work-config-dir is omitted.
 printf 'CLAUDE_WORK_CONFIG_DIR="%s"\n' "$HOME/.claude-env-work" > "$XDG_CONFIG_HOME/vix/config.env"

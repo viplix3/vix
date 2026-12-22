@@ -150,7 +150,10 @@ function check(words,   a, k, i, j, w, rest, remote, dest) {
         while (i < k && a[i + 1] ~ /^(-.*|[0-9.]+[smhd]?)$/) {
             i++
             if (w == "command" && a[i] ~ /^-[vV]/) return
-            if (a[i] ~ /^(-u|-s|-k|-n|-g|-C|--signal|--kill-after|--user)$/) i++
+            if (w == "env" && a[i] ~ /^(-u|-C|--unset|--chdir)$/) i++
+            else if (w == "timeout" && a[i] ~ /^(-s|-k|--signal|--kill-after)$/) i++
+            else if (w == "nice" && a[i] ~ /^(-n|--adjustment)$/) i++
+            else if (w == "sudo" && a[i] ~ /^(-u|-g|-C|--user|--group)$/) i++
         }
     }
     if (i > k) return
@@ -174,12 +177,13 @@ function check(words,   a, k, i, j, w, rest, remote, dest) {
         for (i++; i <= k; i++) {
             if (a[i] ~ /^--repo=/) { remote = 1; continue }
             if (a[i] == "--repo") { remote = 1; i++; continue }
+            if (a[i] ~ /^(--all|--branches|--mirror)$/) { print "push"; continue }
             if (a[i] ~ /^(-o|--push-option|--receive-pack|--exec)$/) { i++; continue }
             if (a[i] ~ /^-/) continue
             if (!remote) { remote = 1; continue }
             dest = a[i]
             sub(/^[+]/, "", dest); sub(/^.*:/, "", dest); sub(/^(refs\/)?heads\//, "", dest)
-            if (dest == "main" || dest == "master") print "push"
+            if (dest == "main" || dest == "master" || dest ~ /\*/) print "push"
         }
     }
 }
