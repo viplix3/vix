@@ -10,86 +10,29 @@ description: >-
 
 # Fleet Dispatch (Multi-PC Parallel Coordination)
 
-Coordinate work across multiple machines registered on your `agent-deck` hub so heavy tasks (simulations, test suites, builds, batch analyses) finish faster in parallel, with every worker visible live on your phone/web hub.
+Coordinate parallel runs across online PCs registered on your `agent-deck` hub over Tailscale using the deterministic `vix fleet` CLI.
 
-## 1. Discover Online PCs & Capacity
-
-Load hub config (`HUB_SSH` from `~/.config/vix/hub.env` with legacy fallback `~/.config/agent-ctl/hub.env`, or `$VIX_HUB_SSH`):
+## 1. Check Online PCs (`vix fleet status`)
 
 ```bash
-CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
-if [ -f "${CFG_BASE}/vix/hub.env" ]; then
-    # shellcheck disable=SC1090,SC1091
-    source "${CFG_BASE}/vix/hub.env"
-elif [ -f "${CFG_BASE}/agent-ctl/hub.env" ]; then
-    # shellcheck disable=SC1090,SC1091
-    source "${CFG_BASE}/agent-ctl/hub.env"
-fi
-HUB_SSH="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:?Set HUB_SSH or run join-hub.sh / hub/deploy-gcp.sh}}}"
-
-# List registered PCs and check who is online
-ssh "$HUB_SSH" '~/.local/bin/agent-deck remote list'
+vix fleet status          # reads ~/.config/vix/hub.env or auto-discovers Tailscale hub
+vix fleet status --json   # machine-readable peer table
 ```
 
-Before assigning shards, check each candidate PC's resources and prerequisites (CPU cores, RAM, GPU, Docker images, datasets, and repo checkout path):
+## 2. Run Exact-SHA Work Across Online PCs (`vix fleet run`)
+
+`vix fleet run` deterministically:
+- Verifies `HEAD` is pushed to `origin` (unless `--allow-unpushed` is passed).
+- Probes registered PCs for live SSH reachability (skipping offline PCs).
+- Creates a clean temporary detached git worktree at the exact `HEAD` SHA on each target PC (never touching its active checkout) and removes it on exit.
+- Runs `--cmd` across all target PCs in parallel, prints a unified pass/fail summary table, and exits non-zero if any PC failed.
 
 ```bash
-ssh "$HUB_SSH" '~/.local/bin/agent-deck remote <pc> status --json'
+# Run across all reachable PCs (tracked on vix plan)
+vix fleet run --cmd "./tests/run.sh" --step 2
+
+# Target specific PCs or dry-run first
+vix fleet run --pc desktop --pc laptop --cmd "pytest -q" --dry-run
 ```
 
-- Weight shard sizes by machine capacity (e.g., give a desktop workstation more simulation/test shards than a laptop).
-- Skip any PC that is offline or missing required local datasets/Docker images; report why it was skipped.
-
-## 2. Synchronize Exact Code State First
-
-Never run distributed tests or edits on mismatched commits:
-
-1. Ensure local changes are committed to a branch (e.g., `wip/<task>`) and pushed to the shared git remote, and capture the exact SHA (`git rev-parse HEAD`).
-2. Have each remote shard fetch and check out that exact SHA; use a **dedicated git worktree** (`-w fleet-<shard> -b`) if the remote PC already has an active checkout or uncommitted edits.
-
-## 3. Choose the Right Account Profile (Guardrail)
-
-- Inside `$VIX_AUTO_PROFILE_DIR` (default `~/dev/work`) or any proprietary/work repository: **always pass `--account work`** for Claude workers. Never route proprietary repos to `--account personal`.
-- Outside work repos: default to `--account personal` unless the user specifies otherwise.
-
-## 4. Launch Independent Shards in Parallel
-
-Split the workload into **disjoint shards** (e.g., test-list slices, parameter sweeps, independent modules) with explicit completion criteria and a structured summary output (JSON or markdown table).
-
-- **Local PC shard:**
-  ```bash
-  agent-deck launch . -c claude --account work --auto-mode --trust-folder \
-    -t "fleet-<task>-local" \
-    -m "<shard scope, exact commit SHA, commands to run, and structured result format>"
-  ```
-- **Remote PC shard(s) via the hub** (use `-c antigravity`, `-c claude`, or `-c codex` as appropriate):
-  ```bash
-  ssh "$HUB_SSH" "~/.local/bin/agent-deck remote <pc> launch <remote-repo-path> \
-    -c claude --account work --auto-mode --trust-folder \
-    -t 'fleet-<task>-<pc>' \
-    -m '<fetch/checkout exact SHA, shard scope, commands to run, and structured result format>'"
-  ```
-
-## 5. Monitor, Handle Drops, & Collect Results
-
-Poll status across local and remote shards until none remain `"running"`:
-
-```bash
-# Local shard
-agent-deck session show "fleet-<task>-local" --json | jq -r '.status'
-
-# Remote shard via hub
-ssh "$HUB_SSH" '~/.local/bin/agent-deck remote <pc> show "fleet-<task>-<pc>" --json' | jq -r '.status'
-```
-
-- If a remote PC goes offline mid-run (SSH/poll error), do not hang indefinitely: note the dropped shard and either re-assign it to an online PC or report it to the user.
-- Once finished, fetch each shard's output:
-  ```bash
-  agent-deck session output "fleet-<task>-local" --json
-  ssh "$HUB_SSH" '~/.local/bin/agent-deck remote <pc> output "fleet-<task>-<pc>" --json'
-  ```
-
-## 6. Aggregate & Clean Up
-
-1. Combine all shard outputs into **one unified report** (overall pass/fail table, per-PC timings, failures/anomalies, and any branches/artifacts pushed by remote shards).
-2. Stop temporary shard sessions when finished (`agent-deck session stop ...` / `remote <pc> session stop ...`) unless the user asked to keep them open for inspection.
+For long-running interactive agent shards visible on the phone/web hub, launch per-PC `agent-deck` sessions via the hub with `-c claude --account <profile>` (enforcing `$VIX_AUTO_PROFILE_DIR` work-profile guardrails) and aggregate results once every shard reaches `waiting` or `idle`.

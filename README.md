@@ -112,13 +112,19 @@ vix token                     # Print this PC's Tailscale web URL + bearer token
 vix hub-token                 # Print the cloud hub's web URL + bearer token (over SSH)
 vix --version                 # Print installed vix version
 vix ls                        # List sessions across all tools
+vix plan init "Ship v2"       # Track multi-step subagent progress live (vix plan show|watch)
+vix dispatch claude -w feat/x -t w1 -m "..." --step 1 --wait
+vix review                    # Run read-only cross-model /vix-verify (writes .git/vix-reviewed-sha)
+vix fleet status              # Check online PCs registered on your hub
+vix update                    # Update vix (git sync or latest release)
 vix --help                    # Show usage
 ```
 
 ## Verification-first orchestration (`/vix` & `/vix-verify`)
 
-- **`/vix` (Orchestrator, active by default via `rules/AGENTS.md`):** On non-trivial features, refactors, and bugfixes, automatically decomposes independent work into worktree-isolated subagents across `agy`, `claude`, `codex`, and remote PCs (`fleet-dispatch`), enforcing strict **TDD (Red → Green → Refactor)** and a mandatory **Empirical Proof Block** on every handback.
-- **`/vix-verify` (Independent Verifier):** Strictly read-only, cross-model verification pass auditing diff scope, TDD coverage, real proof output, edge cases, and security hygiene (`PASS` / `CHANGES_REQUIRED`).
+- **`vix plan` / `vix dispatch` (`/vix`, active by default via `rules/AGENTS.md`):** Deterministically tracks multi-step workflows in a shared live tree board (`vix plan show` / `vix plan watch` + compact status bar badge) and launches nested, worktree-isolated workers (`--parent`, `$VIX_AUTO_PROFILE_DIR` routing guardrail, TDD + Empirical Proof contract enforced in code).
+- **`vix review` (`/vix-verify`):** Strictly read-only, cross-model verification pass auto-selecting the opposite CLI (`agy` <-> `claude`), enforcing `$VIX_AUTO_PROFILE_DIR` work routing, exiting `0` only on explicit `VERDICT: PASS`, and recording `.git/vix-reviewed-sha`.
+- **`vix fleet` (`/fleet-dispatch`):** Runs exact-SHA commands across online Tailscale PCs in temporary detached worktrees with a unified pass/fail summary.
 - **Strike-2 Rule (`checks/`):** Any mistake seen twice graduates into an executable deterministic check with positive & negative TDD tests (repo-specific mistakes in that code repo's checks/CI/tests; universal cross-repo rules under `checks/rules/` in `vix`, enforced automatically by `vix verify` and CI).
 
 ## Architecture
@@ -133,7 +139,7 @@ Phone PWA / Browser
 
 ## What's included
 
-- **`bin/vix`:** single short launcher for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix account add|ls`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
+- **`bin/vix` & `lib/vix-*.sh`:** single short CLI for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix account add|ls`, `vix plan`, `vix dispatch`, `vix review`, `vix fleet`, `vix update`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
 - **`bin/claude-personal` & `bin/claude-work`:** `CLAUDE_CONFIG_DIR` wrappers kept for existing scripts and cross-agent handoffs.
 - **`rules/AGENTS.md`:** generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
 - **`skills/shared/vix` & `skills/shared/vix-verify`:** Orchestrator & read-only cross-model Verifier skills installed across `agy`, Claude Code, and Codex (`~/.agents/skills`).

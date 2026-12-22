@@ -11,86 +11,58 @@ description: >-
 
 # `vix` Orchestrator
 
-Coordinate implementation across subscriptions (`agy`, `claude-personal`, `claude-work`, `codex`) and remote PCs (`fleet-dispatch`) so nothing ships without TDD, empirical proof, and an independent verifier pass.
+Coordinate work deterministically with `vix plan`, `vix dispatch`, `vix review`, and `vix fleet` so guardrails, parent nesting, TDD contracts, and cross-model verification are enforced in code instead of prose.
 
-## 1. Decompose & Route
+## 1. Decompose & Track Progress (`vix plan`)
 
-1. **Define done up front:** State acceptance criteria and the exact verification command (`vix verify` or repo test suite) before touching code.
-2. **Choose execution shape:**
-   - Small/coupled change -> 1 worker directly in the feature branch.
-   - 2+ independent modules/files -> parallel workers in isolated git worktrees (`vix <tool> --bg --parent <id> -w <branch> -b ...`) with **disjoint file ownership**.
-   - Heavy tests/simulations/builds -> shard across online PCs via `fleet-dispatch`.
-3. **Subscription routing guardrail:**
-   - Inside `$VIX_AUTO_PROFILE_DIR` (default `~/dev/work`) or any proprietary repo -> **only `claude-work` (`--account work`), `agy`, or `codex`**. Never send proprietary code to `claude-personal`.
-   - Personal / public repos -> `agy`, `claude-personal`, or `codex`.
-
-## 2. Worker Contract (Include in Every Worker Prompt)
-
-Every worker launched via `agent-deck launch` or subagent MUST follow:
-
-1. **Strict TDD (Red -> Green -> Refactor):**
-   - Write or update failing test(s) first and run them to confirm **Red**.
-   - Write the minimum implementation to pass (**Green**).
-   - Refactor only while green; do not touch unrelated code.
-2. **Deterministic verification:** Run `vix verify` (or the repo's test + lint suite) before handing back.
-3. **Mandatory Empirical Proof Block** in the handback:
-   ```markdown
-   ### Empirical Proof
-   - **Red:** `<exact test command>` -> `<observed failure summary>`
-   - **Green:** `<exact test / verify command>` -> `<observed pass output + counts>`
-   - **Behavioral check:** `<real CLI/runtime command>` -> `<observed output>`
-   - **Files changed:** `<git diff --stat>`
-   - **Not verified / risks:** `<explicit gaps>`
+1. Define acceptance criteria and exact verification command (`vix verify` or repo test suite) up front.
+2. Initialize a live workflow board (shared across worktrees and visible in status bars / `vix plan watch`):
+   ```bash
+   vix plan init "<goal>"
+   vix plan add "<step 1>" --brief "<what this slice owns>"
+   vix plan add "<step 2>" --brief "<what follows next>"
+   vix plan show
    ```
-   Reject any worker handback that lacks real command output or relies solely on mocks/typechecks.
+3. Choose execution shape:
+   - Small/coupled change -> 1 agent directly in the feature branch.
+   - 2+ independent slices -> parallel worktree workers via `vix dispatch` with **disjoint file ownership**.
+   - Heavy tests/simulations/builds -> shard across online Tailscale PCs via `vix fleet run`.
 
-## 3. Dispatching Workers via `agent-deck`
+## 2. Dispatch Nested Worktree Workers (`vix dispatch`)
+
+`vix dispatch` deterministically enforces:
+- `$VIX_AUTO_PROFILE_DIR` routing (refuses `-p personal` for Claude inside work repos; defaults to `$VIX_AUTO_PROFILE`).
+- Automatic parent linking (`AGENTDECK_INSTANCE_ID` -> `--parent`, nesting workers under this session in `agent-deck`).
+- Anti-recursion worker contract header (TDD Red -> Green -> Refactor + mandatory Empirical Proof Block).
+- Optional live plan tracking (`--step <id>`) and fail-closed waiting (`--wait`).
 
 ```bash
-# Resolve current agent-deck session so spawned workers nest under this parent
-parent_id="${AGENTDECK_INSTANCE_ID:-$(agent-deck session show --json 2>/dev/null | jq -r '.id // empty' || true)}"
-parent_args=()
-[ -n "$parent_id" ] && parent_args=(--parent "$parent_id")
-
-# Example: launch a worktree-isolated worker nested under the parent session
-vix claude --bg -p <profile> --trust-folder \
-  ${parent_args[@]+"${parent_args[@]}"} \
-  -w "feat/<slice>" -b \
-  -t "vix-<slice>" \
-  -m "You are a dispatched worker; do not run /vix or spawn sub-workers. <task, owned files, TDD requirement, and required Empirical Proof Block>"
-
-# Wait until worker returns to idle ("waiting"); fail closed on errors or unexpected states
-while true; do
-  status="$(agent-deck session show "vix-<slice>" --json | jq -er '.status')" || exit 1
-  case "$status" in
-    running|starting) sleep 2 ;;
-    waiting) break ;;
-    *) echo "Unexpected worker status: $status" >&2; exit 1 ;;
-  esac
-done
-agent-deck session output "vix-<slice>" --json
+vix dispatch claude -w "feat/<slice>" -t "vix-<slice>" \
+  --step 1 --brief "<short summary>" \
+  -m "<task, owned files, and exact verification command>" \
+  --wait
 ```
 
-Use `vix agy --bg`, `vix claude --bg -p <profile>`, or `vix codex --bg` (all forward `--parent`, `-w`, `-b`, `-t`, `--trust-folder`, and `-m` to `agent-deck launch`). For non-worktree child sessions that should also inherit the parent's group, add `--inherit-group`.
+Use `agy` or `codex` in place of `claude`, or `--message-file <path>` for long prompts.
 
-## 4. Independent Verifier Gate (`/vix-verify`)
+## 3. Independent Cross-Model Verification (`vix review`)
 
-Before merging or declaring the task done:
+Before merging or claiming completion:
+1. Run `vix verify` (or the repo's full test + lint suite).
+2. Run deterministic cross-model `/vix-verify` (auto-picks opposite CLI, forces read-only plan mode, enforces `$VIX_AUTO_PROFILE_DIR` routing, writes `.git/vix-reviewed-sha` on `PASS`):
+   ```bash
+   vix review --step <id> --note "<empirical proof summary>"
+   ```
+3. If `vix review` exits non-zero (`CHANGES_REQUIRED`): fix every `BLOCKER` and valid `MAJOR` finding (regression tests first), re-run `vix verify`, and re-run `vix review` until `PASS`.
 
-1. Run `vix verify` (if the repo has `checks/run.sh`) plus any task-specific tests.
-2. Invoke `/vix-verify` on a **different model/agent** than the implementer (e.g., `agy` implements -> `claude-personal`/`claude-work` verifies; Claude implements -> `agy` verifies), strictly read-only.
-3. If the verifier returns `VERDICT: CHANGES_REQUIRED`:
-   - Fix every `BLOCKER` and valid `MAJOR` finding (adding regression tests first).
-   - Re-run `vix verify` and re-run `/vix-verify` until `VERDICT: PASS`.
-
-## 5. Strike-2 Escalation
+## 4. Strike-2 Escalation
 
 Before closing the task, check `checks/repeat-mistakes.md` (if present):
 - **Strike 1:** Record the mistake class in the Strike-1 Watchlist.
-- **Strike 2:** Add an executable deterministic check plus positive & negative TDD tests proving it catches the failure: repo-specific mistakes go into that code repo's own checks/CI/tests; universal cross-repo workflow or hygiene mistakes go into `vix` (`checks/rules/NN-<slug>.sh`) and move to Graduated Deterministic Checks.
+- **Strike 2:** Add an executable deterministic check plus positive & negative TDD tests: repo-specific mistakes go into that code repo's own checks/CI/tests; universal cross-repo workflow or hygiene mistakes go into `vix` (`checks/rules/NN-<slug>.sh`).
 
-## 6. Integrate & Clean Up
+## 5. Integrate & Clean Up
 
-1. Integrate worker branches in clean, logical commits (follow the repo's `Co-Authored-By` rule and never push directly to protected `main`).
+1. Integrate worker branches in clean, logical commits (follow the repo's `Co-Authored-By` policy; never push directly to `main`).
 2. Remove temporary worktrees and stop finished temporary worker sessions (`agent-deck session stop ...`).
-3. Present the unified Empirical Proof Block and `/vix-verify` verdict to the user.
+3. Present the unified Empirical Proof Block and `vix review` verdict to the user.

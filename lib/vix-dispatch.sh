@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Launch one worktree-isolated worker for the /vix workflow, with the profile guardrail,
+# parent linking and worker contract enforced here instead of left to the prompt.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VIX="${VIX_BIN:-$SCRIPT_DIR/../bin/vix}"
+PLAN="$SCRIPT_DIR/vix-plan.sh"
+CONTRACT='You are a dispatched worker; do not run /vix or spawn sub-workers. Follow strict TDD (Red -> Green -> Refactor) and return an Empirical Proof Block.'
+
+# Same config files and precedence as bin/vix.
+CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
+# shellcheck disable=SC1090,SC1091
+[ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
+AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
+AUTO_PROFILE="${VIX_AUTO_PROFILE:-${AGENT_CTL_WORK_ACCOUNT:-work}}"
+
+usage() {
+    cat <<'EOF'
+Usage: vix-dispatch.sh <claude|agy|antigravity|codex> -w <branch> -t <title>
+                       (-m <msg> | --message-file <file>) [options]
+
+Launch a background worker in its own git worktree on a new branch.
+
+Options:
+  -w <branch>            New branch (and worktree) for the worker
+  -t <title>             Session title
+  -m <msg>               Task for the worker
+  --message-file <file>  Read the task from a file
+  -p <profile>           Account profile (Claude in the auto-profile directory: defaults to its profile)
+  -g <group>             Session group
+  --allow-personal       Permit `claude -p personal` inside the auto-profile directory
+  --no-parent            Do not nest the worker under the current session
+  --step <id>            Track this vix-plan step
+  --brief <text>         Brief recorded with --step
+  --wait                 Wait for the worker to go idle, then print its output
+  --poll <sec>           Seconds between --wait checks (default: 2)
+  --dry-run              Print the launch command without running it
+  -h, --help             Show this help
+EOF
+}
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+tool="" branch="" title="" msg="" msg_file="" profile="" group="" brief="" step=""
+wait_done=0 poll=2 allow_personal=0 no_parent=0 dry_run=0
+
+case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+    claude|agy|antigravity|codex) tool="$1"; shift ;;
+    *) die "first argument must be a tool (claude, agy, antigravity or codex), got '${1:-}'." ;;
+esac
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -w|-t|-m|--message-file|-p|-g|--brief|--step|--poll)
+            [ -n "${2:-}" ] || die "$1 requires a value."
+            case "$1" in
+                -w) branch="$2" ;;
+                -t) title="$2" ;;
+                -m) msg="$2" ;;
+                --message-file) msg_file="$2" ;;
+                -p) profile="$2" ;;
+                -g) group="$2" ;;
+                --brief) brief="$2" ;;
+                --step) step="$2" ;;
+                --poll) poll="$2" ;;
+            esac
+            shift
+            ;;
+        --wait) wait_done=1 ;;
+        --allow-personal) allow_personal=1 ;;
+        --no-parent) no_parent=1 ;;
+        --dry-run) dry_run=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown option: $1" ;;
+    esac
+    shift
+done
+
+[ -n "$branch" ] || die "-w <branch> is required."
+[ -n "$title" ] || die "-t <title> is required."
+case "$branch" in -*) die "invalid branch name: '$branch'." ;; esac
+git check-ref-format "refs/heads/$branch" || die "invalid branch name: '$branch'."
+case "$title" in
+    -*|*[[:cntrl:]]*) die "invalid title: '$title' (no leading '-' or control characters)." ;;
+    *[![:space:]]*) ;;
+    *) die "invalid title: it is blank." ;;
+esac
+case "$profile" in -*) die "invalid profile: '$profile'." ;; esac
+case "$group" in -*) die "invalid group: '$group'." ;; esac
+case "$step" in -*) die "invalid step: '$step'." ;; esac
+[[ "$poll" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--poll must be a number of seconds, got '$poll'."
+
+[ -z "$msg" ] || [ -z "$msg_file" ] || die "pass either -m or --message-file, not both."
+if [ -n "$msg_file" ]; then
+    [ -f "$msg_file" ] && [ -r "$msg_file" ] || die "cannot read message file: $msg_file"
+    msg="$(cat "$msg_file")"
+fi
+case "$msg" in
+    *[![:space:]]*) ;;
+    *) die "a non-empty message is required (-m <msg> or --message-file <file>)." ;;
+esac
+
+if [ "$tool" = claude ]; then
+    here="$(pwd -P)"
+    root="" common_dir=""
+    if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
+        root="$(cd -P "$top" && pwd)"
+        common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+    fi
+    auto="${AUTO_DIR%/}"
+    [ -d "$auto" ] && auto="$(cd -P "$auto" && pwd)"
+    in_work=0
+    for path in "$here" "$root" "$common_dir"; do
+        case "$path" in
+            "$auto"|"$auto"/*) [ -z "$path" ] || in_work=1 ;;
+        esac
+    done
+    if [ "$in_work" -eq 1 ]; then
+        if [ "$profile" = personal ] && [ "$allow_personal" -eq 0 ]; then
+            die "refusing the personal Claude profile inside $auto; use -p $AUTO_PROFILE, or --allow-personal to override."
+        fi
+        profile="${profile:-$AUTO_PROFILE}"
+    fi
+fi
+
+args=("$tool" --bg)
+[ -n "$profile" ] && args+=(-p "$profile")
+[ -n "$group" ] && args+=(-g "$group")
+if [ "$no_parent" -eq 1 ]; then
+    # agent-deck links a parent by itself unless told not to.
+    args+=(--no-parent)
+else
+    parent_id="${AGENTDECK_INSTANCE_ID:-}"
+    [ -n "$parent_id" ] || parent_id="$(agent-deck session show --json 2>/dev/null | jq -r '.id // empty' || true)"
+    [ -n "$parent_id" ] && args+=(--parent "$parent_id")
+fi
+args+=(--trust-folder --assert-done -w "$branch" -b -t "$title" -m "${CONTRACT}"$'\n\n'"${msg}")
+
+if [ "$dry_run" -eq 1 ]; then
+    printf '%q ' "$VIX" "${args[@]}"
+    printf '\n'
+    exit 0
+fi
+
+if [ -n "$step" ] && [ ! -x "$PLAN" ]; then
+    echo "Warning: $PLAN not found; step $step is not tracked." >&2
+    step=""
+fi
+
+# Record the step as failed (when tracked), then exit.
+fail_step() {
+    if [ -n "$step" ]; then
+        "$PLAN" fail "$step" >&2 || echo "Warning: could not mark step $step as failed." >&2
+    fi
+    die "$*"
+}
+
+if [ -n "$step" ]; then
+    plan_args=(start "$step" --agent "${tool}${profile:+/$profile}" --branch "$branch" --session "$title")
+    [ -n "$brief" ] && plan_args+=(--brief "$brief")
+    "$PLAN" "${plan_args[@]}" || die "vix-plan.sh could not start step $step; nothing was launched."
+fi
+
+"$VIX" "${args[@]}" || fail_step "launch of '$title' failed."
+
+[ "$wait_done" -eq 1 ] || exit 0
+
+while true; do
+    status="$(agent-deck session show "$title" --json | jq -er '.status')" \
+        || fail_step "could not read the status of '$title'."
+    case "$status" in
+        running|starting) sleep "$poll" ;;
+        waiting|idle) break ;;
+        *) fail_step "unexpected status of '$title': $status" ;;
+    esac
+done
+output="$(agent-deck session output "$title" --json)" || fail_step "could not read the output of '$title'."
+printf '%s\n' "$output"
+# Waiting/idle alone does not prove completion; require the last non-blank line
+# of the decoded output content to start with the explicit completion sentinel.
+content="$(jq -er '.content | if type == "string" then . else error("non-string content") end' <<<"$output")" \
+    || fail_step "could not parse output content of '$title'."
+last_line="$(printf '%s\n' "$content" | tr -d '\r' | awk 'NF { line = $0 } END { print line }')"
+case "$last_line" in
+    "===AGENTDECK_DONE=== status=fail"|"===AGENTDECK_DONE=== status=fail "*) fail_step "worker '$title' reported status=fail." ;;
+    "===AGENTDECK_DONE=== status=ok"|"===AGENTDECK_DONE=== status=ok "*) ;;
+    *) fail_step "worker '$title' stopped without completion sentinel (===AGENTDECK_DONE=== status=ok)." ;;
+esac
+if [ -n "$step" ]; then
+    "$PLAN" "done" "$step" || die "could not mark step $step as done."
+fi

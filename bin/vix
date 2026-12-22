@@ -23,11 +23,16 @@ Usage:
   vix <tool> rm [--force] <name>                         Remove a session
   vix account add <name> [tools...] [--dir <path>]       Add profile slots to agent-deck config
   vix account ls                                         List configured profile slots
+  vix plan <init|add|start|done|fail|show|watch|clear>   Live multi-step workflow status board
+  vix dispatch <tool> -w <branch> -t <title> -m <msg>    Launch nested worktree worker
+  vix review [--by claude|agy] [--base <ref>]            Run read-only cross-model /vix-verify
+  vix fleet <status|run> [options]                       Run command across online Tailscale PCs
+  vix update [--no-plugins]                              Update vix (git sync or latest release)
   vix verify [args...]                                   Run the repo's ./checks/run.sh
   vix token                                              Print this PC's web URL and token
   vix hub-token [--hub user@host]                        Print the cloud hub's web URL and token
   vix --version                                          Print installed vix version
-  vix <agent-deck subcommand>                            Pass through (e.g. vix ls, vix rm <name>)
+  vix <agent-deck subcommand>                            Pass through (use `agent-deck fleet|update` directly)
 
 Tools: agy (antigravity), claude, codex
 
@@ -541,6 +546,74 @@ case "$sub" in
     claude|codex) tool="$sub"; shift ;;
     attach) shift; exec agent-deck session attach "$@" ;;
     account) shift; manage_accounts "$@"; exit $? ;;
+    plan|review|dispatch|fleet)
+        self_dir="$(resolve_self_dir)"
+        helper="${self_dir}/../lib/vix-${sub}.sh"
+        [ -x "$helper" ] || { echo "Error: helper not found or not executable: ${helper}" >&2; exit 1; }
+        shift
+        exec "$helper" "$@"
+        ;;
+    update)
+        shift
+        case "${1:-}" in
+            -h|--help)
+                cat <<'EOF'
+Usage: vix update [--no-plugins | <install.sh / bootstrap.sh options>]
+
+Update vix in place:
+  - Git checkout: requires a clean working tree on 'main', fast-forwards from origin/main,
+    then runs install.sh (--no-plugins by default).
+  - Release install: fetches latest bootstrap.sh and updates the current install directory.
+EOF
+                exit 0
+                ;;
+        esac
+        self_dir="$(resolve_self_dir)"
+        repo_dir="$(cd -P "${self_dir}/.." && pwd)"
+        if [ -e "${repo_dir}/.git" ]; then
+            branch="$(git -C "$repo_dir" symbolic-ref --short HEAD 2>/dev/null || true)"
+            if [ "$branch" != "main" ]; then
+                echo "Error: cannot update git checkout on branch '${branch:-detached}' (switch to main first)." >&2
+                exit 1
+            fi
+            if [ -n "$(git -C "$repo_dir" status --porcelain)" ]; then
+                echo "Error: working tree in ${repo_dir} is dirty; commit or stash changes before updating." >&2
+                exit 1
+            fi
+            git -C "$repo_dir" fetch --quiet origin main
+            local_head="$(git -C "$repo_dir" rev-parse HEAD)"
+            remote_head="$(git -C "$repo_dir" rev-parse origin/main)"
+            if [ "$local_head" != "$remote_head" ]; then
+                if ! git -C "$repo_dir" merge --ff-only --quiet origin/main; then
+                    echo "Error: local main (${local_head:0:7}) diverged from origin/main (${remote_head:0:7}); sync manually." >&2
+                    exit 1
+                fi
+                new_head="$(git -C "$repo_dir" rev-parse HEAD)"
+                if [ "$new_head" != "$local_head" ]; then
+                    echo "Updated ${repo_dir} to $(git -C "$repo_dir" rev-parse --short HEAD)."
+                else
+                    echo "Already up to date (local main is ahead at $(git -C "$repo_dir" rev-parse --short HEAD))."
+                fi
+            else
+                echo "Already up to date ($(git -C "$repo_dir" rev-parse --short HEAD))."
+            fi
+            if [ "$#" -gt 0 ]; then
+                exec "${repo_dir}/install.sh" "$@"
+            else
+                exec "${repo_dir}/install.sh" --no-plugins
+            fi
+        fi
+        command -v curl >/dev/null 2>&1 || { echo "Error: curl is required to update a release install." >&2; exit 1; }
+        tmp_bs="$(mktemp)"
+        trap 'rm -f "$tmp_bs"' EXIT
+        curl -fsSL "https://github.com/${VIX_REPO:-viplix3/vix}/releases/latest/download/bootstrap.sh" -o "$tmp_bs"
+        if [ "$#" -gt 0 ]; then
+            bash "$tmp_bs" --dir "$repo_dir" "$@"
+        else
+            bash "$tmp_bs" --dir "$repo_dir"
+        fi
+        exit $?
+        ;;
     -V|--version|version)
         self_dir="$(resolve_self_dir)"
         ver_file="${self_dir}/../VERSION"
