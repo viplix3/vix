@@ -163,6 +163,7 @@ VIX_DIR="${VIX_HOME:-$HOME/.local/share/vix}"      # or ~/vix for a git checkout
 vix hub-token                                       # Print hub web token from any joined PC
 "$VIX_DIR/hub/deploy-gcp.sh" --token                # Print hub web token via gcloud
 "$VIX_DIR/hub/deploy-gcp.sh" --rotate-token         # Rotate token blind (invalidates old token)
+"$VIX_DIR/hub/deploy-gcp.sh" --update-binary <bin>  # Upload fork binary, enable remote_control, pause auto-update
 "$VIX_DIR/hub/deploy-gcp.sh" --remove-pc <name>     # Remove a PC from hub + --stream-remotes
 "$VIX_DIR/hub/deploy-gcp.sh" --destroy              # Delete the GCP VM
 ```
@@ -170,5 +171,5 @@ vix hub-token                                       # Print hub web token from a
 ## Security notes
 
 - **No secrets in git:** OAuth tokens, `.credentials.json`, `~/.claude.json`, `~/.config/vix/hub.env`, and `web-default-token` are never committed and are scanned by `checks/rules/02-no-secrets.sh` in CI.
-- **Zero public web ports:** `deploy-gcp.sh` leaves GCP HTTP/HTTPS firewall tags off and serves `agent-deck-web` strictly over private Tailscale Serve (`127.0.0.1:8420`). Never enable Tailscale Funnel.
+- **Zero public web ports:** `deploy-gcp.sh` leaves GCP HTTP/HTTPS firewall tags off and serves `agent-deck-web` strictly over private Tailscale Serve (`127.0.0.1:8420`). Never enable Tailscale Funnel. Fresh hub deploys set `[web] remote_control = true` by default (enabling remote session control and SSH terminals on builds that support it); set `remote_control = false` in `~/.config/agent-deck/config.toml` to keep remote sessions read-only (preserved across plain redeploys).
 - **Hub stays stateless:** No source repositories or AI credentials need to live on the GCP VM; all code executes locally on your workstations over SSH.
