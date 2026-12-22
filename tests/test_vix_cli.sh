@@ -5,6 +5,11 @@ set -euo pipefail
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 VIX_BIN="$REPO_DIR/bin/vix"
 
+# Isolate from caller environment overrides
+unset VIX_WORK_DIR VIX_WORK_ACCOUNT AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
+      VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
+      CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

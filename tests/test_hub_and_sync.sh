@@ -5,6 +5,12 @@ set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
+# Isolate tests from any caller environment overrides
+unset HUB_SSH HUB_URL HUB_PUBKEY VIX_HUB_SSH VIX_HUB_PUBKEY VIX_HUB_USER \
+      AGENT_CTL_HUB_SSH AGENT_CTL_HUB_PUBKEY GCP_PROJECT GCP_ZONE GCP_VM_NAME \
+      CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR VIX_WORK_DIR VIX_WORK_ACCOUNT \
+      AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -95,10 +101,28 @@ if HOME="$HOME_NOHUB" XDG_CONFIG_HOME="$HOME_NOHUB/.config" PATH="$STUB_BIN:$PAT
     "$REPO_DIR/join-hub.sh" >/dev/null 2>&1; then
     fail "join-hub.sh must fail when no hub is configured or discoverable"
 fi
-# Rejects unsafe remote machine name with metacharacters
+# Rejects unsafe remote machine name with metacharacters OR newlines
 if HOME="$HOME_JOIN" XDG_CONFIG_HOME="$HOME_JOIN/.config" PATH="$STUB_BIN:$PATH" \
     "$REPO_DIR/join-hub.sh" 'bad;name' >/dev/null 2>&1; then
     fail "join-hub.sh must reject machine names with shell metacharacters"
+fi
+if HOME="$HOME_JOIN" XDG_CONFIG_HOME="$HOME_JOIN/.config" PATH="$STUB_BIN:$PATH" \
+    "$REPO_DIR/join-hub.sh" $'good\n;injected' >/dev/null 2>&1; then
+    fail "join-hub.sh must reject machine names containing newlines"
+fi
+
+# Legacy hub.env must NOT leak stale GCP_* when current ~/.config/vix/hub.env already exists
+mkdir -p "$HOME_JOIN/.config/agent-ctl"
+cat > "$HOME_JOIN/.config/agent-ctl/hub.env" <<'EOF'
+GCP_PROJECT="stale-legacy-proj"
+GCP_ZONE="us-east1-b"
+GCP_VM_NAME="stale-legacy-vm"
+HUB_SSH="old@stale-legacy.tailnet.ts.net"
+EOF
+HOME="$HOME_JOIN" XDG_CONFIG_HOME="$HOME_JOIN/.config" PATH="$STUB_BIN:$PATH" \
+    "$REPO_DIR/join-hub.sh" >/dev/null
+if grep -qF "stale-legacy-proj" "$HOME_JOIN/.config/vix/hub.env"; then
+    fail "join-hub.sh leaked GCP_PROJECT from legacy hub.env when current hub.env exists"
 fi
 
 # --- 2. sync.sh is strictly pull-only on clean main ---
@@ -172,6 +196,30 @@ XDG_STATE_HOME="$SYNC_STATE" XDG_RUNTIME_DIR="$SYNC_RT" "$CLONE/sync.sh"
 XDG_STATE_HOME="$SYNC_STATE" XDG_RUNTIME_DIR="$SYNC_RT" "$CLONE/sync.sh"
 [ -f "$CLONE/.install-ran" ] || fail "sync.sh did not retry failed install.sh on next run"
 
+# Local main ahead of origin/main -> merge --ff-only leaves HEAD unchanged; must NOT re-run install.sh
+rm -f "$CLONE/.install-ran"
+echo "local-ahead" > "$CLONE/ahead.txt"
+git -C "$CLONE" add ahead.txt
+git -C "$CLONE" commit -q -m "chore: local ahead commit"
+# Update stamp to current HEAD so only a real pull would trigger install.sh
+printf '%s\n' "$(git -C "$CLONE" rev-parse HEAD)" > "$SYNC_STATE/vix-sync.installed-sha"
+XDG_STATE_HOME="$SYNC_STATE" XDG_RUNTIME_DIR="$SYNC_RT" "$CLONE/sync.sh"
+[ ! -f "$CLONE/.install-ran" ] || fail "sync.sh re-ran install.sh when local main was ahead of origin"
+
+# Non-git release dir nested INSIDE a parent git repo -> must skip (not sync parent repo!)
+NESTED="$CLONE/nested-release"
+mkdir -p "$NESTED"
+cp "$REPO_DIR/sync.sh" "$NESTED/sync.sh"
+cat > "$NESTED/install.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+touch "$(dirname "$0")/.nested-ran"
+EOF
+chmod +x "$NESTED/sync.sh" "$NESTED/install.sh"
+XDG_STATE_HOME="$SYNC_STATE" XDG_RUNTIME_DIR="$SYNC_RT" "$NESTED/sync.sh"
+[ ! -f "$NESTED/.nested-ran" ] || fail "sync.sh operated on enclosing git repo for nested release dir"
+rm -rf "$NESTED"
+
 # Non-git release dir -> skips cleanly with exit 0
 NONGIT="$TMP/nongit"
 mkdir -p "$NONGIT"
@@ -222,4 +270,14 @@ out="$(HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" PATH="$STUB_BIN:$PAT
     "$REPO_DIR/hub/deploy-gcp.sh" --destroy --name explicit-vm --zone us-west1-b)"
 echo "$out" | grep -qF "instances delete explicit-vm --project=saved-proj --zone=us-west1-b" \
     || fail "deploy-gcp.sh let saved hub.env overwrite explicit --name/--zone: $out"
-[ -f "$HOME_GCP/.config/vix/hub.env" ] || fail "deploy-gcp.sh deleted hub.env when destroying a different VM"
+# Destroy matching legacy hub.env (while preserving non-matching current hub.env)
+mkdir -p "$HOME_GCP/.config/agent-ctl"
+cat > "$HOME_GCP/.config/agent-ctl/hub.env" <<'EOF'
+GCP_PROJECT="saved-proj"
+GCP_ZONE="us-west1-b"
+GCP_VM_NAME="explicit-vm"
+EOF
+HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" PATH="$STUB_BIN:$PATH" \
+    "$REPO_DIR/hub/deploy-gcp.sh" --destroy --name explicit-vm --zone us-west1-b >/dev/null
+[ ! -f "$HOME_GCP/.config/agent-ctl/hub.env" ] || fail "deploy-gcp.sh did not remove matching legacy hub.env"
+[ -f "$HOME_GCP/.config/vix/hub.env" ] || fail "deploy-gcp.sh removed unrelated current hub.env"

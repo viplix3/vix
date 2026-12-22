@@ -4,6 +4,10 @@ set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
+# Isolate from caller environment so tests never touch real work profiles
+unset CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR VIX_WORK_DIR VIX_WORK_ACCOUNT \
+      AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
