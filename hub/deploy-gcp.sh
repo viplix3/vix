@@ -29,28 +29,35 @@ Deploy options (default action):
   --name <vm-name>       VM name (default: agent-deck-hub)
   --machine-type <type>  Machine type (default: e2-micro)
   --disk-size <size>     Boot disk size (default: 30GB)
-  --binary <path>        Upload a local Linux ELF agent-deck binary (disables upstream auto-update)
+  --binary <path>        Upload a local Linux x86-64 ELF agent-deck binary (disables upstream auto-update)
 
 Management actions:
-  --update-binary <path> Upload a local Linux ELF agent-deck binary to an existing hub & restart web UI
+  --update-binary <path> Upload a local Linux x86-64 ELF agent-deck binary to an existing hub,
+                         enable [web] remote_control = true, pause auto-update, and restart web UI
   --token                Print the hub's web login token directly in your terminal
   --rotate-token         Rotate the hub's web login token without printing it
   --remove-pc <name>     Remove a remote PC from the hub & --stream-remotes
   --destroy [--yes]      Delete the GCP VM
   -h, --help             Show this help
+
+Notes:
+  Fresh deploys enable [web] remote_control = true by default (allowing remote session control
+  and interactive SSH terminals over your private tailnet). Existing values in config.toml are
+  preserved on plain redeploys.
 EOF
 }
 
-validate_linux_binary() {
+validate_linux_amd64_binary() {
     local bin="$1"
     [ -f "$bin" ] && [ -r "$bin" ] && [ -s "$bin" ] || {
         echo "Error: binary not found, unreadable, or empty: $bin" >&2
         exit 1
     }
-    local magic
-    magic="$(LC_ALL=C head -c 4 "$bin" | od -An -tx1 | tr -d ' \n')"
-    if [ "$magic" != "7f454c46" ]; then
-        echo "Error: '$bin' is not a Linux ELF binary (build with GOOS=linux GOARCH=amd64)." >&2
+    local hdr
+    hdr="$(LC_ALL=C head -c 20 "$bin" | od -An -tx1 | tr -d ' \n')"
+    # ELF magic (7f454c46), 64-bit (02), little-endian (01), 12 header bytes, e_machine EM_X86_64 (3e00).
+    if [[ ! "$hdr" =~ ^7f454c460201.{24}3e00$ ]]; then
+        echo "Error: '$bin' is not a Linux x86-64 (amd64) ELF binary (build with GOOS=linux GOARCH=amd64)." >&2
         exit 1
     fi
 }
@@ -79,7 +86,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -n "$BINARY_PATH" ]; then
-    validate_linux_binary "$BINARY_PATH"
+    validate_linux_amd64_binary "$BINARY_PATH"
 fi
 
 command -v gcloud >/dev/null 2>&1 || { echo "Error: gcloud CLI is required." >&2; exit 1; }
@@ -116,14 +123,15 @@ gscp() {
 }
 
 # Portable remote helper to idempotently set key = val under [section] in config.toml (mode 600).
+# mode="force" (default) overwrites an existing key; mode="default" preserves any existing key value.
 REMOTE_SET_TOML='
 set_toml_key() {
-    sec="$1"; key="$2"; val="$3"; file="$4"
+    sec="$1"; key="$2"; val="$3"; file="$4"; mode="${5:-force}"
     mkdir -p "$(dirname "$file")"
     chmod 700 "$(dirname "$file")"
     [ -f "$file" ] || : > "$file"
     tmp="${file}.tmp.$$"
-    awk -v sec="$sec" -v key="$key" -v val="$val" '\''
+    awk -v sec="$sec" -v key="$key" -v val="$val" -v mode="$mode" '\''
         function flush_sec() {
             if (in_sec && !done) {
                 print key " = " val
@@ -137,7 +145,11 @@ set_toml_key() {
             next
         }
         in_sec && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
-            print key " = " val
+            if (mode == "force") {
+                print key " = " val
+            } else {
+                print
+            }
             done = 1
             next
         }
@@ -154,6 +166,15 @@ set_toml_key() {
     chmod 600 "$tmp"
     mv -f "$tmp" "$file"
 }
+toml_is_false() {
+    sec="$1"; key="$2"; file="$3"
+    [ -f "$file" ] || return 1
+    awk -v sec="$sec" -v key="$key" '\''
+        /^[[:space:]]*\[/ { in_sec = ($0 ~ "^[[:space:]]*\\[" sec "\\][[:space:]]*(#.*)?$"); next }
+        in_sec && $0 ~ "^[[:space:]]*" key "[[:space:]]*=[[:space:]]*false([[:space:]]*(#.*)?)?$" { found = 1 }
+        END { exit(found ? 0 : 1) }
+    '\'' "$file"
+}
 '
 
 case "$ACTION" in
@@ -163,13 +184,22 @@ case "$ACTION" in
         gscp "$BINARY_PATH" '.local/bin/.agent-deck.new'
         gssh "set -euo pipefail
 ${REMOTE_SET_TOML}
-chmod 755 \"\$HOME/.local/bin/.agent-deck.new\"
-mv -f \"\$HOME/.local/bin/.agent-deck.new\" \"\$HOME/.local/bin/agent-deck\"
+NEW_BIN=\"\$HOME/.local/bin/.agent-deck.new\"
+chmod 755 \"\$NEW_BIN\"
+if ! \"\$NEW_BIN\" --version >/dev/null 2>&1; then
+    rm -f \"\$NEW_BIN\"
+    echo 'Error: uploaded binary failed --version smoke check; existing binary left untouched.' >&2
+    exit 1
+fi
+mv -f \"\$NEW_BIN\" \"\$HOME/.local/bin/agent-deck\"
 CFG=\"\$HOME/.config/agent-deck/config.toml\"
-set_toml_key web phone_view true \"\$CFG\"
-set_toml_key web remote_control true \"\$CFG\"
-set_toml_key updates auto_install false \"\$CFG\"
+set_toml_key web phone_view true \"\$CFG\" default
+set_toml_key web remote_control true \"\$CFG\" force
+set_toml_key updates auto_install false \"\$CFG\" force
 systemctl --user disable --now agent-deck-autoupdate.timer 2>/dev/null || true
+if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
+    echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
+fi
 systemctl --user restart agent-deck-web.service
 sleep 2
 systemctl --user is-active agent-deck-web.service"
@@ -244,30 +274,44 @@ else
 fi
 
 echo "==> Installing tmux, jq, Tailscale, and agent-deck on $VM_NAME"
+USE_FORK_BIN=0
 if [ -n "$BINARY_PATH" ]; then
+    USE_FORK_BIN=1
     gssh 'mkdir -p "$HOME/.local/bin"'
     gscp "$BINARY_PATH" '.local/bin/.agent-deck.new'
 fi
-AUTO_INSTALL_VAL="true"
-[ -n "$BINARY_PATH" ] && AUTO_INSTALL_VAL="false"
 gssh "set -euo pipefail
 ${REMOTE_SET_TOML}
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux jq git curl
 command -v tailscale >/dev/null 2>&1 || curl -fsSL https://tailscale.com/install.sh | sudo sh
-if [ -f \"\$HOME/.local/bin/.agent-deck.new\" ]; then
-    chmod 755 \"\$HOME/.local/bin/.agent-deck.new\"
-    mv -f \"\$HOME/.local/bin/.agent-deck.new\" \"\$HOME/.local/bin/agent-deck\"
-elif [ ! -x \"\$HOME/.local/bin/agent-deck\" ]; then
-    curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh \
-        | bash -s -- --dir \"\$HOME/.local/bin\" --non-interactive --skip-tmux-config
+if [ \"${USE_FORK_BIN}\" -eq 1 ]; then
+    NEW_BIN=\"\$HOME/.local/bin/.agent-deck.new\"
+    chmod 755 \"\$NEW_BIN\"
+    if ! \"\$NEW_BIN\" --version >/dev/null 2>&1; then
+        rm -f \"\$NEW_BIN\"
+        echo 'Error: uploaded binary failed --version smoke check; existing binary left untouched.' >&2
+        exit 1
+    fi
+    mv -f \"\$NEW_BIN\" \"\$HOME/.local/bin/agent-deck\"
+else
+    rm -f \"\$HOME/.local/bin/.agent-deck.new\"
+    if [ ! -x \"\$HOME/.local/bin/agent-deck\" ]; then
+        curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh \
+            | bash -s -- --dir \"\$HOME/.local/bin\" --non-interactive --skip-tmux-config
+    fi
 fi
 grep -qF '\$HOME/.local/bin' \"\$HOME/.bashrc\" || echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> \"\$HOME/.bashrc\"
 CFG=\"\$HOME/.config/agent-deck/config.toml\"
-set_toml_key web phone_view true \"\$CFG\"
-set_toml_key web remote_control true \"\$CFG\"
-set_toml_key updates auto_install ${AUTO_INSTALL_VAL} \"\$CFG\"
-set_toml_key updates auto_restart true \"\$CFG\"
+set_toml_key web phone_view true \"\$CFG\" default
+if [ \"${USE_FORK_BIN}\" -eq 1 ]; then
+    set_toml_key web remote_control true \"\$CFG\" force
+    set_toml_key updates auto_install false \"\$CFG\" force
+else
+    set_toml_key web remote_control true \"\$CFG\" default
+    set_toml_key updates auto_install true \"\$CFG\" default
+fi
+set_toml_key updates auto_restart true \"\$CFG\" default
 test -f \"\$HOME/.ssh/id_ed25519\" || ssh-keygen -t ed25519 -N '' -C 'agent-deck-hub' -f \"\$HOME/.ssh/id_ed25519\" >/dev/null
 sudo loginctl enable-linger \"\$USER\""
 
@@ -275,9 +319,8 @@ echo "==> Connecting $VM_NAME to Tailscale (click the link if prompted)"
 gssh 'sudo tailscale up --ssh && sudo tailscale set --auto-update'
 
 echo "==> Starting agent-deck-web.service, auto-update policy, and private Tailscale Serve"
-USE_FORK_BIN=0
-[ -n "$BINARY_PATH" ] && USE_FORK_BIN=1
 HUB_META=$(gssh "set -euo pipefail
+${REMOTE_SET_TOML}
 TS_HOST=\$(tailscale status --self --json | jq -r '.Self.DNSName | rtrimstr(\".\")')
 mkdir -p \"\$HOME/.config/systemd/user\" \"\$HOME/.config/systemd/user/agent-deck-autoupdate.service.d\"
 cat > \"\$HOME/.config/systemd/user/agent-deck-web.service\" <<EOF
@@ -300,13 +343,18 @@ cat > \"\$HOME/.config/systemd/user/agent-deck-autoupdate.service.d/restart-web.
 [Service]
 ExecStartPost=-/usr/bin/systemctl --user try-restart agent-deck-web.service
 EOF
-if [ \"${USE_FORK_BIN}\" -eq 1 ]; then
+CFG=\"\$HOME/.config/agent-deck/config.toml\"
+if [ \"${USE_FORK_BIN}\" -eq 1 ] || toml_is_false updates auto_install \"\$CFG\"; then
     systemctl --user disable --now agent-deck-autoupdate.timer 2>/dev/null || true
+    if systemctl --user is-active agent-deck-autoupdate.timer >/dev/null 2>&1; then
+        echo 'warn: agent-deck-autoupdate.timer is still active (auto_install=false still blocks installs)' >&2
+    fi
 else
     \"\$HOME/.local/bin/agent-deck\" update --install-timer >/dev/null 2>&1 || true
 fi
 systemctl --user daemon-reload
-systemctl --user enable --now agent-deck-web.service
+systemctl --user enable agent-deck-web.service
+systemctl --user restart agent-deck-web.service
 sleep 2
 systemctl --user is-active agent-deck-web.service >/dev/null
 sudo tailscale serve --bg 8420 >/dev/null
