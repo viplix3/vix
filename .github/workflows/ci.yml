@@ -48,8 +48,9 @@ jobs:
         run: |
           set -euo pipefail
           pattern='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}'
-          if git grep -n -I -E "$pattern" -- ':(exclude).github/workflows/ci.yml'; then
-            echo "::error::Potential secret or private key detected in tracked files"
+          if matches="$(git grep -l -I -E "$pattern")"; then
+            echo "::error::Potential secret or private key detected in tracked files:"
+            printf '%s\n' "$matches"
             exit 1
           fi
 
