@@ -30,10 +30,15 @@ while read -r _ local_sha remote_ref _ || [ -n "${local_sha:-}" ]; do
         *[!0]*) pushing=1 ;;
         *) continue ;;
     esac
-    if [ "${VIX_REQUIRE_REVIEW:-}" = 1 ] \
-        && ! grep -qxF "sha=${local_sha}" "$git_dir/vix-reviewed-sha" 2>/dev/null; then
-        echo "pre-push: no current review for ${local_sha}. Run 'vix review' first" >&2
-        failed=1
+    if [ "${VIX_REQUIRE_REVIEW:-}" = 1 ]; then
+        stamp="$git_dir/vix-reviewed-sha"
+        if ! grep -qxF "sha=${local_sha}" "$stamp" 2>/dev/null; then
+            echo "pre-push: no current review for ${local_sha}. Run 'vix review' first" >&2
+            failed=1
+        elif grep -qxF "dirty=1" "$stamp" 2>/dev/null; then
+            echo "pre-push: review for ${local_sha} was run on a dirty working tree. Commit cleanly and run 'vix review' again" >&2
+            failed=1
+        fi
     fi
 done
 

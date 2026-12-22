@@ -157,7 +157,9 @@ function check(words,   a, k, i, w, remote, dest) {
             if (a[i] ~ /^(-C|-c|--git-dir|--work-tree|--namespace)$/) i++
         if (a[i] != "push") return
         for (i++; i <= k; i++) {
-            if (a[i] ~ /^(-o|--push-option|--repo|--receive-pack|--exec)$/) { i++; continue }
+            if (a[i] ~ /^--repo=/) { remote = 1; continue }
+            if (a[i] == "--repo") { remote = 1; i++; continue }
+            if (a[i] ~ /^(-o|--push-option|--receive-pack|--exec)$/) { i++; continue }
             if (a[i] ~ /^-/) continue
             if (!remote) { remote = 1; continue }
             dest = a[i]
@@ -197,9 +199,19 @@ AUTO_DIR="${AUTO_DIR%/}"
 if [ -d "$AUTO_DIR" ]; then
     AUTO_DIR="$(cd -P "$AUTO_DIR" && pwd)"
 fi
-case "$(pwd -P)" in
-    "$AUTO_DIR"|"$AUTO_DIR"/*)
-        echo "Blocked by vix tool-guard: the personal Claude profile must not be used inside ${AUTO_DIR}. Use claude-work or 'vix claude' instead." >&2
-        exit 2
-        ;;
-esac
+here="$(pwd -P)"
+root=""
+common_dir=""
+if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
+    root="$(cd -P "$top" && pwd)"
+    common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+fi
+for path in "$here" "$root" "$common_dir"; do
+    case "$path" in
+        "$AUTO_DIR"|"$AUTO_DIR"/*)
+            [ -n "$path" ] || continue
+            echo "Blocked by vix tool-guard: the personal Claude profile must not be used inside ${AUTO_DIR}. Use claude-work or 'vix claude' instead." >&2
+            exit 2
+            ;;
+    esac
+done

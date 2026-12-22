@@ -27,6 +27,7 @@ Usage:
   vix dispatch <tool> -w <branch> -t <title> -m <msg>    Launch nested worktree worker
   vix review [--by claude|agy] [--base <ref>]            Run read-only cross-model /vix-verify
   vix fleet <status|run> [options]                       Run command across online Tailscale PCs
+  vix hooks <install|uninstall|status> [--repo|--global] Manage deterministic git guardrail hooks
   vix update [--no-plugins]                              Update vix (git sync or latest release)
   vix verify [args...]                                   Run the repo's ./checks/run.sh
   vix token                                              Print this PC's web URL and token
@@ -546,7 +547,7 @@ case "$sub" in
     claude|codex) tool="$sub"; shift ;;
     attach) shift; exec agent-deck session attach "$@" ;;
     account) shift; manage_accounts "$@"; exit $? ;;
-    plan|review|dispatch|fleet)
+    plan|review|dispatch|fleet|hooks)
         self_dir="$(resolve_self_dir)"
         helper="${self_dir}/../lib/vix-${sub}.sh"
         [ -x "$helper" ] || { echo "Error: helper not found or not executable: ${helper}" >&2; exit 1; }

@@ -174,8 +174,10 @@ run push_line "$FEATURE"; expect 1 "missing review"; has "Run 'vix review' first
 printf 'sha=%s\n' "$Z" > .git/vix-reviewed-sha
 run push_line "$FEATURE"; expect 1 "stale review"; has "Run 'vix review' first" "review hint"
 run push_line "(delete) $Z refs/heads/x $SHA"; expect 0 "deletes need no review"
-printf 'verdict=PASS\nsha=%s\n' "$SHA" > .git/vix-reviewed-sha
-run push_line "$FEATURE"; expect 0 "current review"
+printf 'sha=%s\ndirty=1\n' "$SHA" > .git/vix-reviewed-sha
+run push_line "$FEATURE"; expect 1 "dirty review stamp must be rejected"; has "dirty" "dirty review hint"
+printf 'sha=%s\ndirty=0\n' "$SHA" > .git/vix-reviewed-sha
+run push_line "$FEATURE"; expect 0 "current clean review"
 unset VIX_REQUIRE_REVIEW
 
 stub_checks
@@ -243,6 +245,8 @@ timeout 30 git push origin main
 if true; then git push origin main; fi
 git push origin "main"
 git push origin 'HEAD:main'
+git push --repo=origin main
+git push --repo origin main
 bash -c "git push origin main"
 bash -lc 'cd x && git push origin main'
 EOF
@@ -303,6 +307,15 @@ done
 export VIX_ALLOW_PERSONAL_IN_WORK=1; allowed claude-personal; unset VIX_ALLOW_PERSONAL_IN_WORK
 
 # Same directory lookup as bin/vix: default, legacy name, then config.env.
+# Also guard an external linked worktree of a repo inside AUTO_DIR.
+git -C "$WORK/repo" init -q
+git -C "$WORK/repo" commit -q --allow-empty -m init
+git -C "$WORK/repo" worktree add -q "$TMP/outside-work-wt" -b wt-guard
+cd "$TMP/outside-work-wt"
+blocked claude-personal
+blocked "vix claude -p personal"
+allowed claude-work
+
 unset VIX_AUTO_PROFILE_DIR
 mkdir -p "$HOME/dev/work"; cd "$HOME/dev/work"
 blocked claude-personal

@@ -56,10 +56,12 @@ check_bash_syntax() {
     local rc=0
     local scripts=()
     while IFS= read -r -d '' f; do
-        if head -n 1 "$f" | grep -qE '^#!.*(ba)?sh'; then
+        local first_line=""
+        IFS= read -r first_line < "$f" || true
+        if [[ "$first_line" =~ ^#!.*(ba)?sh ]]; then
             scripts+=("$f")
         fi
-    done < <(find "$REPO_DIR" -path "$REPO_DIR/.git" -prune -o -type f \( -name '*.sh' -o -path "$REPO_DIR/bin/*" \) -print0)
+    done < <(find "$REPO_DIR" \( -path "$REPO_DIR/.git" -o -path "$REPO_DIR/.worktrees" \) -prune -o -type f \( -name '*.sh' -o -path "$REPO_DIR/bin/*" -o -path "$REPO_DIR/hooks/*" \) -print0)
     [ "${#scripts[@]}" -gt 0 ] || return 0
     for f in "${scripts[@]}"; do
         bash -n "$f" || rc=1
@@ -81,7 +83,7 @@ check_json_files() {
     local jsons=()
     while IFS= read -r -d '' f; do
         jsons+=("$f")
-    done < <(find "$REPO_DIR" -path "$REPO_DIR/.git" -prune -o -type f -name '*.json' -print0)
+    done < <(find "$REPO_DIR" \( -path "$REPO_DIR/.git" -o -path "$REPO_DIR/.worktrees" \) -prune -o -type f -name '*.json' -print0)
     [ "${#jsons[@]}" -gt 0 ] || return 0
     if ! command -v jq >/dev/null 2>&1; then
         echo "jq is required to validate JSON files" >&2
