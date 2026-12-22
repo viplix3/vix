@@ -631,6 +631,25 @@ cmd_add() {
     }
     with_tier_lock "$tier_dir" _append_note
     echo "Saved note to ${tier_dir}/${out_name} (host: ${hid})"
+    local legacy_slug="" legacy_fslug="" legacy_check=""
+    legacy_slug="$(resolve_legacy_project_slug)" || true
+    if [ "$use_feature" -eq 1 ]; then
+        legacy_fslug="$(resolve_legacy_feature_slug "$feature_arg")" || true
+        if [ -n "$legacy_fslug" ] && [ "$legacy_fslug" != "$fslug" ]; then
+            if [ -s "${MEM_ROOT}/${profile}/${slug}/features/${legacy_fslug}/FEATURE.md" ]; then
+                legacy_check="${MEM_ROOT}/${profile}/${slug}/features/${legacy_fslug}/FEATURE.md"
+            elif [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ] \
+                && [ -s "${MEM_ROOT}/${profile}/${legacy_slug}/features/${legacy_fslug}/FEATURE.md" ]; then
+                legacy_check="${MEM_ROOT}/${profile}/${legacy_slug}/features/${legacy_fslug}/FEATURE.md"
+            fi
+        fi
+    elif [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ] \
+        && [ -s "${MEM_ROOT}/${profile}/${legacy_slug}/PROJECT.md" ]; then
+        legacy_check="${MEM_ROOT}/${profile}/${legacy_slug}/PROJECT.md"
+    fi
+    if [ -n "$legacy_check" ]; then
+        echo "warn: legacy unhashed memory still exists at ${legacy_check}; it stays readable alongside ${tier_dir}/${out_name} until you migrate hosts/*.md and remove the legacy dir" >&2
+    fi
 }
 
 cmd_paths() {
@@ -668,17 +687,16 @@ cmd_paths() {
     slug="$(resolve_project_slug)" || return 1
     proj_file="${MEM_ROOT}/${profile}/${slug}/PROJECT.md"
     if [ "$feature_only" -eq 0 ]; then
+        legacy_slug="$(resolve_legacy_project_slug)" || return 1
+        if [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ]; then
+            legacy_proj="${MEM_ROOT}/${profile}/${legacy_slug}/PROJECT.md"
+            if [ -s "$legacy_proj" ]; then
+                echo "warn: reading legacy unhashed memory at ${legacy_proj}; move hosts/*.md into ${MEM_ROOT}/${profile}/${slug}/hosts/ (or re-save notes) and remove the legacy dir to migrate" >&2
+                printf '%s\n' "$legacy_proj"
+            fi
+        fi
         if [ -s "$proj_file" ]; then
             printf '%s\n' "$proj_file"
-        else
-            legacy_slug="$(resolve_legacy_project_slug)" || return 1
-            if [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ]; then
-                legacy_proj="${MEM_ROOT}/${profile}/${legacy_slug}/PROJECT.md"
-                if [ -s "$legacy_proj" ]; then
-                    echo "warn: reading legacy unhashed memory at ${legacy_proj}; move hosts/*.md into ${MEM_ROOT}/${profile}/${slug}/hosts/ (or re-save notes) to migrate" >&2
-                    printf '%s\n' "$legacy_proj"
-                fi
-            fi
         fi
     fi
     if [ -n "$feature_arg" ]; then
@@ -698,9 +716,7 @@ cmd_paths() {
     fi
     if [ -n "$fslug" ]; then
         feat_file="${MEM_ROOT}/${profile}/${slug}/features/${fslug}/FEATURE.md"
-        if [ -s "$feat_file" ]; then
-            printf '%s\n' "$feat_file"
-        elif [ -n "$legacy_fslug" ] && [ "$legacy_fslug" != "$fslug" ]; then
+        if [ -n "$legacy_fslug" ] && [ "$legacy_fslug" != "$fslug" ]; then
             legacy_feat=""
             if [ -s "${MEM_ROOT}/${profile}/${slug}/features/${legacy_fslug}/FEATURE.md" ]; then
                 legacy_feat="${MEM_ROOT}/${profile}/${slug}/features/${legacy_fslug}/FEATURE.md"
@@ -712,9 +728,12 @@ cmd_paths() {
                 fi
             fi
             if [ -n "$legacy_feat" ]; then
-                echo "warn: reading legacy unhashed feature memory at ${legacy_feat}; move hosts/*.md into ${MEM_ROOT}/${profile}/${slug}/features/${fslug}/hosts/ (or re-save notes) to migrate" >&2
+                echo "warn: reading legacy unhashed feature memory at ${legacy_feat}; move hosts/*.md into ${MEM_ROOT}/${profile}/${slug}/features/${fslug}/hosts/ (or re-save notes) and remove the legacy dir to migrate" >&2
                 printf '%s\n' "$legacy_feat"
             fi
+        fi
+        if [ -s "$feat_file" ]; then
+            printf '%s\n' "$feat_file"
         fi
     fi
     return 0

@@ -438,9 +438,11 @@ STAGE_BIN="$HOME/$STAGE_REL"
 CUR_BIN="$HOME/.local/bin/agent-deck"
 CFG="$HOME/.config/agent-deck/config.toml"
 BACKUP_DIR=""
+KEEP_BACKUP_DIR=0
+ROLLBACK_OK=1
 cleanup_remote() {
     rm -f "$STAGE_BIN"
-    if [ -n "$BACKUP_DIR" ]; then
+    if [ -n "$BACKUP_DIR" ] && [ "$KEEP_BACKUP_DIR" -eq 0 ]; then
         rm -rf "$BACKUP_DIR"
     fi
 }
@@ -501,22 +503,27 @@ fi
 
 rollback_update() {
     local bin_swapped="${1:-0}"
+    ROLLBACK_OK=1
     if [ "$HAD_CFG" -eq 1 ]; then
-        atomic_restore_file "$BACKUP_DIR/config.toml" "$CFG" 600 || true
+        atomic_restore_file "$BACKUP_DIR/config.toml" "$CFG" 600 || ROLLBACK_OK=0
     else
-        rm -f "$CFG"
+        rm -f "$CFG" || ROLLBACK_OK=0
     fi
     if [ "$bin_swapped" -eq 1 ]; then
         if [ "$HAD_BIN" -eq 1 ]; then
-            atomic_restore_file "$BACKUP_DIR/agent-deck" "$CUR_BIN" || true
+            atomic_restore_file "$BACKUP_DIR/agent-deck" "$CUR_BIN" || ROLLBACK_OK=0
         else
-            rm -f "$CUR_BIN"
+            rm -f "$CUR_BIN" || ROLLBACK_OK=0
         fi
     fi
     restore_update_timer
     rm -f "$STAGE_BIN"
-    if [ "$bin_swapped" -eq 1 ]; then
+    if [ "$bin_swapped" -eq 1 ] && [ "$ROLLBACK_OK" -eq 1 ]; then
         systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
+    fi
+    if [ "$ROLLBACK_OK" -ne 1 ]; then
+        KEEP_BACKUP_DIR=1
+        echo "Error: rollback was incomplete; backups preserved in ${BACKUP_DIR}" >&2
     fi
 }
 
@@ -530,13 +537,21 @@ if [ "$cfg_ok" -eq 1 ]; then
 fi
 if [ "$cfg_ok" -ne 1 ]; then
     rollback_update 0
-    echo 'Error: failed to update config.toml; restored config.toml and timer state without replacing agent-deck.' >&2
+    if [ "$ROLLBACK_OK" -eq 1 ]; then
+        echo 'Error: failed to update config.toml; restored config.toml and timer state without replacing agent-deck.' >&2
+    else
+        echo "Error: failed to update config.toml; rollback incomplete (backups preserved in ${BACKUP_DIR})." >&2
+    fi
     exit 1
 fi
 
 if ! mv -f "$STAGE_BIN" "$CUR_BIN"; then
     rollback_update 0
-    echo 'Error: failed to install uploaded binary; restored config.toml and timer state.' >&2
+    if [ "$ROLLBACK_OK" -eq 1 ]; then
+        echo 'Error: failed to install uploaded binary; restored config.toml and timer state.' >&2
+    else
+        echo "Error: failed to install uploaded binary; rollback incomplete (backups preserved in ${BACKUP_DIR})." >&2
+    fi
     exit 1
 fi
 
@@ -552,7 +567,11 @@ if ! active_status="$(systemctl --user is-active agent-deck-web.service 2>/dev/n
 fi
 if [ "$restart_ok" -ne 1 ] || [ "$active_ok" -ne 1 ]; then
     rollback_update 1
-    echo "Error: agent-deck-web.service failed after binary update (restart_ok=${restart_ok}, active_ok=${active_ok}); rolled back binary, config.toml, and timer state." >&2
+    if [ "$ROLLBACK_OK" -eq 1 ]; then
+        echo "Error: agent-deck-web.service failed after binary update (restart_ok=${restart_ok}, active_ok=${active_ok}); rolled back binary, config.toml, and timer state." >&2
+    else
+        echo "Error: agent-deck-web.service failed after binary update (restart_ok=${restart_ok}, active_ok=${active_ok}); rollback incomplete (backups preserved in ${BACKUP_DIR})." >&2
+    fi
     exit 1
 fi
 
@@ -599,11 +618,13 @@ UNIT_FILE="$UNIT_DIR/agent-deck-web.service"
 DROPIN_DIR="$UNIT_DIR/agent-deck-autoupdate.service.d"
 DROPIN_FILE="$DROPIN_DIR/restart-web.conf"
 BACKUP_DIR=""
+KEEP_BACKUP_DIR=0
+ROLLBACK_OK=1
 cleanup_remote() {
     if [ -n "$STAGE_BIN" ]; then
         rm -f "$STAGE_BIN"
     fi
-    if [ -n "$BACKUP_DIR" ]; then
+    if [ -n "$BACKUP_DIR" ] && [ "$KEEP_BACKUP_DIR" -eq 0 ]; then
         rm -rf "$BACKUP_DIR"
     fi
 }
@@ -678,28 +699,30 @@ fi
 
 rollback_deploy() {
     local bin_swapped="${1:-0}" unit_written="${2:-0}" service_touched="${3:-0}"
+    ROLLBACK_OK=1
     if [ "$HAD_CFG" -eq 1 ]; then
-        atomic_restore_file "$BACKUP_DIR/config.toml" "$CFG" 600 || true
+        atomic_restore_file "$BACKUP_DIR/config.toml" "$CFG" 600 || ROLLBACK_OK=0
     else
-        rm -f "$CFG"
+        rm -f "$CFG" || ROLLBACK_OK=0
     fi
     if [ "$bin_swapped" -eq 1 ]; then
         if [ "$HAD_BIN" -eq 1 ]; then
-            atomic_restore_file "$BACKUP_DIR/agent-deck" "$CUR_BIN" || true
+            atomic_restore_file "$BACKUP_DIR/agent-deck" "$CUR_BIN" || ROLLBACK_OK=0
         else
-            rm -f "$CUR_BIN"
+            rm -f "$CUR_BIN" || ROLLBACK_OK=0
         fi
     fi
     if [ "$unit_written" -eq 1 ]; then
         if [ "$HAD_UNIT" -eq 1 ]; then
-            atomic_restore_file "$BACKUP_DIR/agent-deck-web.service" "$UNIT_FILE" || true
+            atomic_restore_file "$BACKUP_DIR/agent-deck-web.service" "$UNIT_FILE" || ROLLBACK_OK=0
         else
-            rm -f "$UNIT_FILE"
+            systemctl --user disable --now agent-deck-web.service >/dev/null 2>&1 || true
+            rm -f "$UNIT_FILE" || ROLLBACK_OK=0
         fi
         if [ "$HAD_DROPIN" -eq 1 ]; then
-            atomic_restore_file "$BACKUP_DIR/restart-web.conf" "$DROPIN_FILE" || true
+            atomic_restore_file "$BACKUP_DIR/restart-web.conf" "$DROPIN_FILE" || ROLLBACK_OK=0
         else
-            rm -f "$DROPIN_FILE"
+            rm -f "$DROPIN_FILE" || ROLLBACK_OK=0
         fi
         systemctl --user daemon-reload >/dev/null 2>&1 || true
     fi
@@ -707,8 +730,12 @@ rollback_deploy() {
     if [ -n "$STAGE_BIN" ]; then
         rm -f "$STAGE_BIN"
     fi
-    if [ "$service_touched" -eq 1 ] && [ "$HAD_UNIT" -eq 1 ]; then
+    if [ "$service_touched" -eq 1 ] && [ "$HAD_UNIT" -eq 1 ] && [ "$ROLLBACK_OK" -eq 1 ]; then
         systemctl --user restart agent-deck-web.service >/dev/null 2>&1 || true
+    fi
+    if [ "$ROLLBACK_OK" -ne 1 ]; then
+        KEEP_BACKUP_DIR=1
+        echo "Error: rollback was incomplete; backups preserved in ${BACKUP_DIR}" >&2
     fi
 }
 
@@ -732,7 +759,11 @@ if [ "$cfg_ok" -eq 1 ]; then
 fi
 if [ "$cfg_ok" -ne 1 ]; then
     rollback_deploy 0 0 0
-    echo 'Error: failed to update config.toml; rolled back changes.' >&2
+    if [ "$ROLLBACK_OK" -eq 1 ]; then
+        echo 'Error: failed to update config.toml; rolled back changes.' >&2
+    else
+        echo "Error: failed to update config.toml; rollback incomplete (backups preserved in ${BACKUP_DIR})." >&2
+    fi
     exit 1
 fi
 
@@ -740,13 +771,25 @@ bin_swapped=0
 if [ "$USE_FORK_BIN" -eq 1 ]; then
     if ! mv -f "$STAGE_BIN" "$CUR_BIN"; then
         rollback_deploy 0 0 0
-        echo 'Error: failed to install uploaded binary; rolled back config.toml and timer state.' >&2
+        if [ "$ROLLBACK_OK" -eq 1 ]; then
+            echo 'Error: failed to install uploaded binary; rolled back config.toml and timer state.' >&2
+        else
+            echo "Error: failed to install uploaded binary; rollback incomplete (backups preserved in ${BACKUP_DIR})." >&2
+        fi
         exit 1
     fi
     bin_swapped=1
 fi
 
-mkdir -p "$UNIT_DIR" "$DROPIN_DIR"
+if ! mkdir -p "$UNIT_DIR" "$DROPIN_DIR"; then
+    rollback_deploy "$bin_swapped" 0 0
+    if [ "$ROLLBACK_OK" -eq 1 ]; then
+        echo 'Error: failed to create systemd unit directories; rolled back changes.' >&2
+    else
+        echo "Error: failed to create systemd unit directories; rollback incomplete (backups preserved in ${BACKUP_DIR})." >&2
+    fi
+    exit 1
+fi
 STREAM_REMOTES_ARG=""
 if [ -f "$UNIT_FILE" ]; then
     existing_sr="$(extract_stream_remotes "$UNIT_FILE" || true)"
@@ -780,7 +823,11 @@ DROPIN_EOF
 fi
 if [ "$unit_ok" -ne 1 ]; then
     rollback_deploy "$bin_swapped" 1 0
-    echo 'Error: failed to write systemd unit files; rolled back changes.' >&2
+    if [ "$ROLLBACK_OK" -eq 1 ]; then
+        echo 'Error: failed to write systemd unit files; rolled back changes.' >&2
+    else
+        echo "Error: failed to write systemd unit files; rollback incomplete (backups preserved in ${BACKUP_DIR})." >&2
+    fi
     exit 1
 fi
 
@@ -814,7 +861,11 @@ if ! systemctl --user is-active agent-deck-web.service >/dev/null 2>&1; then
 fi
 if [ "$reload_ok" -ne 1 ] || [ "$restart_ok" -ne 1 ] || [ "$active_ok" -ne 1 ]; then
     rollback_deploy "$bin_swapped" 1 1
-    echo "Error: agent-deck-web.service failed during deploy (reload_ok=${reload_ok}, restart_ok=${restart_ok}, active_ok=${active_ok}); rolled back changes." >&2
+    if [ "$ROLLBACK_OK" -eq 1 ]; then
+        echo "Error: agent-deck-web.service failed during deploy (reload_ok=${reload_ok}, restart_ok=${restart_ok}, active_ok=${active_ok}); rolled back changes." >&2
+    else
+        echo "Error: agent-deck-web.service failed during deploy (reload_ok=${reload_ok}, restart_ok=${restart_ok}, active_ok=${active_ok}); rollback incomplete (backups preserved in ${BACKUP_DIR})." >&2
+    fi
     exit 1
 fi
 

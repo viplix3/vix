@@ -753,3 +753,48 @@ grep -qxF 'remote_control = false' "$cfg_vm" || fail "deploy --binary backup fai
 grep -qF "SYSTEMCTL --user enable --now agent-deck-autoupdate.timer" "$SC_LOG" \
     || fail "deploy --binary did not re-enable autoupdate timer when backup cp failed: $(cat "$SC_LOG")"
 assert_no_staging_left
+
+# (ix) Restore-only cp failure during rollback preserves BACKUP_DIR and reports incomplete rollback
+FAILRESTORE_STUB="$TMP/failrestore-stub"
+mkdir -p "$FAILRESTORE_STUB"
+cp "$EXEC_STUB"/* "$FAILRESTORE_STUB/"
+cat > "$FAILRESTORE_STUB/cp" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do
+    case "$a" in
+        *.restore.*)
+            echo "cp: simulated disk full during restore" >&2
+            exit 1
+            ;;
+    esac
+done
+exec /bin/cp "$@"
+EOF
+chmod +x "$FAILRESTORE_STUB/cp"
+printf '#!/usr/bin/env bash\necho BACKED_UP_GOOD_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf '[web]\nremote_control = false\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+restore_err=""
+if restore_err="$(FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$FAILRESTORE_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" 2>&1)"; then
+    fail "--update-binary must fail when rollback restore fails"
+fi
+grep -qF 'incomplete' <<<"$restore_err" || fail "stderr must report incomplete rollback: $restore_err"
+preserved_dir="$(printf '%s\n' "$restore_err" | sed -nE 's/.*backups preserved in ([^ )]+).*/\1/p' | head -n 1)"
+[ -n "$preserved_dir" ] && [ -d "$preserved_dir" ] || fail "incomplete rollback did not preserve BACKUP_DIR: $restore_err"
+grep -qF 'BACKED_UP_GOOD_BIN' "$preserved_dir/agent-deck" || fail "preserved BACKUP_DIR missing previous binary"
+grep -qxF 'remote_control = false' "$preserved_dir/config.toml" || fail "preserved BACKUP_DIR missing previous config.toml"
+rm -rf "$preserved_dir"
+
+# (x) First deploy failure (no pre-existing unit file) disables and stops service before deleting new unit
+rm -f "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" "$FAKE_VM_HOME/.config/systemd/user/agent-deck-autoupdate.service.d/restart-web.conf"
+: > "$SC_LOG"
+if FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "first deploy must fail when web service is inactive"
+fi
+grep -qF "SYSTEMCTL --user disable --now agent-deck-web.service" "$SC_LOG" \
+    || fail "failed first deploy did not disable --now agent-deck-web.service before deleting unit: $(cat "$SC_LOG")"
+[ ! -e "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" ] \
+    || fail "failed first deploy left newly created unit file behind"

@@ -873,12 +873,24 @@ grep -qF "$legacy_feat_dir/FEATURE.md" "$upg_err" || fail "upgrade fallback did 
 upg_show="$(cd "$UPG_REPO" && "$MEM_BIN" show 2>/dev/null)"
 grep -qF "legacy project note" <<<"$upg_show" || fail "show did not display legacy project note: $upg_show"
 grep -qF "legacy feature note" <<<"$upg_show" || fail "show did not display legacy feature note: $upg_show"
-# Once notes are written to the new hashed paths, new paths take precedence without legacy warning
-(cd "$UPG_REPO" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Migrated project note") >/dev/null
-(cd "$UPG_REPO" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "Migrated feature note") >/dev/null
+# Adding new notes preserves visibility of BOTH legacy and new notes until legacy dir is removed
+add_proj_err="$TMP/add-proj.err"
+(cd "$UPG_REPO" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Migrated project note" >/dev/null 2>"$add_proj_err")
+grep -qF "$legacy_proj_dir/PROJECT.md" "$add_proj_err" || fail "add did not warn about existing legacy PROJECT.md: $(cat "$add_proj_err")"
+(cd "$UPG_REPO" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "Migrated feature note") >/dev/null 2>&1
 : > "$upg_err"
-upg_new_paths="$(cd "$UPG_REPO" && "$MEM_BIN" paths 2>"$upg_err")"
-[ ! -s "$upg_err" ] || fail "new hashed memory paths should not emit legacy warning: $(cat "$upg_err")"
-if grep -qxF "$legacy_proj_dir/PROJECT.md" <<<"$upg_new_paths"; then
-    fail "legacy PROJECT.md should not shadow new hashed PROJECT.md"
-fi
+upg_both_paths="$(cd "$UPG_REPO" && "$MEM_BIN" paths 2>"$upg_err")"
+grep -qxF "$legacy_proj_dir/PROJECT.md" <<<"$upg_both_paths" || fail "legacy PROJECT.md disappeared after first add: $upg_both_paths"
+grep -qxF "$legacy_feat_dir/FEATURE.md" <<<"$upg_both_paths" || fail "legacy FEATURE.md disappeared after first add: $upg_both_paths"
+upg_both_show="$(cd "$UPG_REPO" && "$MEM_BIN" show 2>/dev/null)"
+grep -qF "legacy project note" <<<"$upg_both_show" || fail "show dropped legacy project note after first add"
+grep -qF "Migrated project note" <<<"$upg_both_show" || fail "show missing new project note after first add"
+grep -qF "legacy feature note" <<<"$upg_both_show" || fail "show dropped legacy feature note after first add"
+grep -qF "Migrated feature note" <<<"$upg_both_show" || fail "show missing new feature note after first add"
+# Once legacy directory is removed after migration, only hashed paths remain with zero warning
+rm -rf "$legacy_proj_dir"
+: > "$upg_err"
+upg_clean_paths="$(cd "$UPG_REPO" && "$MEM_BIN" paths 2>"$upg_err")"
+[ ! -s "$upg_err" ] || fail "migrated hashed paths should not emit legacy warning after removing legacy dir: $(cat "$upg_err")"
+grep -qF "/PROJECT.md" <<<"$upg_clean_paths" || fail "migrated hashed PROJECT.md missing: $upg_clean_paths"
+grep -qF "/FEATURE.md" <<<"$upg_clean_paths" || fail "migrated hashed FEATURE.md missing: $upg_clean_paths"
