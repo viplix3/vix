@@ -302,3 +302,80 @@ grep -qF "Use strict bash everywhere" "$PC_B_MEM/default/github.com-exampleorg-m
 if [ -d "$PC_B_MEM/work" ]; then
     fail "VIX_MEMORY_SYNC_PROFILES=default leaked work profile to peer"
 fi
+
+# 7. Repo with NO origin remote shares the exact same slug and PROJECT.md across linked worktrees
+NOREMOTE="$HOME/personal/no-remote"
+mkdir -p "$NOREMOTE"
+git -C "$NOREMOTE" init -q -b main
+git -C "$NOREMOTE" config user.name t
+git -C "$NOREMOTE" config user.email t@example.invalid
+git -C "$NOREMOTE" commit -q --allow-empty -m init
+git -C "$NOREMOTE" worktree add -q "$HOME/personal/no-remote-wt" -b feat/local-wt
+slug_main="$(cd "$NOREMOTE" && "$MEM_BIN" slug)"
+slug_wt="$(cd "$HOME/personal/no-remote-wt" && "$MEM_BIN" slug)"
+assert_eq "$slug_wt" "$slug_main" "worktree of no-remote repo must share project slug"
+(cd "$NOREMOTE" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "No-remote project rule") >/dev/null
+wt_proj_paths="$(cd "$HOME/personal/no-remote-wt" && "$MEM_BIN" paths)"
+grep -qF "${slug_main}/PROJECT.md" <<<"$wt_proj_paths" || fail "worktree of no-remote repo missed PROJECT.md: $wt_proj_paths"
+
+# 8. Feature named 'hosts' compiles cleanly without writing a stray features/PROJECT.md
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Hosts feature note" --feature hosts) >/dev/null
+"$MEM_BIN" rebuild
+[ -f "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/features/hosts/FEATURE.md" ] \
+    || fail "feature named 'hosts' missing FEATURE.md"
+[ ! -e "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/features/PROJECT.md" ] \
+    || fail "rebuild wrote stray features/PROJECT.md for feature named 'hosts'"
+
+# 9. paths --branch overrides branch selection while still returning PROJECT.md
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Branch B note" --feature feat/b) >/dev/null
+b_paths="$(cd "$HOME/personal/app" && "$MEM_BIN" paths --branch feat/b)"
+grep -qF "/PROJECT.md" <<<"$b_paths" || fail "paths --branch must include PROJECT.md: $b_paths"
+grep -qF "/features/feat-b/FEATURE.md" <<<"$b_paths" || fail "paths --branch must include target FEATURE.md: $b_paths"
+main_override="$(cd "$HOME/dev/work/corp-app" && "$MEM_BIN" paths --branch main)"
+if grep -qF "FEATURE.md" <<<"$main_override"; then
+    fail "paths --branch main on a feature branch must not include FEATURE.md: $main_override"
+fi
+
+# 10. enable-sync / disable-sync: stubbed systemd and crontab idempotency & cleanup
+SYSD_BIN="$TMP/sysd-bin"
+mkdir -p "$SYSD_BIN"
+cat > "$SYSD_BIN/systemctl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "SYSTEMCTL $*" >> "$TMP/timer.log"
+exit 0
+EOF
+chmod +x "$SYSD_BIN/systemctl"
+: > "$TMP/timer.log"
+TMP="$TMP" PATH="$SYSD_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null
+[ -f "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync did not write systemd timer"
+[ -f "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "enable-sync did not write systemd service"
+TMP="$TMP" PATH="$SYSD_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
+[ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "disable-sync did not remove systemd timer"
+[ ! -e "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "disable-sync did not remove systemd service"
+
+CRON_BIN="$TMP/cron-bin"
+mkdir -p "$CRON_BIN"
+printf '0 3 * * * /usr/local/bin/other-job\n' > "$TMP/fake-crontab"
+cat > "$CRON_BIN/systemctl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+cat > "$CRON_BIN/crontab" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "-l" ]; then
+    cat "$TMP/fake-crontab"
+else
+    cat > "$TMP/fake-crontab.new"
+    mv -f "$TMP/fake-crontab.new" "$TMP/fake-crontab"
+fi
+EOF
+chmod +x "$CRON_BIN/systemctl" "$CRON_BIN/crontab"
+TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null
+TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null
+assert_eq "$(grep -c '# vix-memory-sync' "$TMP/fake-crontab")" "1" "enable-sync cron must be idempotent"
+grep -qF '/usr/local/bin/other-job' "$TMP/fake-crontab" || fail "enable-sync clobbered unrelated cron job"
+TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
+assert_eq "$(grep -c '# vix-memory-sync' "$TMP/fake-crontab" || true)" "0" "disable-sync did not remove cron job"
+grep -qF '/usr/local/bin/other-job' "$TMP/fake-crontab" || fail "disable-sync clobbered unrelated cron job"

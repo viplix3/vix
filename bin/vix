@@ -700,6 +700,8 @@ esac
 
 bg=0
 no_memory=0
+is_remote_ssh=0
+worktree_branch=""
 title=""
 profile_set=0
 profile_val=""
@@ -709,6 +711,24 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --bg) bg=1 ;;
         --no-memory) no_memory=1 ;;
+        -w|--worktree)
+            worktree_branch="${2:?$1 requires a value}"
+            extra+=("$1" "$worktree_branch")
+            shift
+            ;;
+        -w=*|--worktree=*)
+            worktree_branch="${1#*=}"
+            extra+=("$1")
+            ;;
+        --ssh)
+            is_remote_ssh=1
+            extra+=("$1" "${2:?$1 requires a value}")
+            shift
+            ;;
+        --ssh=*)
+            is_remote_ssh=1
+            extra+=("$1")
+            ;;
         -t|--title)
             has_title_flag=1
             extra+=("$1" "${2:?$1 requires a value}")
@@ -729,7 +749,7 @@ while [ "$#" -gt 0 ]; do
             profile_set=1
             extra+=(--account "${profile_val:?${1%%=*} requires a value}")
             ;;
-        -g|--group|--parent|-w|--worktree|-c|--cmd|-m|--message|--message-file|--model|--effort|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--ssh|--extra-arg)
+        -g|--group|--parent|-c|--cmd|-m|--message|--message-file|--model|--effort|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--extra-arg)
             extra+=("$1" "${2:?$1 requires a value}")
             shift
             ;;
@@ -756,34 +776,50 @@ args=(.)
 
 args+=(-c "$tool")
 
+resolved_pwd="$(pwd -P)"
+resolved_root=""
+resolved_common=""
+if top_dir="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top_dir" ]; then
+    resolved_root="$(cd -P "$top_dir" && pwd)"
+    resolved_common="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+fi
+resolved_auto="${AUTO_DIR%/}"
+if [ -d "$resolved_auto" ]; then
+    resolved_auto="$(cd -P "$resolved_auto" && pwd)"
+fi
+in_auto_dir=0
+for check_path in "$resolved_pwd" "$resolved_root" "$resolved_common"; do
+    [ -n "$check_path" ] || continue
+    case "$check_path" in
+        "$resolved_auto"|"$resolved_auto"/*) in_auto_dir=1 ;;
+    esac
+done
+
 if [ "$tool" = claude ]; then
     # An inherited config dir would override the profile agent-deck resolves.
     unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
-    if [ "$profile_set" -eq 0 ]; then
-        resolved_pwd="$(pwd -P)"
-        resolved_auto="${AUTO_DIR%/}"
-        if [ -d "$resolved_auto" ]; then
-            resolved_auto="$(cd -P "$resolved_auto" && pwd)"
-        fi
-        case "$resolved_pwd" in
-            "$resolved_auto"|"$resolved_auto"/*) args+=(--account "$AUTO_PROFILE") ;;
-        esac
+    if [ "$profile_set" -eq 0 ] && [ "$in_auto_dir" -eq 1 ]; then
+        args+=(--account "$AUTO_PROFILE")
     fi
     args+=(--auto-mode)
 fi
 
 [ "${#extra[@]}" -gt 0 ] && args+=("${extra[@]}")
 
-if [ "$no_memory" -eq 0 ] && [ "${VIX_MEMORY_AUTO_INJECT:-1}" != 0 ]; then
-    self_dir="$(resolve_self_dir)"
-    mem_helper="${self_dir}/../lib/vix-memory.sh"
-    if [ -x "$mem_helper" ]; then
-        mem_cmd=("$mem_helper" paths)
-        [ "$profile_set" -eq 1 ] && [ -n "$profile_val" ] && mem_cmd+=(-p "$profile_val")
-        mem_paths="$("${mem_cmd[@]}" 2>/dev/null || true)"
-        while IFS= read -r mpath; do
-            [ -n "$mpath" ] && args+=(--instructions-file "$mpath")
-        done <<< "$mem_paths"
+# Auto-inject 2-tier memory files unless disabled, remote (--ssh), or an unrouted non-Claude session inside AUTO_DIR.
+if [ "$no_memory" -eq 0 ] && [ "$is_remote_ssh" -eq 0 ] && [ "${VIX_MEMORY_AUTO_INJECT:-1}" != 0 ]; then
+    if [ "$tool" = claude ] || [ "$profile_set" -eq 1 ] || [ "$in_auto_dir" -eq 0 ]; then
+        self_dir="$(resolve_self_dir)"
+        mem_helper="${self_dir}/../lib/vix-memory.sh"
+        if [ -x "$mem_helper" ]; then
+            mem_cmd=("$mem_helper" paths)
+            [ "$profile_set" -eq 1 ] && [ -n "$profile_val" ] && mem_cmd+=(-p "$profile_val")
+            [ -n "$worktree_branch" ] && mem_cmd+=(--branch "$worktree_branch")
+            mem_paths="$("${mem_cmd[@]}" 2>/dev/null || true)"
+            while IFS= read -r mpath; do
+                [ -n "$mpath" ] && args+=(--instructions-file "$mpath")
+            done <<< "$mem_paths"
+        fi
     fi
 fi
 

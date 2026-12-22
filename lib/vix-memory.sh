@@ -124,7 +124,17 @@ resolve_project_slug() {
             return 0
         fi
     fi
-    local base_dir="${top:-$(pwd -P)}"
+    local base_dir="" common_dir=""
+    if [ -n "$top" ]; then
+        common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+        if [ "$(basename "$common_dir")" = ".git" ]; then
+            base_dir="$(dirname "$common_dir")"
+        else
+            base_dir="$common_dir"
+        fi
+    else
+        base_dir="$(pwd -P)"
+    fi
     local base hash
     base="$(sanitize_slug "$(basename "$base_dir")")"
     hash="$(printf '%s' "$base_dir" | cksum | awk '{print $1}')"
@@ -186,6 +196,8 @@ rebuild_all() {
     local hdir parent pname
     while IFS= read -r -d '' hdir; do
         parent="$(dirname "$hdir")"
+        # A feature literally named 'hosts' sits at features/hosts; its own hosts dir is features/hosts/hosts.
+        [ "$(basename "$parent")" = "features" ] && continue
         pname="$(basename "$(dirname "$parent")")"
         if [ "$pname" = "features" ]; then
             compile_tier "$parent" "FEATURE.md" "Feature: $(basename "$parent")"
@@ -393,10 +405,19 @@ cmd_add() {
 }
 
 cmd_paths() {
-    local profile_arg="" feature_only=0 feature_arg=""
+    local profile_arg="" feature_only=0 feature_arg="" branch_set=0 branch_arg=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
             -p|--profile) profile_arg="${2:?$1 requires a value}"; shift ;;
+            --branch)
+                branch_set=1
+                branch_arg="${2:?--branch requires a value}"
+                shift
+                ;;
+            --branch=*)
+                branch_set=1
+                branch_arg="${1#*=}"
+                ;;
             --feature)
                 feature_only=1
                 if [ "$#" -gt 1 ] && [[ "${2:-}" != -* ]]; then
@@ -413,14 +434,23 @@ cmd_paths() {
         esac
         shift
     done
-    local profile slug proj_file fslug feat_file
+    local profile slug proj_file fslug="" feat_file
     profile="$(resolve_profile "$profile_arg")" || return 1
     slug="$(resolve_project_slug)" || return 1
     proj_file="${MEM_ROOT}/${profile}/${slug}/PROJECT.md"
     if [ "$feature_only" -eq 0 ] && [ -s "$proj_file" ]; then
         printf '%s\n' "$proj_file"
     fi
-    fslug="$(resolve_feature_slug "$feature_arg")"
+    if [ -n "$feature_arg" ]; then
+        fslug="$(resolve_feature_slug "$feature_arg")"
+    elif [ "$branch_set" -eq 1 ]; then
+        case "$branch_arg" in
+            ""|HEAD|main|master) fslug="" ;;
+            *) fslug="$(sanitize_slug "$branch_arg")" ;;
+        esac
+    else
+        fslug="$(resolve_feature_slug "")"
+    fi
     if [ -n "$fslug" ]; then
         feat_file="${MEM_ROOT}/${profile}/${slug}/features/${fslug}/FEATURE.md"
         [ -s "$feat_file" ] && printf '%s\n' "$feat_file"
@@ -519,9 +549,10 @@ cmd_sync() {
             continue
         fi
         # Resolve remote absolute memory path over SSH first (modern rsync escapes $ in remote paths).
+        # Honors peer's ~/.config/vix/memory.env VIX_MEMORY_DIR when configured.
         local remote_mem
         if ! remote_mem="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" \
-            'd="${XDG_STATE_HOME:-$HOME/.local/state}/vix/memory"; mkdir -p -m 700 "$d" && cd -P "$d" && pwd' 2>/dev/null)"; then
+            'cfg="${XDG_CONFIG_HOME:-$HOME/.config}/vix/memory.env"; [ -f "$cfg" ] && source "$cfg"; d="${VIX_MEMORY_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/vix/memory}"; mkdir -p -m 700 "$d" && cd -P "$d" && pwd' 2>/dev/null)"; then
             echo "warn: could not reach peer ${peer}; skipping" >&2
             failed=$((failed + 1))
             continue
@@ -597,7 +628,13 @@ EOF
         elif command -v crontab >/dev/null 2>&1; then
             local marker="# vix-memory-sync"
             local line="*/5 * * * * ${self_path} sync ${marker}"
-            (crontab -l 2>/dev/null | grep -vF "$marker" || true; echo "$line") | crontab -
+            local existing
+            existing="$(crontab -l 2>/dev/null | grep -vF "$marker" || true)"
+            if [ -n "$existing" ]; then
+                printf '%s\n%s\n' "$existing" "$line" | crontab -
+            else
+                printf '%s\n' "$line" | crontab -
+            fi
             echo "Enabled cron job: vix-memory-sync (pure P2P, every 5m)"
         else
             echo "Error: neither systemd user daemon nor crontab available." >&2
@@ -611,7 +648,13 @@ EOF
             systemctl --user daemon-reload 2>/dev/null || true
         fi
         if command -v crontab >/dev/null 2>&1; then
-            (crontab -l 2>/dev/null | grep -vF "# vix-memory-sync" || true) | crontab - 2>/dev/null || true
+            local existing
+            existing="$(crontab -l 2>/dev/null | grep -vF "# vix-memory-sync" || true)"
+            if [ -n "$existing" ]; then
+                printf '%s\n' "$existing" | crontab - 2>/dev/null || true
+            else
+                printf '' | crontab - 2>/dev/null || true
+            fi
         fi
         echo "Disabled vix P2P memory sync timer"
     fi

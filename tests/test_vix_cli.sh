@@ -669,8 +669,46 @@ got="$(cd "$MEM_PROJ" && "$VIX_BIN" claude --bg -p work mem-task)"
 assert_line "$got" "ARGS=launch . -t mem-task -c claude --auto-mode --account work " \
     "explicit -p work must not inject default profile memory"
 
-# --no-memory and VIX_MEMORY_AUTO_INJECT=0 suppress auto-injection without leaking --no-memory to agent-deck
+# --no-memory, VIX_MEMORY_AUTO_INJECT=0, and --ssh suppress auto-injection without leaking --no-memory to agent-deck
 got="$(cd "$MEM_PROJ" && "$VIX_BIN" agy --bg --no-memory mem-task)"
 assert_line "$got" "ARGS=launch . -t mem-task -c antigravity " "--no-memory must disable memory injection and not forward flag"
 got="$(cd "$MEM_PROJ" && VIX_MEMORY_AUTO_INJECT=0 "$VIX_BIN" agy --bg mem-task)"
 assert_line "$got" "ARGS=launch . -t mem-task -c antigravity " "VIX_MEMORY_AUTO_INJECT=0 must disable memory injection"
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" agy --bg --ssh remote-pc mem-task)"
+assert_line "$got" "ARGS=launch . -t mem-task -c antigravity --ssh remote-pc " "--ssh must skip local memory injection"
+
+# -w <branch> injects the target worktree branch's FEATURE.md (both from another feature branch and from main)
+(cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Branch B rule" --feature feat/b) >/dev/null
+mem_feat_b="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-meminject/features/feat-b/FEATURE.md"
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" claude --bg -w feat/b -b mem-wt)"
+assert_line "$got" "ARGS=launch . -t mem-wt -c claude --auto-mode -w feat/b -b --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_b} " \
+    "-w feat/b from feat/mem-inject must inject feat-b FEATURE.md, not caller branch"
+git -C "$MEM_PROJ" config user.name t
+git -C "$MEM_PROJ" config user.email t@example.invalid
+git -C "$MEM_PROJ" commit -q --allow-empty -m init
+git -C "$MEM_PROJ" checkout -q -b main
+got="$(cd "$MEM_PROJ" && "$VIX_BIN" claude --bg -w feat/b -b mem-wt-main)"
+assert_line "$got" "ARGS=launch . -t mem-wt-main -c claude --auto-mode -w feat/b -b --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_b} " \
+    "-w feat/b from main must inject feat-b FEATURE.md"
+
+# External linked worktree of a repo inside VIX_AUTO_PROFILE_DIR routes Claude to auto profile AND matches work memory;
+# non-Claude tools inside AUTO_DIR do NOT inject work memory unless -p <profile> is explicit.
+WORK_MEM_REPO="$HOME/auto/work-mem"
+mkdir -p "$WORK_MEM_REPO"
+git -C "$WORK_MEM_REPO" init -q -b main
+git -C "$WORK_MEM_REPO" remote add origin "git@git.internal.example:Team/WorkMem.git"
+git -C "$WORK_MEM_REPO" config user.name t
+git -C "$WORK_MEM_REPO" config user.email t@example.invalid
+git -C "$WORK_MEM_REPO" commit -q --allow-empty -m init
+git -C "$WORK_MEM_REPO" worktree add -q "$TMP/outside-auto-wt" -b wt-auto
+(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Private team rule") >/dev/null
+team_proj_md="$XDG_STATE_HOME/vix/memory/team/git.internal.example-team-workmem/PROJECT.md"
+got="$(cd "$TMP/outside-auto-wt" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" claude --bg wt-task)"
+assert_line "$got" "ARGS=launch . -t wt-task -c claude --account team --auto-mode --instructions-file ${team_proj_md} " \
+    "external worktree of AUTO_DIR repo must route Claude to --account team and inject team memory"
+got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg agy-work)"
+assert_line "$got" "ARGS=launch . -t agy-work -c antigravity " \
+    "unrouted vix agy inside AUTO_DIR must not inject team memory without explicit -p"
+got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg -p team agy-work)"
+assert_line "$got" "ARGS=launch . -t agy-work -c antigravity --account team --instructions-file ${team_proj_md} " \
+    "explicit vix agy -p team inside AUTO_DIR must inject team memory"
