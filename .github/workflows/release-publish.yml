@@ -83,7 +83,25 @@ jobs:
             exit 1
           }
 
+          mkdir -p dist
+          TARBALL="vix-${TAG}.tar.gz"
+          git archive --format=tar.gz --prefix="vix-${TAG}/" "$GITHUB_SHA" -o "dist/${TARBALL}"
+          cp bootstrap.sh dist/bootstrap.sh
+          (cd dist && sha256sum "$TARBALL" bootstrap.sh > SHA256SUMS)
+
+          cat >> release_notes.md <<EOF
+
+          ### Install
+
+          \`\`\`bash
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/bootstrap.sh | bash
+          \`\`\`
+          EOF
+
           gh release create "$TAG" \
+            "dist/${TARBALL}" \
+            "dist/bootstrap.sh" \
+            "dist/SHA256SUMS" \
             --target "$GITHUB_SHA" \
             --title "$TAG" \
             --notes-file release_notes.md
