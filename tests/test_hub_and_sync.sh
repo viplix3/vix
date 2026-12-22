@@ -71,8 +71,8 @@ grep -qxF "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTHUBKEY hub@test" "$HOME_JOIN
 [ -f "$HOME_JOIN/.config/vix/hub.env" ] || fail "join-hub.sh did not persist ~/.config/vix/hub.env"
 grep -qF 'HUB_URL=https://agent-deck-hub.tailnet.ts.net/' "$HOME_JOIN/.config/vix/hub.env" \
     || fail "persisted hub.env missing HUB_URL"
-echo "$out" | grep -qF "vix hub-token" || fail "join-hub.sh output missing vix hub-token hint"
-echo "$out" | grep -qF "vix token" || fail "join-hub.sh output missing vix token hint"
+grep -qF "vix hub-token" <<<"$out" || fail "join-hub.sh output missing vix hub-token hint"
+grep -qF "vix token" <<<"$out" || fail "join-hub.sh output missing vix token hint"
 
 # Switching to a DIFFERENT --hub must clear stale HUB_PUBKEY and GCP_* from old hub.env
 cat > "$HOME_JOIN/.config/vix/hub.env" <<'EOF'
@@ -295,7 +295,7 @@ GCP_VM_NAME="saved-vm"
 EOF
 out="$(HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" PATH="$STUB_BIN:$PATH" \
     "$REPO_DIR/hub/deploy-gcp.sh" --destroy --name explicit-vm --zone us-west1-b)"
-echo "$out" | grep -qF "instances delete explicit-vm --project=saved-proj --zone=us-west1-b" \
+grep -qF "instances delete explicit-vm --project=saved-proj --zone=us-west1-b" <<<"$out" \
     || fail "deploy-gcp.sh let saved hub.env overwrite explicit --name/--zone: $out"
 # Destroy matching legacy hub.env (while preserving non-matching current hub.env)
 mkdir -p "$HOME_GCP/.config/agent-ctl"
@@ -308,3 +308,77 @@ HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" PATH="$STUB_BIN:$PATH" \
     "$REPO_DIR/hub/deploy-gcp.sh" --destroy --name explicit-vm --zone us-west1-b >/dev/null
 [ ! -f "$HOME_GCP/.config/agent-ctl/hub.env" ] || fail "deploy-gcp.sh did not remove matching legacy hub.env"
 [ -f "$HOME_GCP/.config/vix/hub.env" ] || fail "deploy-gcp.sh removed unrelated current hub.env"
+
+# 4b. hub/deploy-gcp.sh: --update-binary validates ELF binary, uploads via gcloud scp, enables remote_control, disables autoupdate
+if HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" PATH="$STUB_BIN:$PATH" \
+    "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$TMP/nonexistent-bin" >/dev/null 2>&1; then
+    fail "deploy-gcp.sh --update-binary must reject missing binary"
+fi
+printf '#!/bin/sh\necho not-elf\n' > "$TMP/not-elf"
+if HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" PATH="$STUB_BIN:$PATH" \
+    "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$TMP/not-elf" >/dev/null 2>&1; then
+    fail "deploy-gcp.sh --update-binary must reject non-ELF file"
+fi
+printf '\177ELF\002\001\001\000fake-linux-binary' > "$TMP/fake-agent-deck"
+out="$(HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" PATH="$STUB_BIN:$PATH" \
+    "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$TMP/fake-agent-deck")"
+grep -qF "compute scp" <<<"$out" || fail "deploy-gcp.sh --update-binary did not upload via gcloud compute scp: $out"
+grep -qF "remote_control" <<<"$out" || fail "deploy-gcp.sh --update-binary did not enable remote_control = true: $out"
+grep -qF "agent-deck-autoupdate.timer" <<<"$out" || fail "deploy-gcp.sh --update-binary did not disable autoupdate timer: $out"
+grep -qF "auto_install" <<<"$out" || fail "deploy-gcp.sh --update-binary did not set auto_install = false: $out"
+grep -qF "systemctl --user restart agent-deck-web.service" <<<"$out" || fail "deploy-gcp.sh --update-binary did not restart web service: $out"
+
+# 4c. Fresh deploy with --binary rejects non-ELF file before calling gcloud
+if HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" PATH="$STUB_BIN:$PATH" \
+    "$REPO_DIR/hub/deploy-gcp.sh" --project test-p --binary "$TMP/not-elf" >/dev/null 2>&1; then
+    fail "deploy-gcp.sh --binary must reject non-ELF file"
+fi
+
+# 4d. End-to-end execution of remote TOML update + binary install via executable gcloud stub
+FAKE_VM_HOME="$TMP/fake-vm-home"
+mkdir -p "$FAKE_VM_HOME/.config/agent-deck" "$FAKE_VM_HOME/.local/bin"
+cat > "$FAKE_VM_HOME/.config/agent-deck/config.toml" <<'TOML'
+[web]
+phone_view = true
+remote_control = false
+
+[updates]
+auto_install = true
+auto_restart = true
+
+[profiles.work.claude]
+config_dir = "~/.claude-work"
+TOML
+EXEC_STUB="$TMP/exec-stub"
+mkdir -p "$EXEC_STUB"
+cat > "$EXEC_STUB/systemctl" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat > "$EXEC_STUB/gcloud" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = "compute" ] && [ "$2" = "scp" ]; then
+    src="$3"
+    dst="${4#*:}"
+    cp "$src" "$FAKE_VM_HOME/$dst"
+elif [ "$1" = "compute" ] && [ "$2" = "ssh" ]; then
+    cmd=""
+    for a in "$@"; do
+        case "$a" in --command=*) cmd="${a#--command=}" ;; esac
+    done
+    HOME="$FAKE_VM_HOME" PATH="$STUB_DIR:$PATH" bash -c "$cmd"
+fi
+EOF
+chmod +x "$EXEC_STUB/systemctl" "$EXEC_STUB/gcloud"
+# Run twice to verify idempotency and preservation of unrelated sections
+for _ in 1 2; do
+    FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+        PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$TMP/fake-agent-deck" >/dev/null
+done
+[ -x "$FAKE_VM_HOME/.local/bin/agent-deck" ] || fail "remote binary not installed executable"
+cfg_vm="$FAKE_VM_HOME/.config/agent-deck/config.toml"
+[ "$(grep -c '^remote_control = true$' "$cfg_vm")" -eq 1 ] || fail "expected exactly one remote_control = true: $(cat "$cfg_vm")"
+[ "$(grep -c '^auto_install = false$' "$cfg_vm")" -eq 1 ] || fail "expected exactly one auto_install = false: $(cat "$cfg_vm")"
+grep -qF 'config_dir = "~/.claude-work"' "$cfg_vm" || fail "unrelated profile section clobbered in hub config.toml"
+case "$(ls -l "$cfg_vm")" in -rw-------*) ;; *) fail "hub config.toml must remain mode 600" ;; esac

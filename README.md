@@ -163,6 +163,7 @@ VIX_DIR="${VIX_HOME:-$HOME/.local/share/vix}"      # or ~/vix for a git checkout
 vix hub-token                                       # Print hub web token from any joined PC
 "$VIX_DIR/hub/deploy-gcp.sh" --token                # Print hub web token via gcloud
 "$VIX_DIR/hub/deploy-gcp.sh" --rotate-token         # Rotate token blind (invalidates old token)
+"$VIX_DIR/hub/deploy-gcp.sh" --update-binary <bin>  # Upload fork binary, enable remote_control, pause auto-update
 "$VIX_DIR/hub/deploy-gcp.sh" --remove-pc <name>     # Remove a PC from hub + --stream-remotes
 "$VIX_DIR/hub/deploy-gcp.sh" --destroy              # Delete the GCP VM
 ```

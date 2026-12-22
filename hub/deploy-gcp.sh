@@ -12,6 +12,7 @@ DISK_SIZE="30GB"
 DISK_TYPE="pd-standard"
 NETWORK_TIER="STANDARD"
 ACTION="deploy"
+BINARY_PATH=""
 YES=0
 
 HUB_ENV_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/vix"
@@ -28,8 +29,10 @@ Deploy options (default action):
   --name <vm-name>       VM name (default: agent-deck-hub)
   --machine-type <type>  Machine type (default: e2-micro)
   --disk-size <size>     Boot disk size (default: 30GB)
+  --binary <path>        Upload a local Linux ELF agent-deck binary (disables upstream auto-update)
 
 Management actions:
+  --update-binary <path> Upload a local Linux ELF agent-deck binary to an existing hub & restart web UI
   --token                Print the hub's web login token directly in your terminal
   --rotate-token         Rotate the hub's web login token without printing it
   --remove-pc <name>     Remove a remote PC from the hub & --stream-remotes
@@ -38,26 +41,46 @@ Management actions:
 EOF
 }
 
+validate_linux_binary() {
+    local bin="$1"
+    [ -f "$bin" ] && [ -r "$bin" ] && [ -s "$bin" ] || {
+        echo "Error: binary not found, unreadable, or empty: $bin" >&2
+        exit 1
+    }
+    local magic
+    magic="$(LC_ALL=C head -c 4 "$bin" | od -An -tx1 | tr -d ' \n')"
+    if [ "$magic" != "7f454c46" ]; then
+        echo "Error: '$bin' is not a Linux ELF binary (build with GOOS=linux GOARCH=amd64)." >&2
+        exit 1
+    fi
+}
+
 REMOVE_PC=""
 ZONE_SET=0
 VM_NAME_SET=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --project)      PROJECT="${2:?missing value}"; shift ;;
-        --zone)         ZONE="${2:?missing value}"; ZONE_SET=1; shift ;;
-        --name)         VM_NAME="${2:?missing value}"; VM_NAME_SET=1; shift ;;
-        --machine-type) MACHINE_TYPE="${2:?missing value}"; shift ;;
-        --disk-size)    DISK_SIZE="${2:?missing value}"; shift ;;
-        --token)        ACTION="token" ;;
-        --rotate-token) ACTION="rotate" ;;
-        --remove-pc)    ACTION="remove-pc"; REMOVE_PC="${2:?--remove-pc requires a name}"; shift ;;
-        --destroy)      ACTION="destroy" ;;
-        --yes)          YES=1 ;;
-        -h|--help)      usage; exit 0 ;;
+        --project)       PROJECT="${2:?missing value}"; shift ;;
+        --zone)          ZONE="${2:?missing value}"; ZONE_SET=1; shift ;;
+        --name)          VM_NAME="${2:?missing value}"; VM_NAME_SET=1; shift ;;
+        --machine-type)  MACHINE_TYPE="${2:?missing value}"; shift ;;
+        --disk-size)     DISK_SIZE="${2:?missing value}"; shift ;;
+        --binary)        BINARY_PATH="${2:?--binary requires a file path}"; shift ;;
+        --update-binary) ACTION="update-binary"; BINARY_PATH="${2:?--update-binary requires a file path}"; shift ;;
+        --token)         ACTION="token" ;;
+        --rotate-token)  ACTION="rotate" ;;
+        --remove-pc)     ACTION="remove-pc"; REMOVE_PC="${2:?--remove-pc requires a name}"; shift ;;
+        --destroy)       ACTION="destroy" ;;
+        --yes)           YES=1 ;;
+        -h|--help)       usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
     esac
     shift
 done
+
+if [ -n "$BINARY_PATH" ]; then
+    validate_linux_binary "$BINARY_PATH"
+fi
 
 command -v gcloud >/dev/null 2>&1 || { echo "Error: gcloud CLI is required." >&2; exit 1; }
 command -v jq     >/dev/null 2>&1 || { echo "Error: jq is required." >&2; exit 1; }
@@ -88,7 +111,71 @@ gssh() {
     gcloud compute ssh "$VM_NAME" --project="$PROJECT" --zone="$ZONE" --quiet --command="$1"
 }
 
+gscp() {
+    gcloud compute scp "$1" "${VM_NAME}:$2" --project="$PROJECT" --zone="$ZONE" --quiet
+}
+
+# Portable remote helper to idempotently set key = val under [section] in config.toml (mode 600).
+REMOTE_SET_TOML='
+set_toml_key() {
+    sec="$1"; key="$2"; val="$3"; file="$4"
+    mkdir -p "$(dirname "$file")"
+    chmod 700 "$(dirname "$file")"
+    [ -f "$file" ] || : > "$file"
+    tmp="${file}.tmp.$$"
+    awk -v sec="$sec" -v key="$key" -v val="$val" '\''
+        function flush_sec() {
+            if (in_sec && !done) {
+                print key " = " val
+                done = 1
+            }
+        }
+        /^[[:space:]]*\[/ {
+            flush_sec()
+            in_sec = ($0 ~ "^[[:space:]]*\\[" sec "\\][[:space:]]*(#.*)?$")
+            print
+            next
+        }
+        in_sec && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+            print key " = " val
+            done = 1
+            next
+        }
+        { print }
+        END {
+            flush_sec()
+            if (!done) {
+                print ""
+                print "[" sec "]"
+                print key " = " val
+            }
+        }
+    '\'' "$file" > "$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$file"
+}
+'
+
 case "$ACTION" in
+    update-binary)
+        echo "==> Uploading fork binary to $VM_NAME ($PROJECT / $ZONE)"
+        gssh 'mkdir -p "$HOME/.local/bin"'
+        gscp "$BINARY_PATH" '.local/bin/.agent-deck.new'
+        gssh "set -euo pipefail
+${REMOTE_SET_TOML}
+chmod 755 \"\$HOME/.local/bin/.agent-deck.new\"
+mv -f \"\$HOME/.local/bin/.agent-deck.new\" \"\$HOME/.local/bin/agent-deck\"
+CFG=\"\$HOME/.config/agent-deck/config.toml\"
+set_toml_key web phone_view true \"\$CFG\"
+set_toml_key web remote_control true \"\$CFG\"
+set_toml_key updates auto_install false \"\$CFG\"
+systemctl --user disable --now agent-deck-autoupdate.timer 2>/dev/null || true
+systemctl --user restart agent-deck-web.service
+sleep 2
+systemctl --user is-active agent-deck-web.service"
+        echo "==> Updated $VM_NAME with local binary, enabled [web] remote_control = true, and paused upstream auto-update."
+        exit 0
+        ;;
     token)
         gssh 'cat "$HOME/.local/share/agent-deck/web-default-token"'
         exit 0
@@ -157,64 +244,73 @@ else
 fi
 
 echo "==> Installing tmux, jq, Tailscale, and agent-deck on $VM_NAME"
-gssh 'set -euo pipefail
+if [ -n "$BINARY_PATH" ]; then
+    gssh 'mkdir -p "$HOME/.local/bin"'
+    gscp "$BINARY_PATH" '.local/bin/.agent-deck.new'
+fi
+AUTO_INSTALL_VAL="true"
+[ -n "$BINARY_PATH" ] && AUTO_INSTALL_VAL="false"
+gssh "set -euo pipefail
+${REMOTE_SET_TOML}
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux jq git curl
 command -v tailscale >/dev/null 2>&1 || curl -fsSL https://tailscale.com/install.sh | sudo sh
-if [ ! -x "$HOME/.local/bin/agent-deck" ]; then
+if [ -f \"\$HOME/.local/bin/.agent-deck.new\" ]; then
+    chmod 755 \"\$HOME/.local/bin/.agent-deck.new\"
+    mv -f \"\$HOME/.local/bin/.agent-deck.new\" \"\$HOME/.local/bin/agent-deck\"
+elif [ ! -x \"\$HOME/.local/bin/agent-deck\" ]; then
     curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh \
-        | bash -s -- --dir "$HOME/.local/bin" --non-interactive --skip-tmux-config
+        | bash -s -- --dir \"\$HOME/.local/bin\" --non-interactive --skip-tmux-config
 fi
-grep -qF "\$HOME/.local/bin" "$HOME/.bashrc" || echo "export PATH=\"\$HOME/.local/bin:\$PATH\"" >> "$HOME/.bashrc"
-mkdir -p -m 700 "$HOME/.config/agent-deck"
-if [ ! -f "$HOME/.config/agent-deck/config.toml" ]; then
-    cat > "$HOME/.config/agent-deck/config.toml" <<TOML
-[web]
-phone_view = true
-
-[updates]
-auto_install = true
-auto_restart = true
-TOML
-    chmod 600 "$HOME/.config/agent-deck/config.toml"
-fi
-test -f "$HOME/.ssh/id_ed25519" || ssh-keygen -t ed25519 -N "" -C "agent-deck-hub" -f "$HOME/.ssh/id_ed25519" >/dev/null
-sudo loginctl enable-linger "$USER"'
+grep -qF '\$HOME/.local/bin' \"\$HOME/.bashrc\" || echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> \"\$HOME/.bashrc\"
+CFG=\"\$HOME/.config/agent-deck/config.toml\"
+set_toml_key web phone_view true \"\$CFG\"
+set_toml_key web remote_control true \"\$CFG\"
+set_toml_key updates auto_install ${AUTO_INSTALL_VAL} \"\$CFG\"
+set_toml_key updates auto_restart true \"\$CFG\"
+test -f \"\$HOME/.ssh/id_ed25519\" || ssh-keygen -t ed25519 -N '' -C 'agent-deck-hub' -f \"\$HOME/.ssh/id_ed25519\" >/dev/null
+sudo loginctl enable-linger \"\$USER\""
 
 echo "==> Connecting $VM_NAME to Tailscale (click the link if prompted)"
 gssh 'sudo tailscale up --ssh && sudo tailscale set --auto-update'
 
-echo "==> Starting agent-deck-web.service, daily auto-update timer, and private Tailscale Serve"
-HUB_META=$(gssh 'set -euo pipefail
-TS_HOST=$(tailscale status --self --json | jq -r ".Self.DNSName | rtrimstr(\".\")")
-mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/systemd/user/agent-deck-autoupdate.service.d"
-cat > "$HOME/.config/systemd/user/agent-deck-web.service" <<EOF
+echo "==> Starting agent-deck-web.service, auto-update policy, and private Tailscale Serve"
+USE_FORK_BIN=0
+[ -n "$BINARY_PATH" ] && USE_FORK_BIN=1
+HUB_META=$(gssh "set -euo pipefail
+TS_HOST=\$(tailscale status --self --json | jq -r '.Self.DNSName | rtrimstr(\".\")')
+mkdir -p \"\$HOME/.config/systemd/user\" \"\$HOME/.config/systemd/user/agent-deck-autoupdate.service.d\"
+cat > \"\$HOME/.config/systemd/user/agent-deck-web.service\" <<EOF
 [Unit]
 Description=Agent Deck Cloud Hub
 After=network.target
 
 [Service]
 Type=simple
-ExecStart=$HOME/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host $TS_HOST
+ExecStart=\$HOME/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host \$TS_HOST
 Restart=on-failure
 RestartSec=3
-Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 
 [Install]
 WantedBy=default.target
 EOF
 # Restart the headless web service automatically whenever agent-deck self-updates
-cat > "$HOME/.config/systemd/user/agent-deck-autoupdate.service.d/restart-web.conf" <<EOF
+cat > \"\$HOME/.config/systemd/user/agent-deck-autoupdate.service.d/restart-web.conf\" <<EOF
 [Service]
 ExecStartPost=-/usr/bin/systemctl --user try-restart agent-deck-web.service
 EOF
-"$HOME/.local/bin/agent-deck" update --install-timer >/dev/null 2>&1 || true
+if [ \"${USE_FORK_BIN}\" -eq 1 ]; then
+    systemctl --user disable --now agent-deck-autoupdate.timer 2>/dev/null || true
+else
+    \"\$HOME/.local/bin/agent-deck\" update --install-timer >/dev/null 2>&1 || true
+fi
 systemctl --user daemon-reload
 systemctl --user enable --now agent-deck-web.service
 sleep 2
 systemctl --user is-active agent-deck-web.service >/dev/null
 sudo tailscale serve --bg 8420 >/dev/null
-printf "%s\t%s\t%s\n" "$USER" "$TS_HOST" "$(cat "$HOME/.ssh/id_ed25519.pub")"')
+printf '%s\t%s\t%s\n' \"\$USER\" \"\$TS_HOST\" \"\$(cat \"\$HOME/.ssh/id_ed25519.pub\")\"")
 
 IFS=$'\t' read -r HUB_USER HUB_TS_HOST HUB_PUBKEY <<< "$HUB_META"
 
