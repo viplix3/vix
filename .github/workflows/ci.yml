@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bash syntax and ShellCheck
+        run: |
+          set -euo pipefail
+          mapfile -t scripts < <(
+            git ls-files '*.sh' 'bin/*' | while IFS= read -r f; do
+              [ -f "$f" ] || continue
+              head -n 1 "$f" | grep -qE '^#!.*(ba)?sh' && printf '%s\n' "$f"
+            done
+          )
+          echo "Checking ${#scripts[@]} shell scripts..."
+          for f in "${scripts[@]}"; do
+            bash -n "$f"
+          done
+          shellcheck -S warning "${scripts[@]}"
+
+      - name: Validate JSON files
+        run: |
+          set -euo pipefail
+          mapfile -t jsons < <(git ls-files '*.json')
+          for f in "${jsons[@]}"; do
+            [ -f "$f" ] || continue
+            jq empty "$f"
+          done
+
+      - name: Secret hygiene check
+        run: |
+          set -euo pipefail
+          pattern='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}'
+          if git grep -n -I -E "$pattern" -- ':(exclude).github/workflows/ci.yml'; then
+            echo "::error::Potential secret or private key detected in tracked files"
+            exit 1
+          fi
+
+      - name: Run repo verification harness (when present)
+        run: |
+          set -euo pipefail
+          if [ -x checks/run.sh ]; then
+            ./checks/run.sh
+          else
+            echo "checks/run.sh not present yet (will be enforced once added)."
+          fi
