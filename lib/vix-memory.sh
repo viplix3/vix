@@ -372,10 +372,12 @@ cmd_add() {
             note="${note:+${note} }${pos[$idx]}"
         done
     else
-        local word
-        for word in "${pos[@]}"; do
-            note="${note:+${note} }${word}"
-        done
+        if [ "${#pos[@]}" -gt 0 ]; then
+            local word
+            for word in "${pos[@]}"; do
+                note="${note:+${note} }${word}"
+            done
+        fi
     fi
     [ -n "$note" ] || { echo "Error: memory note cannot be empty." >&2; return 1; }
     if grep -Eq "$SECRET_PATTERN" <<< "$note"; then
@@ -518,9 +520,11 @@ cmd_sync() {
     if [ "${#peers[@]}" -eq 0 ] && [ -n "${VIX_MEMORY_PEERS:-}" ]; then
         local raw_peers=() p
         IFS=', ' read -r -a raw_peers <<< "$VIX_MEMORY_PEERS"
-        for p in "${raw_peers[@]}"; do
-            [ -n "$p" ] && peers+=("$p")
-        done
+        if [ "${#raw_peers[@]}" -gt 0 ]; then
+            for p in "${raw_peers[@]}"; do
+                [ -n "$p" ] && peers+=("$p")
+            done
+        fi
     fi
     if [ "${#peers[@]}" -eq 0 ]; then
         local discovered p ssh_user
@@ -540,14 +544,16 @@ cmd_sync() {
     if [ -n "${VIX_MEMORY_SYNC_PROFILES:-}" ]; then
         local raw_profs=() prof
         IFS=', ' read -r -a raw_profs <<< "$VIX_MEMORY_SYNC_PROFILES"
-        for prof in "${raw_profs[@]}"; do
-            [ -n "$prof" ] || continue
-            if [[ ! "$prof" =~ ^[A-Za-z0-9_-]+$ ]]; then
-                echo "Error: invalid profile '${prof}' in VIX_MEMORY_SYNC_PROFILES." >&2
-                return 1
-            fi
-            profile_filters+=("--include=/${prof}/")
-        done
+        if [ "${#raw_profs[@]}" -gt 0 ]; then
+            for prof in "${raw_profs[@]}"; do
+                [ -n "$prof" ] || continue
+                if [[ ! "$prof" =~ ^[A-Za-z0-9_-]+$ ]]; then
+                    echo "Error: invalid profile '${prof}' in VIX_MEMORY_SYNC_PROFILES." >&2
+                    return 1
+                fi
+                profile_filters+=("--include=/${prof}/")
+            done
+        fi
         if [ "${#profile_filters[@]}" -eq 0 ]; then
             echo "Error: VIX_MEMORY_SYNC_PROFILES is set but contains no valid profiles." >&2
             return 1
@@ -564,7 +570,18 @@ cmd_sync() {
     mkdir -p "$MEM_ROOT"
     chmod 700 "$MEM_ROOT"
 
-    local synced=0 failed=0 peer_idx=0
+    # file_is_prefix <shorter> <longer> <tmp_prefix>: returns 0 iff shorter is a byte prefix of longer.
+    file_is_prefix() {
+        local short_f="$1" long_f="$2" ptmp="$3"
+        local sb lb
+        sb="$(wc -c < "$short_f" | tr -d '[:space:]')"
+        lb="$(wc -c < "$long_f" | tr -d '[:space:]')"
+        [ "$sb" -le "$lb" ] || return 1
+        head -c "$sb" "$long_f" > "$ptmp"
+        cmp -s "$short_f" "$ptmp"
+    }
+
+    local synced=0 failed=0 conflicts=0 peer_idx=0
     local ssh_cmd="ssh -o BatchMode=yes -o ConnectTimeout=8"
     SYNC_TMP="$(mktemp -d)"
     trap 'rm -rf "${SYNC_TMP:-}"' EXIT
@@ -591,61 +608,61 @@ cmd_sync() {
             continue
         fi
 
-        local pull_args=(-rlptDz --no-links --update --prune-empty-dirs "--chmod=D700,F600" "--exclude=hosts/${hid}.md")
         local stage_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=D700,F600")
         local push_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=D700,F600")
         if [ "${#profile_filters[@]}" -gt 0 ]; then
-            pull_args+=("${profile_filters[@]}" "--exclude=/*/")
             stage_args+=("${profile_filters[@]}" "--exclude=/*/")
             push_args+=("${profile_filters[@]}" "--exclude=/*/")
         fi
-        pull_args+=(--include='*/' --include='hosts/' --include='hosts/*.md' --exclude='*' -e "$ssh_cmd")
-        stage_args+=(--include='*/' --include='hosts/' "--include=hosts/${hid}.md" --exclude='*' -e "$ssh_cmd")
+        stage_args+=(--include='*/' --include='hosts/' --include='hosts/*.md' --exclude='*' -e "$ssh_cmd")
         push_args+=(--include='*/' --include='hosts/' "--include=hosts/${hid}.md" --exclude='*' -e "$ssh_cmd")
 
-        if ! rsync "${pull_args[@]}" "${peer}:${remote_mem}/" "${MEM_ROOT}/"; then
+        # Pull all remote host files into a staging dir first so append-only monotonicity protects
+        # BOTH foreign host files (pull) and our own host file (push) against truncation/divergence.
+        local stage_dir="${SYNC_TMP}/peer-${peer_idx}"
+        mkdir -p "$stage_dir"
+        chmod 700 "$stage_dir"
+        if ! rsync "${stage_args[@]}" "${peer}:${remote_mem}/" "${stage_dir}/"; then
             echo "warn: pull from ${peer} failed" >&2
             failed=$((failed + 1))
             continue
         fi
 
-        # Guard against destroying our own host history on the peer (e.g. wiped local store or cloned host-id).
-        local stage_dir="${SYNC_TMP}/peer-${peer_idx}"
-        mkdir -p "$stage_dir"
-        chmod 700 "$stage_dir"
-        if ! rsync "${stage_args[@]}" "${peer}:${remote_mem}/" "${stage_dir}/"; then
-            echo "warn: could not inspect remote own-host history on ${peer}; skipping push" >&2
-            failed=$((failed + 1))
-            continue
-        fi
-        local push_blocked=0 rf rel lf remote_bytes local_bytes
+        local peer_conflict=0 rf rel lf bname ptmp="${stage_dir}/.prefix"
         while IFS= read -r -d '' rf; do
             [ -f "$rf" ] && [ ! -L "$rf" ] || continue
             rel="${rf#"${stage_dir}/"}"
             lf="${MEM_ROOT}/${rel}"
+            bname="$(basename "$rf")"
             if [ ! -f "$lf" ]; then
                 mkdir -p "$(dirname "$lf")"
                 chmod 700 "$(dirname "$lf")"
                 cp "$rf" "$lf"
                 chmod 600 "$lf"
-                echo "Restored missing local host history ${rel} from ${peer}"
+                if [ "$bname" = "${hid}.md" ]; then
+                    echo "Restored missing local host history ${rel} from ${peer}"
+                fi
+            elif cmp -s "$rf" "$lf"; then
+                continue
+            elif file_is_prefix "$lf" "$rf" "$ptmp"; then
+                cp "$rf" "$lf"
+                chmod 600 "$lf"
+                if [ "$bname" = "${hid}.md" ]; then
+                    echo "Fast-forwarded local host history ${rel} from ${peer}"
+                fi
+            elif file_is_prefix "$rf" "$lf" "$ptmp"; then
+                # Local file is strictly longer with matching prefix: keep local (allowed to push own file,
+                # and avoids overwriting a newer local copy of a third host in a multi-PC mesh).
+                continue
             else
-                remote_bytes="$(wc -c < "$rf" | tr -d '[:space:]')"
-                local_bytes="$(wc -c < "$lf" | tr -d '[:space:]')"
-                if [ "$local_bytes" -lt "$remote_bytes" ]; then
-                    echo "warn: refusing to overwrite ${rel} on ${peer} (peer has longer history for host '${hid}')" >&2
-                    push_blocked=1
-                    break
-                fi
-                head -c "$remote_bytes" "$lf" > "${stage_dir}/.prefix"
-                if ! cmp -s "$rf" "${stage_dir}/.prefix"; then
-                    echo "warn: refusing to overwrite ${rel} on ${peer} (local and peer histories diverged for host '${hid}')" >&2
-                    push_blocked=1
-                    break
-                fi
+                echo "warn: history divergence for ${rel} with ${peer}; keeping local copy and refusing push." >&2
+                echo "warn: reconcile ${lf} against ${peer}:${remote_mem}/${rel} (or give the cloned PC a distinct ~/.config/vix/host-id)." >&2
+                peer_conflict=1
             fi
-        done < <(find "${stage_dir}/" -type f -name "${hid}.md" -print0)
-        if [ "$push_blocked" -eq 1 ]; then
+        done < <(find "${stage_dir}/" -type f -path '*/hosts/*.md' -print0)
+
+        if [ "$peer_conflict" -eq 1 ]; then
+            conflicts=$((conflicts + 1))
             failed=$((failed + 1))
             continue
         fi
@@ -662,7 +679,7 @@ cmd_sync() {
     if [ "$dry_run" -eq 0 ]; then
         rebuild_all
         echo "P2P memory sync complete: ${synced} peer(s) synced, ${failed} skipped/failed."
-        [ "$synced" -gt 0 ] || [ "$failed" -eq 0 ]
+        [ "$conflicts" -eq 0 ] && { [ "$synced" -gt 0 ] || [ "$failed" -eq 0 ]; }
     fi
 }
 
@@ -697,6 +714,12 @@ cmd_timer() {
     local self_path
     self_path="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
     local timer_path="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    case "$CFG_BASE$STATE_BASE" in
+        *$'\n'*|*\'*|*\"*)
+            echo "Error: unsafe characters in XDG_CONFIG_HOME or XDG_STATE_HOME." >&2
+            return 1
+            ;;
+    esac
     if [ "$mode" = "enable" ]; then
         check_unpersisted_timer_env || return 1
         if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
@@ -708,7 +731,9 @@ Description=Pure P2P Tailscale memory sync for vix
 
 [Service]
 Type=oneshot
-Environment=PATH=${timer_path}
+Environment="PATH=${timer_path}"
+Environment="XDG_CONFIG_HOME=${CFG_BASE}"
+Environment="XDG_STATE_HOME=${STATE_BASE}"
 ExecStart=${self_path} sync
 EOF
             cat > "$udir/vix-memory-sync.timer" <<'EOF'
@@ -728,7 +753,7 @@ EOF
             echo "Enabled systemd user timer: vix-memory-sync.timer (pure P2P, every 5m)"
         elif command -v crontab >/dev/null 2>&1; then
             local marker="# vix-memory-sync"
-            local line="*/5 * * * * PATH=${timer_path} ${self_path} sync ${marker}"
+            local line="*/5 * * * * PATH=${timer_path} XDG_CONFIG_HOME='${CFG_BASE}' XDG_STATE_HOME='${STATE_BASE}' '${self_path}' sync ${marker}"
             local existing
             existing="$(crontab -l 2>/dev/null | grep -vF "$marker" || true)"
             if [ -n "$existing" ]; then
@@ -749,12 +774,14 @@ EOF
             systemctl --user daemon-reload 2>/dev/null || true
         fi
         if command -v crontab >/dev/null 2>&1; then
-            local existing
-            existing="$(crontab -l 2>/dev/null | grep -vF "# vix-memory-sync" || true)"
-            if [ -n "$existing" ]; then
-                printf '%s\n' "$existing" | crontab - 2>/dev/null || true
-            else
-                printf '' | crontab - 2>/dev/null || true
+            local cur_cron filtered
+            if cur_cron="$(crontab -l 2>/dev/null)" && grep -qF "# vix-memory-sync" <<<"$cur_cron"; then
+                filtered="$(grep -vF "# vix-memory-sync" <<<"$cur_cron" || true)"
+                if [ -n "$filtered" ]; then
+                    printf '%s\n' "$filtered" | crontab -
+                else
+                    crontab -r 2>/dev/null || printf '' | crontab -
+                fi
             fi
         fi
         echo "Disabled vix P2P memory sync timer"

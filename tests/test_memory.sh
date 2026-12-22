@@ -318,27 +318,55 @@ if [ -d "$PC_B_MEM/work" ]; then
     fail "VIX_MEMORY_SYNC_PROFILES=default leaked work profile to peer"
 fi
 
-# 6b. Data-loss protection: if peer has a LONGER/diverged copy of hosts/pc-a.md, sync must refuse push and preserve peer history!
-printf -- '- [2026-12-22 08:00Z] Precious peer history line\n' >> "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+# 6b. Monotonic fast-forward, divergence protection (both push and pull), and lost-store recovery:
+# (i) Peer has a strict append-only extension of hosts/pc-a.md -> fast-forwards local pc-a.md cleanly
+printf -- '- [2026-12-22 08:00Z] Peer extended pc-a history\n' >> "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
+grep -qF "Peer extended pc-a history" "$host_a_file" || fail "sync did not fast-forward local own-host file when local was prefix of peer"
+
+# (ii) Diverged own-host history where local is LONGER than peer (tests cmp branch!) -> refuses push, exits non-zero, preserves peer
+cp "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" "$TMP/pc-a-peer.bak"
+printf -- '- [2026-12-22 08:10Z] Peer diverged branch\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
 if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null 2>&1; then
-    fail "sync must refuse push when peer has longer own-host history"
+    fail "sync must fail closed on diverged own-host history (even when local is longer than peer)"
 fi
-grep -qF "Precious peer history line" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" \
-    || fail "sync destroyed peer's longer own-host history"
+grep -qF "Peer diverged branch" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" \
+    || fail "sync overwrote diverged own-host file on peer"
+mv "$TMP/pc-a-peer.bak" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+
+# (iii) Pull protection: peer has a NEWER, SHORTER diverged foreign host file (pc-b.md after pc-b wiped store) -> must NOT overwrite local pc-b.md!
+local_pc_b="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-b.md"
+printf -- '- [2026-12-22 07:30Z] Second precious pc-b note\n' >> "$local_pc_b"
+printf -- '- [2026-12-22 09:00Z] Wiped short note\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
+sleep 1
+touch "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
+if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null 2>&1; then
+    fail "sync must fail closed when peer presents a shorter diverged foreign host file"
+fi
+grep -qF "Second precious pc-b note" "$local_pc_b" || fail "pull destroyed local foreign host history with newer shorter file"
+cp "$local_pc_b" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
 
 # 6c. Recovery: if local hosts/pc-a.md is wiped, sync restores it from peer instead of losing it
 rm -f "$host_a_file"
 TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
-grep -qF "Precious peer history line" "$host_a_file" || fail "sync did not restore missing local own-host history from peer"
-grep -qF "Precious peer history line" "$proj_file" || fail "restored history not recompiled into PROJECT.md"
+grep -qF "Peer extended pc-a history" "$host_a_file" || fail "sync did not restore missing local own-host history from peer"
+grep -qF "Peer extended pc-a history" "$proj_file" || fail "restored history not recompiled into PROJECT.md"
 
 # 6d. Symlinked VIX_MEMORY_DIR still rebuilds PROJECT.md cleanly
 ln -s "$XDG_STATE_HOME/vix/memory" "$TMP/mem-symlink"
 rm -f "$proj_file"
 VIX_MEMORY_DIR="$TMP/mem-symlink" "$MEM_BIN" rebuild
 [ -s "$proj_file" ] || fail "rebuild did not descend into symlinked VIX_MEMORY_DIR"
+
+# 6e. Empty-array edge cases under set -u (Bash 3.2 safety): empty add & separator-only VIX_MEMORY_PEERS
+if (cd "$HOME/personal/app" && "$MEM_BIN" add >/dev/null 2>&1); then
+    fail "add with no note must fail cleanly"
+fi
+VIX_MEMORY_PEERS=", ," PATH="$STUB_BIN:$PATH" "$MEM_BIN" sync --dry-run >/dev/null || fail "separator-only VIX_MEMORY_PEERS must not abort with unbound variable"
 
 # 7. Repo with NO origin remote shares the exact same slug and PROJECT.md across linked worktrees
 NOREMOTE="$HOME/personal/no-remote"
@@ -373,7 +401,7 @@ if grep -qF "FEATURE.md" <<<"$main_override"; then
     fail "paths --branch main on a feature branch must not include FEATURE.md: $main_override"
 fi
 
-# 10. enable-sync / disable-sync: refuses unpersisted env-only sync settings; stubbed systemd and crontab idempotency & PATH
+# 10. enable-sync / disable-sync: refuses unpersisted env-only sync settings; isolated stubs never touch real crontab; embeds XDG paths
 SYSD_BIN="$TMP/sysd-bin"
 mkdir -p "$SYSD_BIN"
 cat > "$SYSD_BIN/systemctl" <<'EOF'
@@ -382,7 +410,17 @@ set -euo pipefail
 echo "SYSTEMCTL $*" >> "$TMP/timer.log"
 exit 0
 EOF
-chmod +x "$SYSD_BIN/systemctl"
+# Sentinel crontab stub: fails test if disable-sync ever tries to mutate crontab when crontab -l fails
+cat > "$SYSD_BIN/crontab" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "-l" ]; then
+    exit 1
+fi
+touch "$TMP/crontab-mutated"
+exit 1
+EOF
+chmod +x "$SYSD_BIN/systemctl" "$SYSD_BIN/crontab"
 if TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="default" "$MEM_BIN" enable-sync >/dev/null 2>&1; then
     fail "enable-sync must refuse when VIX_MEMORY_SYNC_PROFILES is only set in shell env and not persisted in memory.env"
 fi
@@ -392,8 +430,11 @@ chmod 600 "$XDG_CONFIG_HOME/vix/memory.env"
 TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="default" "$MEM_BIN" enable-sync >/dev/null
 [ -f "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync did not write systemd timer"
 [ -f "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "enable-sync did not write systemd service"
-grep -qF 'Environment=PATH=' "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing PATH"
+grep -qF 'Environment="PATH=' "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing PATH"
+grep -qF "XDG_CONFIG_HOME=${XDG_CONFIG_HOME}" "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing XDG_CONFIG_HOME"
+grep -qF "XDG_STATE_HOME=${XDG_STATE_HOME}" "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing XDG_STATE_HOME"
 TMP="$TMP" PATH="$SYSD_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
+[ ! -e "$TMP/crontab-mutated" ] || fail "disable-sync attempted to write crontab when crontab -l failed"
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "disable-sync did not remove systemd timer"
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "disable-sync did not remove systemd service"
 
@@ -409,6 +450,8 @@ cat > "$CRON_BIN/crontab" <<'EOF'
 set -euo pipefail
 if [ "${1:-}" = "-l" ]; then
     cat "$TMP/fake-crontab"
+elif [ "${1:-}" = "-r" ]; then
+    : > "$TMP/fake-crontab"
 else
     cat > "$TMP/fake-crontab.new"
     mv -f "$TMP/fake-crontab.new" "$TMP/fake-crontab"
@@ -419,6 +462,8 @@ TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null
 TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null
 assert_eq "$(grep -c '# vix-memory-sync' "$TMP/fake-crontab")" "1" "enable-sync cron must be idempotent"
 grep -qF 'PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin' "$TMP/fake-crontab" || fail "cron job missing explicit PATH"
+grep -qF "XDG_CONFIG_HOME='${XDG_CONFIG_HOME}'" "$TMP/fake-crontab" || fail "cron job missing XDG_CONFIG_HOME"
+grep -qF "XDG_STATE_HOME='${XDG_STATE_HOME}'" "$TMP/fake-crontab" || fail "cron job missing XDG_STATE_HOME"
 grep -qF '/usr/local/bin/other-job' "$TMP/fake-crontab" || fail "enable-sync clobbered unrelated cron job"
 TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
 assert_eq "$(grep -c '# vix-memory-sync' "$TMP/fake-crontab" || true)" "0" "disable-sync did not remove cron job"
