@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# TDD tests proving each deterministic rule in checks/rules/ catches real violations
+# and passes clean fixtures.
+set -euo pipefail
+
+REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+fail() { echo "ASSERT FAILED: $*" >&2; exit 1; }
+
+[ -x "$REPO_DIR/checks/run.sh" ] || fail "checks/run.sh must exist and be executable"
+
+# 1. 01-strict-bash.sh catches shell scripts missing `set -euo pipefail`
+RULE_STRICT="$REPO_DIR/checks/rules/01-strict-bash.sh"
+[ -x "$RULE_STRICT" ] || fail "missing executable $RULE_STRICT"
+
+BAD_STRICT="$TMP/bad-strict"
+mkdir -p "$BAD_STRICT/bin"
+cat > "$BAD_STRICT/bin/loose.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "no strict mode"
+EOF
+if "$RULE_STRICT" "$BAD_STRICT" >/dev/null 2>&1; then
+    fail "01-strict-bash.sh failed to reject script without set -euo pipefail"
+fi
+
+# 1b. Heredoc containing `set -euo pipefail` must NOT satisfy strict-mode prologue check
+BAD_HEREDOC="$TMP/bad-heredoc"
+mkdir -p "$BAD_HEREDOC/bin"
+cat > "$BAD_HEREDOC/bin/heredoc.sh" <<'EOF'
+#!/usr/bin/env bash
+cat <<'INNER' >/dev/null
+set -euo pipefail
+INNER
+EOF
+if "$RULE_STRICT" "$BAD_HEREDOC" >/dev/null 2>&1; then
+    fail "01-strict-bash.sh accepted set -euo pipefail inside a heredoc"
+fi
+
+GOOD_STRICT="$TMP/good-strict"
+mkdir -p "$GOOD_STRICT/bin"
+cat > "$GOOD_STRICT/bin/ok.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "strict"
+EOF
+cat > "$GOOD_STRICT/bin/bar.sh" <<'EOF'
+#!/usr/bin/env bash
+# vix:allow-non-strict (statusbar degrades gracefully)
+echo "bar"
+EOF
+"$RULE_STRICT" "$GOOD_STRICT" >/dev/null || fail "01-strict-bash.sh rejected valid scripts"
+
+# 2. 02-no-secrets.sh catches accidental private keys and GitHub/Anthropic tokens
+RULE_SECRETS="$REPO_DIR/checks/rules/02-no-secrets.sh"
+[ -x "$RULE_SECRETS" ] || fail "missing executable $RULE_SECRETS"
+
+BAD_SEC="$TMP/bad-sec"
+mkdir -p "$BAD_SEC"
+printf '%s\n' "-----BEGIN OPENSSH"" PRIVATE KEY-----" > "$BAD_SEC/leak.txt"
+if "$RULE_SECRETS" "$BAD_SEC" >/dev/null 2>&1; then
+    fail "02-no-secrets.sh failed to catch private key header"
+fi
+
+BAD_TOK="$TMP/bad-tok"
+mkdir -p "$BAD_TOK"
+printf 'token=%s%s\n' "ghp_" "1234567890abcdef1234567890abcdef1234" > "$BAD_TOK/leak.txt"
+if "$RULE_SECRETS" "$BAD_TOK" >/dev/null 2>&1; then
+    fail "02-no-secrets.sh failed to catch GitHub token"
+fi
+
+GOOD_SEC="$TMP/good-sec"
+mkdir -p "$GOOD_SEC"
+printf 'safe config example\n' > "$GOOD_SEC/ok.txt"
+"$RULE_SECRETS" "$GOOD_SEC" >/dev/null || fail "02-no-secrets.sh rejected clean fixture"
+
+# 3. 03-repo-hygiene.sh catches broken CLAUDE.md symlink and malformed skill frontmatter
+RULE_HYGIENE="$REPO_DIR/checks/rules/03-repo-hygiene.sh"
+[ -x "$RULE_HYGIENE" ] || fail "missing executable $RULE_HYGIENE"
+
+BAD_HYG="$TMP/bad-hyg"
+mkdir -p "$BAD_HYG/rules" "$BAD_HYG/skills/shared/broken"
+touch "$BAD_HYG/AGENTS.md" "$BAD_HYG/rules/AGENTS.md"
+# Missing CLAUDE.md -> AGENTS.md symlink and missing frontmatter in SKILL.md
+echo "# no frontmatter" > "$BAD_HYG/skills/shared/broken/SKILL.md"
+if "$RULE_HYGIENE" "$BAD_HYG" >/dev/null 2>&1; then
+    fail "03-repo-hygiene.sh failed to reject missing CLAUDE.md link / bad SKILL.md"
+fi
+
+GOOD_HYG="$TMP/good-hyg"
+mkdir -p "$GOOD_HYG/rules" "$GOOD_HYG/skills/shared/okskill"
+touch "$GOOD_HYG/AGENTS.md" "$GOOD_HYG/rules/AGENTS.md"
+ln -s AGENTS.md "$GOOD_HYG/CLAUDE.md"
+cat > "$GOOD_HYG/skills/shared/okskill/SKILL.md" <<'EOF'
+---
+name: okskill
+description: Valid test skill.
+---
+# Ok
+EOF
+"$RULE_HYGIENE" "$GOOD_HYG" >/dev/null || fail "03-repo-hygiene.sh rejected valid repo fixture"
+
+# 3b. Isolated negative fixtures for YAML skill metadata (valid repo structure otherwise)
+BAD_YAML_NULL="$TMP/bad-yaml-null"
+mkdir -p "$BAD_YAML_NULL/rules" "$BAD_YAML_NULL/skills/shared/nullmeta"
+touch "$BAD_YAML_NULL/AGENTS.md" "$BAD_YAML_NULL/rules/AGENTS.md"
+ln -s AGENTS.md "$BAD_YAML_NULL/CLAUDE.md"
+cat > "$BAD_YAML_NULL/skills/shared/nullmeta/SKILL.md" <<'EOF'
+---
+name: # no value
+description: # no value
+---
+# Null metadata
+EOF
+if "$RULE_HYGIENE" "$BAD_YAML_NULL" >/dev/null 2>&1; then
+    fail "03-repo-hygiene.sh accepted comment-only null YAML metadata"
+fi
+
+BAD_YAML_SYNTAX="$TMP/bad-yaml-syntax"
+mkdir -p "$BAD_YAML_SYNTAX/rules" "$BAD_YAML_SYNTAX/skills/shared/badmeta"
+touch "$BAD_YAML_SYNTAX/AGENTS.md" "$BAD_YAML_SYNTAX/rules/AGENTS.md"
+ln -s AGENTS.md "$BAD_YAML_SYNTAX/CLAUDE.md"
+cat > "$BAD_YAML_SYNTAX/skills/shared/badmeta/SKILL.md" <<'EOF'
+---
+name: [unterminated
+description: Valid description
+---
+# Malformed YAML
+EOF
+if "$RULE_HYGIENE" "$BAD_YAML_SYNTAX" >/dev/null 2>&1; then
+    fail "03-repo-hygiene.sh accepted malformed YAML frontmatter"
+fi
+
+# 4. checks/run.sh must fail closed on bad bash syntax AND bad JSON even when NOT the last file
+BAD_HARNESS="$TMP/bad-harness"
+mkdir -p "$BAD_HARNESS/checks/rules" "$BAD_HARNESS/bin"
+cp "$REPO_DIR/checks/run.sh" "$BAD_HARNESS/checks/run.sh"
+chmod +x "$BAD_HARNESS/checks/run.sh"
+cat > "$BAD_HARNESS/checks/rules/00-noop.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+exit 0
+EOF
+chmod +x "$BAD_HARNESS/checks/rules/00-noop.sh"
+cat > "$BAD_HARNESS/bin/01-bad.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ 1 -eq 1 ]; then
+  echo "unterminated if"
+EOF
+cat > "$BAD_HARNESS/bin/02-good.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "ok"
+EOF
+if "$BAD_HARNESS/checks/run.sh" --fast >/dev/null 2>&1; then
+    fail "checks/run.sh failed open on broken bash syntax before a valid script"
+fi
+
+rm -f "$BAD_HARNESS/bin/01-bad.sh"
+printf '{invalid json\n' > "$BAD_HARNESS/01-bad.json"
+printf '{"ok": true}\n' > "$BAD_HARNESS/02-good.json"
+if "$BAD_HARNESS/checks/run.sh" --fast >/dev/null 2>&1; then
+    fail "checks/run.sh failed open on invalid JSON before a valid JSON file"
+fi
+
+rm -f "$BAD_HARNESS/01-bad.json"
+"$BAD_HARNESS/checks/run.sh" --fast >/dev/null || fail "checks/run.sh rejected clean fixture"
+
+# Without --fast, missing tests/run.sh must fail closed!
+if "$BAD_HARNESS/checks/run.sh" >/dev/null 2>&1; then
+    fail "checks/run.sh failed open when tests/run.sh was missing (without --fast)"
+fi

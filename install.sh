@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
-# Generic idempotent setup for Antigravity (agy) + Claude Code (personal + work) + agent-deck.
+# Generic idempotent setup for vix: Antigravity (agy) + Claude Code (personal + work)
+# + Codex + agent-deck + verification rules & skills.
 # Safe to re-run anytime; preserves existing credentials and machine-local settings.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/agent-ctl"
+CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+CONFIG_DIR="${CFG_BASE}/vix"
+LEGACY_CONFIG_DIR="${CFG_BASE}/agent-ctl"
 INSTALL_PLUGINS=1
 AUTO_SYNC=""
 JOIN_HUB=0
 JOIN_HUB_NAME=""
-WORK_CONFIG_DIR="${CLAUDE_WORK_CONFIG_DIR:-$HOME/.claude-work}"
+JOIN_HUB_TARGET=""
+WORK_CONFIG_DIR_EXPLICIT=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -18,7 +22,11 @@ while [ "$#" -gt 0 ]; do
         --enable-auto-sync)  AUTO_SYNC="enable" ;;
         --disable-auto-sync) AUTO_SYNC="disable" ;;
         --work-config-dir)
-            WORK_CONFIG_DIR="${2:?--work-config-dir requires a path}"
+            WORK_CONFIG_DIR_EXPLICIT="${2:?--work-config-dir requires a path}"
+            shift
+            ;;
+        --hub)
+            JOIN_HUB_TARGET="${2:?--hub requires user@host}"
             shift
             ;;
         --join-hub)
@@ -35,9 +43,10 @@ Usage: ./install.sh [options]
 Options:
   --no-plugins              Skip plugin and agent-deck binary installation
   --work-config-dir <path>  Claude work profile dir (default: ~/.claude-work)
-  --enable-auto-sync        Install a 5-minute two-way git auto-sync timer
+  --enable-auto-sync        Install a 5-minute pull-only git sync timer (main branch)
   --disable-auto-sync       Remove the background auto-sync timer
   --join-hub [name]         Register this PC with your agent-deck cloud hub
+  --hub <user@hub.ts.net>   Explicit hub SSH target for --join-hub (optional; auto-discovered)
 EOF
             exit 0
             ;;
@@ -48,6 +57,14 @@ done
 
 command -v jq  >/dev/null 2>&1 || { echo "Error: jq is required." >&2; exit 1; }
 command -v git >/dev/null 2>&1 || { echo "Error: git is required." >&2; exit 1; }
+
+if [ -z "$WORK_CONFIG_DIR_EXPLICIT" ] && [ -z "${CLAUDE_WORK_CONFIG_DIR:-}" ]; then
+    # shellcheck disable=SC1090,SC1091
+    [ -f "${LEGACY_CONFIG_DIR}/config.env" ] && source "${LEGACY_CONFIG_DIR}/config.env"
+    # shellcheck disable=SC1090,SC1091
+    [ -f "${CONFIG_DIR}/config.env" ] && source "${CONFIG_DIR}/config.env"
+fi
+WORK_CONFIG_DIR="${WORK_CONFIG_DIR_EXPLICIT:-${CLAUDE_WORK_CONFIG_DIR:-$HOME/.claude-work}}"
 
 link_item() {
     local src="$1" dst="$2"
@@ -82,23 +99,30 @@ merge_json() {
 echo "==> Linking executable launchers & statuslines"
 chmod +x "$REPO_DIR/bin/"* "$REPO_DIR/claude/statusline-command.sh" \
          "$REPO_DIR/install.sh" "$REPO_DIR/sync.sh" "$REPO_DIR/join-hub.sh" "$REPO_DIR/hub/deploy-gcp.sh"
+[ -f "$REPO_DIR/bootstrap.sh" ] && chmod +x "$REPO_DIR/bootstrap.sh"
+[ -f "$REPO_DIR/checks/run.sh" ] && chmod +x "$REPO_DIR/checks/run.sh"
+for f in "$REPO_DIR/checks/rules/"*.sh "$REPO_DIR/tests/"*.sh "$REPO_DIR/.release/"*.sh; do
+    [ -f "$f" ] && chmod +x "$f"
+done
+
 for f in "$REPO_DIR/bin/"*; do
     link_item "$f" "$HOME/.local/bin/$(basename "$f")"
 done
-# Remove dangling symlinks in ~/.local/bin that pointed to renamed scripts in this repo
+# Remove dangling symlinks in ~/.local/bin that pointed to renamed scripts in this repo or legacy agent-ctl
 for l in "$HOME/.local/bin/"*; do
     [ -L "$l" ] || continue
     target="$(readlink "$l")"
     case "$target" in
-        "$REPO_DIR/bin/"*) [ -e "$l" ] || rm -f "$l" ;;
+        "$REPO_DIR/bin/"*|*/agent-ctl/bin/*) [ -e "$l" ] || rm -f "$l" ;;
     esac
 done
 link_item "$REPO_DIR/claude/statusline-command.sh" "$HOME/.claude/statusline-command.sh"
 
-echo "==> Linking shared CLAUDE.md, GEMINI.md, tmux.conf, agent-deck config & handoff skills"
-link_item "$REPO_DIR/claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
-link_item "$REPO_DIR/claude/CLAUDE.md" "$WORK_CONFIG_DIR/CLAUDE.md"
-link_item "$REPO_DIR/claude/CLAUDE.md" "$HOME/.gemini/config/GEMINI.md"
+echo "==> Linking shared rules/AGENTS.md, tmux.conf, agent-deck config & skills"
+link_item "$REPO_DIR/rules/AGENTS.md" "$HOME/.claude/CLAUDE.md"
+link_item "$REPO_DIR/rules/AGENTS.md" "$WORK_CONFIG_DIR/CLAUDE.md"
+link_item "$REPO_DIR/rules/AGENTS.md" "$HOME/.gemini/config/GEMINI.md"
+link_item "$REPO_DIR/rules/AGENTS.md" "$HOME/.codex/AGENTS.md"
 link_item "$REPO_DIR/tmux/tmux.conf" "$HOME/.tmux.conf"
 
 mkdir -p "$HOME/.config/agent-deck"
@@ -141,6 +165,17 @@ for skill_dir in "$REPO_DIR/skills/shared/"*; do
     link_item "$skill_dir" "$WORK_CONFIG_DIR/skills/$name"
 done
 
+echo "==> Migrating machine-local config to $CONFIG_DIR"
+mkdir -p "$CONFIG_DIR"
+chmod 700 "$CONFIG_DIR"
+for cfg_file in hub.env config.env; do
+    if [ ! -f "${CONFIG_DIR}/${cfg_file}" ] && [ -f "${LEGACY_CONFIG_DIR}/${cfg_file}" ]; then
+        cp "${LEGACY_CONFIG_DIR}/${cfg_file}" "${CONFIG_DIR}/${cfg_file}"
+        chmod 600 "${CONFIG_DIR}/${cfg_file}"
+        echo "  migrated ${LEGACY_CONFIG_DIR}/${cfg_file} -> ${CONFIG_DIR}/${cfg_file} (legacy preserved)"
+    fi
+done
+
 echo "==> Merging non-secret base settings"
 merge_json "$REPO_DIR/claude/settings.base.json" "$HOME/.claude/settings.json"
 if [ ! -e "$WORK_CONFIG_DIR/settings.json" ] || [ -L "$WORK_CONFIG_DIR/settings.json" ]; then
@@ -152,10 +187,10 @@ if [ "$(uname -s)" = "Darwin" ]; then
     echo "==> Ensuring non-interactive SSH PATH in ~/.zshenv (macOS)"
     ZSENV="$HOME/.zshenv"
     touch "$ZSENV"
-    if ! grep -qF "# agent-ctl non-interactive PATH" "$ZSENV"; then
+    if ! grep -qE '# (vix|agent-ctl) non-interactive PATH' "$ZSENV"; then
         cat >> "$ZSENV" <<'EOF'
 
-# agent-ctl non-interactive PATH (ensures tmux and agent-deck resolve over SSH)
+# vix non-interactive PATH (ensures tmux and agent-deck resolve over SSH)
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 EOF
         echo "  added Homebrew + ~/.local/bin PATH to $ZSENV"
@@ -342,7 +377,7 @@ EOF
 
         if [ -n "$TS_BIN" ] && [ -n "$TS_DNS" ]; then
             if "$TS_BIN" serve --bg 8420 >/dev/null 2>&1; then
-                echo "  exposed local web UI over Tailscale Serve: https://${TS_DNS}/ (run 'agctl token' to sign in)"
+                echo "  exposed local web UI over Tailscale Serve: https://${TS_DNS}/ (run 'vix token' to sign in)"
             else
                 echo "  note: run 'sudo tailscale serve --bg 8420' once to expose https://${TS_DNS}/ to your tailnet (keep Funnel OFF)"
             fi
@@ -350,21 +385,33 @@ EOF
     fi
 fi
 
+cleanup_legacy_sync() {
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+        systemctl --user disable --now agent-ctl-sync.timer 2>/dev/null || true
+        rm -f "$HOME/.config/systemd/user/agent-ctl-sync.timer" \
+              "$HOME/.config/systemd/user/agent-ctl-sync.service"
+    fi
+    if command -v crontab >/dev/null 2>&1; then
+        (crontab -l 2>/dev/null | grep -vF "# agent-ctl-sync" || true) | crontab - 2>/dev/null || true
+    fi
+}
+
 install_auto_sync() {
+    cleanup_legacy_sync
     if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
         local udir="$HOME/.config/systemd/user"
         mkdir -p "$udir"
-        cat > "$udir/agent-ctl-sync.service" <<EOF
+        cat > "$udir/vix-sync.service" <<EOF
 [Unit]
-Description=Two-way sync for agent-ctl
+Description=Pull-only sync for vix
 
 [Service]
 Type=oneshot
 ExecStart=$REPO_DIR/sync.sh
 EOF
-        cat > "$udir/agent-ctl-sync.timer" <<'EOF'
+        cat > "$udir/vix-sync.timer" <<'EOF'
 [Unit]
-Description=Two-way auto-sync for agent-ctl every 5 minutes
+Description=Pull-only auto-sync for vix every 5 minutes
 
 [Timer]
 OnBootSec=1m
@@ -375,27 +422,28 @@ Persistent=true
 WantedBy=timers.target
 EOF
         systemctl --user daemon-reload
-        systemctl --user enable --now agent-ctl-sync.timer
-        echo "==> Enabled systemd user timer: agent-ctl-sync.timer (every 5m)"
+        systemctl --user enable --now vix-sync.timer
+        echo "==> Enabled systemd user timer: vix-sync.timer (pull-only, every 5m)"
     elif command -v crontab >/dev/null 2>&1; then
-        local marker="# agent-ctl-sync"
+        local marker="# vix-sync"
         local line="*/5 * * * * $REPO_DIR/sync.sh $marker"
         (crontab -l 2>/dev/null | grep -vF "$marker" || true; echo "$line") | crontab -
-        echo "==> Enabled cron job (every 5m)"
+        echo "==> Enabled cron job: vix-sync (pull-only, every 5m)"
     else
         echo "  warn: neither systemd user daemon nor crontab available." >&2
     fi
 }
 
 disable_auto_sync() {
+    cleanup_legacy_sync
     if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-        systemctl --user disable --now agent-ctl-sync.timer 2>/dev/null || true
-        rm -f "$HOME/.config/systemd/user/agent-ctl-sync.timer" \
-              "$HOME/.config/systemd/user/agent-ctl-sync.service"
+        systemctl --user disable --now vix-sync.timer 2>/dev/null || true
+        rm -f "$HOME/.config/systemd/user/vix-sync.timer" \
+              "$HOME/.config/systemd/user/vix-sync.service"
         systemctl --user daemon-reload 2>/dev/null || true
     fi
     if command -v crontab >/dev/null 2>&1; then
-        (crontab -l 2>/dev/null | grep -vF "# agent-ctl-sync" || true) | crontab - 2>/dev/null || true
+        (crontab -l 2>/dev/null | grep -vF "# vix-sync" || true) | crontab - 2>/dev/null || true
     fi
     echo "==> Disabled auto-sync timer"
 }
@@ -406,13 +454,15 @@ case "$AUTO_SYNC" in
 esac
 
 if [ "$JOIN_HUB" -eq 1 ]; then
-    if [ -n "$JOIN_HUB_NAME" ]; then
-        "$REPO_DIR/join-hub.sh" "$JOIN_HUB_NAME"
+    join_args=()
+    [ -n "$JOIN_HUB_TARGET" ] && join_args+=(--hub "$JOIN_HUB_TARGET")
+    [ -n "$JOIN_HUB_NAME" ] && join_args+=("$JOIN_HUB_NAME")
+    if [ "${#join_args[@]}" -gt 0 ]; then
+        "$REPO_DIR/join-hub.sh" "${join_args[@]}"
     else
         "$REPO_DIR/join-hub.sh"
     fi
 fi
 
-mkdir -p "$CONFIG_DIR"
 echo "==> Done! Sign in once per machine with:"
 echo "    agy login && claude-personal auth login && claude-work auth login"

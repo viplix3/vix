@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# TDD tests for install.sh --no-plugins in an isolated temporary HOME.
+set -euo pipefail
+
+REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+
+# Isolate from caller environment so tests never touch real work profiles
+unset CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR VIX_WORK_DIR VIX_WORK_ACCOUNT \
+      AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+fail() { echo "ASSERT FAILED: $*" >&2; exit 1; }
+assert_link() {
+    local link="$1" want="$2"
+    [ -L "$link" ] || fail "expected symlink at $link"
+    local got
+    got="$(readlink "$link")"
+    [ "$got" = "$want" ] || fail "symlink $link -> $got, want $want"
+}
+
+export HOME="$TMP/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export XDG_DATA_HOME="$HOME/.local/share"
+WORK_DIR="$HOME/.claude-work"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/agent-ctl"
+
+# Pre-seed legacy ~/.config/agent-ctl/hub.env to verify non-destructive migration.
+printf 'HUB_SSH=user@hub.example\n' > "$XDG_CONFIG_HOME/agent-ctl/hub.env"
+chmod 600 "$XDG_CONFIG_HOME/agent-ctl/hub.env"
+
+# Pre-seed a stale ~/.local/bin/agctl symlink pointing into REPO_DIR/bin/agctl.
+mkdir -p "$HOME/.local/bin"
+ln -s "$REPO_DIR/bin/agctl" "$HOME/.local/bin/agctl"
+
+# Run install.sh --no-plugins twice to assert idempotency.
+"$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" >/dev/null
+"$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" >/dev/null
+
+# 1. Generic global rules/AGENTS.md linked across Claude (personal + work), Gemini/agy, and Codex.
+assert_link "$HOME/.claude/CLAUDE.md" "$REPO_DIR/rules/AGENTS.md"
+assert_link "$WORK_DIR/CLAUDE.md" "$REPO_DIR/rules/AGENTS.md"
+assert_link "$HOME/.gemini/config/GEMINI.md" "$REPO_DIR/rules/AGENTS.md"
+assert_link "$HOME/.codex/AGENTS.md" "$REPO_DIR/rules/AGENTS.md"
+
+# 2. vix CLI & wrappers linked; stale agctl symlink cleaned up.
+assert_link "$HOME/.local/bin/vix" "$REPO_DIR/bin/vix"
+assert_link "$HOME/.local/bin/claude-personal" "$REPO_DIR/bin/claude-personal"
+assert_link "$HOME/.local/bin/claude-work" "$REPO_DIR/bin/claude-work"
+[ ! -e "$HOME/.local/bin/agctl" ] && [ ! -L "$HOME/.local/bin/agctl" ] || fail "stale agctl symlink was not removed"
+
+# 3. Shared skills (vix, vix-verify, fleet-dispatch) linked to agy + both Claude profiles.
+for skill in vix vix-verify fleet-dispatch; do
+    assert_link "$HOME/.gemini/config/skills/$skill" "$REPO_DIR/skills/shared/$skill"
+    assert_link "$HOME/.claude/skills/$skill" "$REPO_DIR/skills/shared/$skill"
+    assert_link "$WORK_DIR/skills/$skill" "$REPO_DIR/skills/shared/$skill"
+done
+
+# 4. Tool-specific handoff skills linked properly.
+assert_link "$HOME/.gemini/config/skills/handoff-claude" "$REPO_DIR/skills/agy/handoff-claude"
+assert_link "$HOME/.claude/skills/handoff-agy" "$REPO_DIR/skills/claude/handoff-agy"
+assert_link "$WORK_DIR/skills/handoff-agy" "$REPO_DIR/skills/claude/handoff-agy"
+
+# 5. agent-deck config.toml installed as machine-local copy (never a symlink).
+[ -f "$XDG_CONFIG_HOME/agent-deck/config.toml" ] || fail "missing agent-deck/config.toml"
+[ ! -L "$XDG_CONFIG_HOME/agent-deck/config.toml" ] || fail "agent-deck/config.toml must not be a symlink"
+
+# 6. Legacy hub.env migrated into ~/.config/vix/hub.env without destroying legacy file.
+[ -f "$XDG_CONFIG_HOME/vix/hub.env" ] || fail "expected hub.env migrated to ~/.config/vix/hub.env"
+grep -qxF 'HUB_SSH=user@hub.example' "$XDG_CONFIG_HOME/vix/hub.env" || fail "migrated hub.env contents mismatch"
+[ -f "$XDG_CONFIG_HOME/agent-ctl/hub.env" ] || fail "legacy hub.env must be preserved"
+
+# 7. Merged JSON settings are valid and expand __HOME__.
+jq -e --arg h "$HOME" '.statusLine.command | contains($h)' "$HOME/.gemini/antigravity-cli/settings.json" >/dev/null || fail "agy settings.json invalid"
+jq -e --arg h "$HOME" '.statusLine.command | contains($h)' "$HOME/.claude/settings.json" >/dev/null || fail "claude settings.json invalid"
+
+# 8. install.sh honors CLAUDE_WORK_CONFIG_DIR from ~/.config/vix/config.env when --work-config-dir is omitted.
+printf 'CLAUDE_WORK_CONFIG_DIR="%s"\n' "$HOME/.claude-env-work" > "$XDG_CONFIG_HOME/vix/config.env"
+"$REPO_DIR/install.sh" --no-plugins >/dev/null
+assert_link "$HOME/.claude-env-work/CLAUDE.md" "$REPO_DIR/rules/AGENTS.md"

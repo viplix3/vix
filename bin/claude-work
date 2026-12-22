@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
+CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+if [ -z "${CLAUDE_WORK_CONFIG_DIR:-}" ]; then
+    # shellcheck disable=SC1090,SC1091
+    [ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
+    # shellcheck disable=SC1090,SC1091
+    [ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
+fi
 export CLAUDE_CONFIG_DIR="${CLAUDE_WORK_CONFIG_DIR:-$HOME/.claude-work}"
 exec "${CLAUDE_BIN:-claude}" "$@"

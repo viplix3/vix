@@ -1,6 +1,114 @@
-# agent-ctl
+# vix
 
-A portable, multi-PC, multi-agent control setup for **Google Antigravity (`agy`)**, **Claude Code** (personal + work profiles), and **Codex** — unified under [`agent-deck`](https://github.com/asheshgoplani/agent-deck) over `tmux` and exposed privately to your phone via an always-on **GCP `e2-micro` hub + Tailscale Serve** (zero public ports, zero third-party cloud relays).
+A verification-first, multi-PC, multi-agent control plane for **Google Antigravity (`agy`)**, **Claude Code** (personal + work profiles), and **Codex** — unified under [`agent-deck`](https://github.com/asheshgoplani/agent-deck) over `tmux` and exposed privately to your phone via an always-on **GCP `e2-micro` hub + Tailscale Serve** (zero public ports, zero third-party cloud relays).
+
+## Install & Quickstart
+
+### Prerequisites
+
+- **On each PC:** `git`, `jq`, `tmux`, `curl`, [Tailscale](https://tailscale.com/), and whichever agent CLIs you use (`agy`, `claude`, `codex`).
+- **For the optional always-on cloud hub:** `gcloud` CLI authenticated to your Google Cloud project and **Tailscale Serve** enabled on your tailnet (keep **Tailscale Funnel OFF**).
+
+### 1. Install on a PC
+
+**Option A — One-line release install (no `git clone` required, once a release is published):**
+
+```bash
+curl -fsSL https://github.com/viplix3/vix/releases/latest/download/bootstrap.sh | bash
+```
+
+Pass any `install.sh` flags after `bash -s --` (e.g. `... | bash -s -- --no-plugins` or `--join-hub`). Re-run the same command later to upgrade.
+
+**Option B — Git checkout (for contributors / 5-minute pull-only auto-sync on `main`):**
+
+```bash
+git clone https://github.com/viplix3/vix.git ~/vix
+~/vix/install.sh --enable-auto-sync
+```
+
+Sign in once per machine with whichever CLIs you installed:
+
+```bash
+agy login
+claude-personal auth login
+claude-work auth login
+```
+
+*(Optional)* Customize your work directory / profile slot in `~/.config/vix/config.env` (if you change `CLAUDE_WORK_CONFIG_DIR`, also update `config_dir` under `[profiles.work.claude]` in `~/.config/agent-deck/config.toml`):
+
+```bash
+VIX_WORK_DIR="$HOME/dev/my-company"
+VIX_WORK_ACCOUNT="work"
+CLAUDE_WORK_CONFIG_DIR="$HOME/.claude-work"
+```
+
+### 2. Add another PC to an existing hub (Linux or macOS)
+
+1. Connect **Tailscale** on the new PC (same tailnet as your hub) and ensure an SSH server is running so the hub can SSH back in:
+   - **Linux:** `sudo systemctl enable --now ssh` (or `sshd`), or enable Tailscale SSH (`sudo tailscale set --ssh`).
+   - **macOS:** Enable **System Settings → General → Sharing → Remote Login**.
+2. Install `vix` and join the hub — `join-hub.sh` **auto-discovers** your `agent-deck-hub` on Tailscale, authorizes the hub's SSH key, registers this PC, and saves `~/.config/vix/hub.env`:
+   ```bash
+   # Release install:
+   curl -fsSL https://github.com/viplix3/vix/releases/latest/download/bootstrap.sh | bash -s -- --join-hub
+
+   # Or from a git checkout:
+   ~/vix/install.sh --enable-auto-sync --join-hub
+   ```
+   *(If your hub has a different SSH username, custom VM name, or uses a Tailscale tag/shared tailnet, pass `--hub <user>@<hub>.<tailnet>.ts.net` — run `tailscale status` to see the exact hostname.)*
+3. **Get your Web UI login tokens** (never paste tokens into chats):
+
+   | Which Web UI? | Command to get the bearer token (run on any joined PC) |
+   | --- | --- |
+   | **Cloud Hub Fleet UI** (`https://<hub>.<tailnet>.ts.net/`) | `vix hub-token` *(or `./hub/deploy-gcp.sh --token` via `gcloud`)* |
+   | **This PC's Interactive Web UI** (`https://<pc>.<tailnet>.ts.net/`) | `vix token` |
+
+### 3. Deploy a new always-on GCP hub (optional, one-time)
+
+*(Paths below use `VIX_DIR=~/.local/share/vix` for release installs, or `~/vix` for a git checkout.)*
+
+```bash
+VIX_DIR="${VIX_HOME:-$HOME/.local/share/vix}"   # or ~/vix for a git checkout
+"$VIX_DIR/hub/deploy-gcp.sh" --project <your-gcp-project-id>
+# Defaults: --zone us-central1-a --name agent-deck-hub --machine-type e2-micro --disk-size 30GB
+```
+
+Then register your first PC and grab the hub login token:
+
+```bash
+"$VIX_DIR/join-hub.sh"
+vix hub-token
+```
+
+Open `https://<vm-name>.<your-tailnet>.ts.net/` on your phone (with Tailscale connected) and paste the token → **Add to Home Screen** for PWA + Web Push notifications.
+
+## Daily usage
+
+```bash
+vix                           # Open agent-deck TUI
+vix agy [title]               # Launch & attach Antigravity session (visible on phone)
+vix agy -g "project"          # Launch into a named project/feature group
+vix claude [title]            # Auto-picks work profile under $VIX_WORK_DIR, else personal
+vix work [title]              # Explicit work Claude profile (--auto-mode)
+vix personal [title]          # Explicit personal Claude profile (--auto-mode)
+vix codex [title]             # Launch & attach Codex
+vix agy --bg [title]          # Launch in background without attaching
+vix verify                    # Run the current repo's deterministic checks & TDD tests
+vix token                     # Print this PC's Tailscale web URL + bearer token
+vix hub-token                 # Print the cloud hub's web URL + bearer token (over SSH)
+vix --version                 # Print installed vix version
+vix ls                        # List sessions
+vix attach <name>             # Re-attach local terminal to a running session
+vix rm [--force] <name>       # Stop and remove a session
+```
+
+## Verification-first orchestration (`/vix` & `/vix-verify`)
+
+- **`/vix` (Orchestrator):** Decomposes tasks into worktree-isolated subagents across `agy`, `claude-personal`, `claude-work`, `codex`, and remote PCs (`fleet-dispatch`), enforcing strict **TDD (Red → Green → Refactor)** and a mandatory **Empirical Proof Block** on every handback.
+- **`/vix-verify` (Independent Verifier):** Strictly read-only, cross-model verification pass auditing diff scope, TDD coverage, real proof output, edge cases, and security hygiene (`PASS` / `CHANGES_REQUIRED`).
+- **Strike-2 Rule (`checks/`):** Any mistake seen twice graduates into an executable deterministic check under `checks/rules/` with positive & negative TDD tests in `tests/test_checks.sh`, enforced automatically by `vix verify` and CI.
+
+## Architecture
 
 ```text
 Phone PWA / Browser
@@ -12,96 +120,31 @@ Phone PWA / Browser
 
 ## What's included
 
-- **`bin/agctl`** — single short launcher (`agctl`, `agctl agy`, `agctl claude`, `agctl work`, `agctl personal`, `agctl codex`, `--bg`, `agctl ls`, `agctl rm`). Automatically picks your `work` Claude profile inside `$AGENT_CTL_WORK_DIR` (default `~/dev/work`) and `personal` elsewhere.
-- **`bin/claude-personal` & `bin/claude-work`** — executable `CLAUDE_CONFIG_DIR` wrappers so non-interactive shells and agent-to-agent handoffs never mix personal and work accounts.
+- **`bin/vix`** — single short launcher (`vix`, `vix agy`, `vix claude`, `vix work`, `vix personal`, `vix codex`, `vix verify`, `vix token`, `vix hub-token`, `vix --version`). Automatically routes Claude to `work` inside `$VIX_WORK_DIR` (default `~/dev/work`) and `personal` elsewhere, with legacy `~/.config/agent-ctl/` fallback.
+- **`bin/claude-personal` & `bin/claude-work`** — executable `CLAUDE_CONFIG_DIR` wrappers so non-interactive shells and cross-agent handoffs never mix personal and work accounts.
+- **`rules/AGENTS.md`** — generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
+- **`skills/shared/vix` & `skills/shared/vix-verify`** — Orchestrator & read-only cross-model Verifier skills installed across `agy` and both Claude profiles.
+- **`skills/shared/fleet-dispatch`** — cross-PC parallelization skill discovering online PCs on your hub, syncing exact git SHAs, sharding tests/simulations, and aggregating results.
+- **`skills/agy/handoff-claude` & `skills/claude/handoff-agy`** — bidirectional handoff & multi-turn session orchestration skills.
+- **`checks/` & `tests/`** — deterministic rule engine (`checks/run.sh`, `checks/rules/*.sh`, `checks/repeat-mistakes.md`) and zero-dependency bash TDD suite (`tests/run.sh`).
 - **`bin/agy-statusline.sh` & `claude/statusline-command.sh`** — portable Linux/macOS Powerline status bars (`cwd`, `git`, `model`, `effort`, `ctx%`, `5h%`, `7d%`).
-- **`skills/agy/handoff-claude` & `skills/claude/handoff-agy`** — bidirectional handoff & multi-turn orchestration skills (`agent-deck launch/show/output/send`, `-p` one-shots, and `.handoff/current.md`).
-- **`skills/shared/fleet-dispatch`** — cross-PC parallelization skill (available to both `agy` and `claude`): discovers online PCs on your hub, syncs exact git SHAs, shards tests/simulations across machines in parallel, monitors completion, and aggregates results.
+- **`bootstrap.sh` & `install.sh`** — SHA-256-verified one-line release installer + idempotent machine setup.
+- **`hub/deploy-gcp.sh`, `join-hub.sh` & `sync.sh`** — one-command Always-Free GCP `e2-micro` hub deployment (auto-updates enabled by default), auto-discovering PC onboarding, and pull-only `main` sync.
 - **`tmux/tmux.conf`** — TrueColor (`*:RGB`), `allow-passthrough`, mouse scrolling, clipboard, and `extended-keys`.
-- **`hub/deploy-gcp.sh`** — one-command GCP `e2-micro` (Always-Free-eligible) cloud hub deployment with **auto-updates enabled by default** (`agent-deck-autoupdate.timer` + automatic `agent-deck-web.service` restart drop-in, `tailscale set --auto-update`, and Ubuntu `unattended-upgrades`), plus token retrieval/rotation, remote PC removal, and teardown.
-- **`join-hub.sh` & `sync.sh`** — one-command PC onboarding to your hub + optional 5-minute conflict-safe two-way git auto-sync.
-
-## Prerequisites
-
-- **On each workstation:** `git`, `jq`, `tmux`, `curl`, [Tailscale](https://tailscale.com/), and whichever agent CLIs you use (`agy`, `claude`, `codex`).
-- **To deploy the optional always-on cloud hub:** `gcloud` CLI authenticated to your Google Cloud project, and **Tailscale Serve** enabled on your tailnet (keep **Tailscale Funnel OFF** — never expose coding agents to the public internet).
-
-## Quickstart
-
-### 1. Set up your first PC
-
-```bash
-git clone https://github.com/viplix3/agent-ctl.git ~/agent-ctl
-~/agent-ctl/install.sh --enable-auto-sync
-agy login && claude-personal auth login && claude-work auth login
-```
-
-*(Optional)* Customize your work directory / profile slot in `~/.config/agent-ctl/config.env`:
-
-```bash
-AGENT_CTL_WORK_DIR="$HOME/dev/my-company"
-AGENT_CTL_WORK_ACCOUNT="work"
-CLAUDE_WORK_CONFIG_DIR="$HOME/.claude-work"
-```
-
-### 2. Deploy the always-on GCP hub (optional, for 24/7 phone access across PCs)
-
-```bash
-~/agent-ctl/hub/deploy-gcp.sh --project <your-gcp-project-id>
-# Defaults: --zone us-central1-a --name agent-deck-hub --machine-type e2-micro --disk-size 30GB
-```
-
-Then:
-1. Print your private login token locally (never paste tokens into chats):
-   ```bash
-   ~/agent-ctl/hub/deploy-gcp.sh --token
-   ```
-2. Open your hub URL (`https://<vm-name>.<your-tailnet>.ts.net/`) in your phone's browser (with Tailscale connected) → **Add to Home Screen** (PWA + Web Push notifications).
-3. Register this PC with the hub:
-   ```bash
-   ~/agent-ctl/join-hub.sh
-   ```
-
-### 3. Add any additional PC (Linux or macOS)
-
-*(On macOS, enable **System Settings → General → Sharing → Remote Login** first.)*
-
-```bash
-git clone https://github.com/viplix3/agent-ctl.git ~/agent-ctl
-~/agent-ctl/install.sh --enable-auto-sync --join-hub
-agy login && claude-personal auth login && claude-work auth login
-```
-
-## Daily usage
-
-```bash
-agctl                         # Open agent-deck TUI
-agctl agy [title]             # Launch & attach Antigravity session (visible on phone)
-agctl agy -g "project"        # Launch into a named project/feature group
-agctl claude [title]          # Auto-picks work profile under $AGENT_CTL_WORK_DIR, else personal
-agctl work [title]            # Explicit work Claude profile (--auto-mode)
-agctl personal [title]        # Explicit personal Claude profile (--auto-mode)
-agctl codex [title]           # Launch & attach Codex
-agctl agy --bg [title]        # Launch in background without attaching
-agctl token                   # Print this PC's Tailscale web URL + bearer token (local only)
-agctl ls                      # List sessions
-agctl attach <name>           # Re-attach local terminal to a running session
-agctl rm [--force] <name>     # Stop and remove a session
-```
-
-> **Hub vs. per-PC URLs:** Your cloud hub (`https://<hub>.<tailnet>.ts.net/`) is your 24/7 Fleet dashboard showing which PCs are online/offline and what's running across them. To open a clickable interactive terminal from your phone or another browser, bookmark each PC's own Tailscale Serve URL (`https://<pc>.<tailnet>.ts.net/`, auto-configured by `install.sh`; run `agctl token` on that PC once to sign in).
 
 ## Hub management
 
 ```bash
-~/agent-ctl/hub/deploy-gcp.sh --token              # Print hub web token locally
-~/agent-ctl/hub/deploy-gcp.sh --rotate-token       # Rotate token blind (invalidates old token)
-~/agent-ctl/hub/deploy-gcp.sh --remove-pc <name>   # Remove a PC from hub + --stream-remotes
-~/agent-ctl/hub/deploy-gcp.sh --destroy            # Delete the GCP VM
+VIX_DIR="${VIX_HOME:-$HOME/.local/share/vix}"      # or ~/vix for a git checkout
+vix hub-token                                       # Print hub web token from any joined PC
+"$VIX_DIR/hub/deploy-gcp.sh" --token                # Print hub web token via gcloud
+"$VIX_DIR/hub/deploy-gcp.sh" --rotate-token         # Rotate token blind (invalidates old token)
+"$VIX_DIR/hub/deploy-gcp.sh" --remove-pc <name>     # Remove a PC from hub + --stream-remotes
+"$VIX_DIR/hub/deploy-gcp.sh" --destroy              # Delete the GCP VM
 ```
 
 ## Security notes
 
-- **No secrets in git:** OAuth tokens, `.credentials.json`, `~/.claude.json`, `~/.config/agent-ctl/hub.env`, and `web-default-token` are never committed.
+- **No secrets in git:** OAuth tokens, `.credentials.json`, `~/.claude.json`, `~/.config/vix/hub.env`, and `web-default-token` are never committed and are scanned by `checks/rules/02-no-secrets.sh` in CI.
 - **Zero public web ports:** `deploy-gcp.sh` leaves GCP HTTP/HTTPS firewall tags off and serves `agent-deck-web` strictly over private Tailscale Serve (`127.0.0.1:8420`). Never enable Tailscale Funnel.
 - **Hub stays stateless:** No source repositories or AI credentials need to live on the GCP VM; all code executes locally on your workstations over SSH.
