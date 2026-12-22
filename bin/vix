@@ -555,6 +555,19 @@ case "$sub" in
         ;;
     update)
         shift
+        case "${1:-}" in
+            -h|--help)
+                cat <<'EOF'
+Usage: vix update [--no-plugins | <install.sh / bootstrap.sh options>]
+
+Update vix in place:
+  - Git checkout: requires a clean working tree on 'main', fast-forwards from origin/main,
+    then runs install.sh (--no-plugins by default).
+  - Release install: fetches latest bootstrap.sh and updates the current install directory.
+EOF
+                exit 0
+                ;;
+        esac
         self_dir="$(resolve_self_dir)"
         repo_dir="$(cd -P "${self_dir}/.." && pwd)"
         if [ -e "${repo_dir}/.git" ]; then
@@ -575,7 +588,12 @@ case "$sub" in
                     echo "Error: local main (${local_head:0:7}) diverged from origin/main (${remote_head:0:7}); sync manually." >&2
                     exit 1
                 fi
-                echo "Updated ${repo_dir} to $(git -C "$repo_dir" rev-parse --short HEAD)."
+                new_head="$(git -C "$repo_dir" rev-parse HEAD)"
+                if [ "$new_head" != "$local_head" ]; then
+                    echo "Updated ${repo_dir} to $(git -C "$repo_dir" rev-parse --short HEAD)."
+                else
+                    echo "Already up to date (local main is ahead at $(git -C "$repo_dir" rev-parse --short HEAD))."
+                fi
             else
                 echo "Already up to date ($(git -C "$repo_dir" rev-parse --short HEAD))."
             fi

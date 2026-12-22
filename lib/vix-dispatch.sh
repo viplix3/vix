@@ -180,10 +180,14 @@ while true; do
 done
 output="$(agent-deck session output "$title" --json)" || fail_step "could not read the output of '$title'."
 printf '%s\n' "$output"
-# Waiting/idle alone does not prove completion; fail closed without explicit status=ok.
-case "$output" in
-    *"===AGENTDECK_DONE=== status=fail"*) fail_step "worker '$title' reported status=fail." ;;
-    *"===AGENTDECK_DONE=== status=ok"*) ;;
+# Waiting/idle alone does not prove completion; require the last non-blank line
+# of the decoded output content to start with the explicit completion sentinel.
+content="$(jq -er '.content | if type == "string" then . else error("non-string content") end' <<<"$output")" \
+    || fail_step "could not parse output content of '$title'."
+last_line="$(printf '%s\n' "$content" | tr -d '\r' | awk 'NF { line = $0 } END { print line }')"
+case "$last_line" in
+    "===AGENTDECK_DONE=== status=fail"*) fail_step "worker '$title' reported status=fail." ;;
+    "===AGENTDECK_DONE=== status=ok"*) ;;
     *) fail_step "worker '$title' stopped without completion sentinel (===AGENTDECK_DONE=== status=ok)." ;;
 esac
 if [ -n "$step" ]; then

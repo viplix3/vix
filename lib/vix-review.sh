@@ -96,9 +96,10 @@ case "$by" in
     *) die "--by must be claude or agy (got: $by)" ;;
 esac
 
-head_sha="" base_sha="" diff_stat="(not a git repository)" untracked=""
+head_sha="" base_sha="" dirty_before="" diff_stat="(not a git repository)" untracked=""
 if [ -n "$git_dir" ]; then
     head_sha="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || die "no commits to review"
+    dirty_before="$(git -C "$root" status --porcelain)"
     if [ -z "$base" ]; then
         base=HEAD
         for ref in origin/HEAD origin/main main origin/master master; do
@@ -222,7 +223,7 @@ fi
 
 if [ -n "$git_dir" ]; then
     dirty=0
-    if [ -n "$(git -C "$root" status --porcelain)" ]; then
+    if [ -n "$dirty_before" ] || [ -n "$(git -C "$root" status --porcelain)" ]; then
         dirty=1
         echo "Warning: uncommitted changes were part of this review; the stamp only names ${head_sha}" >&2
     fi

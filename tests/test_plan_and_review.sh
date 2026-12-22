@@ -227,10 +227,17 @@ grep -qxF "session=sess-1" "$stamp" || fail "stamp session"
 grep -qxF "dirty=1" "$stamp" || fail "stamp must mark dirty=1 when untracked/uncommitted files exist"
 grep -qE '^timestamp=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$stamp" || fail "stamp timestamp"
 
-# 11. The stamp names the commit that was reviewed, even if HEAD moves mid-review
+# 11. The stamp names the commit that was reviewed, even if HEAD moves mid-review,
+# and keeps dirty=1 if uncommitted changes were committed mid-review (so old_head lacks them)
 old_head="$(git rev-parse HEAD)"
-FAKE_HOOK='git commit -q --allow-empty -m moved' "$REVIEW" --by claude --base main >/dev/null 2>&1
+FAKE_HOOK='git add -A && git commit -q -m "commit dirty mid-review"' "$REVIEW" --by claude --base main >/dev/null 2>&1
 grep -qxF "sha=$old_head" "$stamp" || fail "stamp must record the reviewed sha"
+grep -qxF "dirty=1" "$stamp" || fail "stamp must preserve dirty=1 when dirty edits were committed mid-review"
+
+# Clean tree after commit records dirty=0
+"$REVIEW" --by claude --base main >/dev/null 2>&1
+grep -qxF "sha=$(git rev-parse HEAD)" "$stamp" || fail "clean review stamp sha"
+grep -qxF "dirty=0" "$stamp" || fail "clean review stamp must record dirty=0"
 
 # 12. agy flags and response/conversation_id fields
 out="$(FAKE_OUT='{"response":"VERDICT: PASS","conversation_id":"conv-9"}' "$REVIEW" --by agy --base main 2>/dev/null)" || fail "agy PASS"

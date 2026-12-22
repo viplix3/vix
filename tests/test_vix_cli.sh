@@ -11,7 +11,7 @@ unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
       CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
 
-TMP="$(mktemp -d)"
+TMP="$(cd -P "$(mktemp -d)" && pwd)"
 trap 'rm -rf "$TMP"' EXIT
 
 fail() { echo "ASSERT FAILED: $*" >&2; exit 1; }
@@ -497,10 +497,11 @@ grep -q 'Build CLI' <<<"$out" || fail "vix plan show step mismatch: $out"
 grep -q 'Wire subcommands' <<<"$out" || fail "vix plan show brief mismatch: $out"
 VIX_PLAN_FILE="$PLAN_TMP" "$VIX_BIN" plan clear >/dev/null
 
-# 14b. vix update on git checkout (happy fast-forward + dirty failure + non-main failure)
+# 14b. vix update on git checkout (help, happy fast-forward, local-ahead, diverged, broken remote, dirty, non-main)
 UPD_REMOTE="$TMP/upd-remote.git"
 UPD_REPO="$TMP/upd-repo"
-git init -q --bare "$UPD_REMOTE"
+UPD_UPSTREAM="$TMP/upd-upstream"
+git init -q --bare -b main "$UPD_REMOTE"
 git clone -q "$UPD_REMOTE" "$UPD_REPO"
 git -C "$UPD_REPO" config user.name t
 git -C "$UPD_REPO" config user.email t@example.com
@@ -517,6 +518,23 @@ git -C "$UPD_REPO" add bin/vix install.sh
 git -C "$UPD_REPO" commit -qm init
 git -C "$UPD_REPO" push -q -u origin main
 
+# --help prints usage without fetching, merging, or running install.sh
+git clone -q -b main "$UPD_REMOTE" "$UPD_UPSTREAM"
+git -C "$UPD_UPSTREAM" config user.name t
+git -C "$UPD_UPSTREAM" config user.email t@example.com
+echo "v2" > "$UPD_UPSTREAM/marker.txt"
+git -C "$UPD_UPSTREAM" add marker.txt
+git -C "$UPD_UPSTREAM" commit -qm "feat: advance origin"
+git -C "$UPD_UPSTREAM" push -q origin main
+NEW_ORIGIN_SHA="$(git -C "$UPD_UPSTREAM" rev-parse HEAD)"
+
+help_out="$("$UPD_REPO/bin/vix" update --help)"
+grep -q 'Usage: vix update' <<<"$help_out" || fail "vix update --help missing usage: $help_out"
+if grep -q 'INSTALL_ARGS=' <<<"$help_out"; then
+    fail "vix update --help must not run install.sh: $help_out"
+fi
+[ "$(git -C "$UPD_REPO" rev-parse HEAD)" != "$NEW_ORIGIN_SHA" ] || fail "vix update --help must not fast-forward repo"
+
 # Dirty tree must fail closed
 touch "$UPD_REPO/dirty.txt"
 if "$UPD_REPO/bin/vix" update >/dev/null 2>&1; then
@@ -531,11 +549,51 @@ if "$UPD_REPO/bin/vix" update >/dev/null 2>&1; then
 fi
 git -C "$UPD_REPO" checkout -q main
 
-# Clean main runs install.sh --no-plugins by default and forwards explicit flags
+# Happy fast-forward advances HEAD to origin/main, prints Updated, and runs install.sh --no-plugins
 out="$("$UPD_REPO/bin/vix" update)"
+assert_eq "$(git -C "$UPD_REPO" rev-parse HEAD)" "$NEW_ORIGIN_SHA" "vix update must fast-forward HEAD to origin/main"
+grep -q 'Updated ' <<<"$out" || fail "vix update fast-forward should report Updated: $out"
 grep -q 'INSTALL_ARGS=--no-plugins' <<<"$out" || fail "vix update git default install args: $out"
+
+# Already up to date forwards explicit flags and reports Already up to date
 out="$("$UPD_REPO/bin/vix" update --plugins)"
+grep -q 'Already up to date' <<<"$out" || fail "vix update up-to-date message mismatch: $out"
 grep -q 'INSTALL_ARGS=--plugins' <<<"$out" || fail "vix update git forwarded args: $out"
+
+# Local main ahead of origin/main must NOT print Updated
+echo "ahead" > "$UPD_REPO/ahead.txt"
+git -C "$UPD_REPO" add ahead.txt
+git -C "$UPD_REPO" commit -qm "chore: local ahead"
+out="$("$UPD_REPO/bin/vix" update)"
+if grep -q 'Updated ' <<<"$out"; then
+    fail "vix update must not print Updated when local main is ahead: $out"
+fi
+grep -q 'Already up to date' <<<"$out" || fail "vix update local-ahead message mismatch: $out"
+grep -q 'INSTALL_ARGS=--no-plugins' <<<"$out" || fail "vix update local-ahead install args: $out"
+
+# Diverged main must fail closed without running install.sh
+echo "v3" > "$UPD_UPSTREAM/marker.txt"
+git -C "$UPD_UPSTREAM" add marker.txt
+git -C "$UPD_UPSTREAM" commit -qm "feat: diverge origin"
+git -C "$UPD_UPSTREAM" push -q origin main
+div_out=""
+if div_out="$("$UPD_REPO/bin/vix" update 2>&1)"; then
+    fail "vix update must fail closed when local main diverged from origin/main: $div_out"
+fi
+if grep -q 'INSTALL_ARGS=' <<<"$div_out"; then
+    fail "vix update must not run install.sh on diverged main: $div_out"
+fi
+
+# Broken remote (failed fetch) must fail closed without running install.sh
+git -C "$UPD_REPO" reset -q --hard "$NEW_ORIGIN_SHA"
+git -C "$UPD_REPO" remote set-url origin "$TMP/no-such-remote.git"
+fetch_out=""
+if fetch_out="$("$UPD_REPO/bin/vix" update 2>&1)"; then
+    fail "vix update must fail closed when git fetch fails: $fetch_out"
+fi
+if grep -q 'INSTALL_ARGS=' <<<"$fetch_out"; then
+    fail "vix update must not run install.sh when git fetch fails: $fetch_out"
+fi
 
 # 14c. vix update on release install (no .git): passes --dir <repo_dir> to bootstrap.sh and fails on curl error
 REL_DIR="$TMP/custom-rel"

@@ -64,7 +64,10 @@ case "$*" in
         mv "$TMP/statuses.next" "$TMP/statuses"
         [ -n "$st" ] || { echo '{"error":"not found"}'; exit 2; }
         printf '{"status":"%s"}\n' "$st" ;;
-    "session output "*) printf '{"content":"%s"}\n' "${FAKE_OUTPUT:-worker says hi\n===AGENTDECK_DONE=== status=ok summary=done}"; exit "${FAKE_OUTPUT_RC:-0}" ;;
+    "session output "*)
+        default_out=$'worker says hi\n===AGENTDECK_DONE=== status=ok summary=done'
+        jq -n --arg c "${FAKE_OUTPUT:-$default_out}" '{content:$c}'
+        exit "${FAKE_OUTPUT_RC:-0}" ;;
     *) echo "unexpected agent-deck call: $*" >&2; exit 9 ;;
 esac
 EOF
@@ -205,6 +208,12 @@ has "$(wait_run)" "worker says hi" "--wait output on idle status"
 printf 'waiting\n' > "$TMP/statuses"
 FAKE_OUTPUT="worker stopped with a question" rejects "missing completion sentinel" "completion sentinel" wait_run --step S1
 has "$(cat "$LOG")" "PLAN <fail> <S1>" "plan fail when completion sentinel missing"
+printf 'waiting\n' > "$TMP/statuses"
+FAKE_OUTPUT="Which option? I will print ===AGENTDECK_DONE=== status=ok once finished." \
+    rejects "sentinel buried in prose" "completion sentinel" wait_run --step S1
+printf 'waiting\n' > "$TMP/statuses"
+FAKE_OUTPUT=$'===AGENTDECK_DONE=== status=ok\nWait, one more question?' \
+    rejects "non-final sentinel line" "completion sentinel" wait_run --step S1
 printf 'running\nerror\n' > "$TMP/statuses"
 rejects "unexpected status" "error" wait_run
 : > "$TMP/statuses"
