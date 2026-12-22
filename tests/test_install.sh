@@ -50,11 +50,12 @@ assert_link "$HOME/.local/bin/claude-personal" "$REPO_DIR/bin/claude-personal"
 assert_link "$HOME/.local/bin/claude-work" "$REPO_DIR/bin/claude-work"
 [ ! -e "$HOME/.local/bin/agctl" ] && [ ! -L "$HOME/.local/bin/agctl" ] || fail "stale agctl symlink was not removed"
 
-# 3. Shared skills (vix, vix-verify, fleet-dispatch) linked to agy + both Claude profiles.
+# 3. Shared skills (vix, vix-verify, fleet-dispatch) linked to agy, both Claude profiles, and Codex.
 for skill in vix vix-verify fleet-dispatch; do
     assert_link "$HOME/.gemini/config/skills/$skill" "$REPO_DIR/skills/shared/$skill"
     assert_link "$HOME/.claude/skills/$skill" "$REPO_DIR/skills/shared/$skill"
     assert_link "$WORK_DIR/skills/$skill" "$REPO_DIR/skills/shared/$skill"
+    assert_link "$HOME/.agents/skills/$skill" "$REPO_DIR/skills/shared/$skill"
 done
 
 # 4. Tool-specific handoff skills linked properly.

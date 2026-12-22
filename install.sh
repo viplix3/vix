@@ -163,6 +163,7 @@ for skill_dir in "$REPO_DIR/skills/shared/"*; do
     link_item "$skill_dir" "$HOME/.gemini/config/skills/$name"
     link_item "$skill_dir" "$HOME/.claude/skills/$name"
     link_item "$skill_dir" "$WORK_CONFIG_DIR/skills/$name"
+    link_item "$skill_dir" "$HOME/.agents/skills/$name"
 done
 
 echo "==> Migrating machine-local config to $CONFIG_DIR"

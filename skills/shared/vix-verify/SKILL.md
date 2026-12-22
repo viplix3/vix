@@ -15,7 +15,7 @@ Act as a skeptical, **strictly read-only** verifier inspecting another agent's w
 
 Prefer a different model/CLI than the one that wrote the code:
 
-- **From Antigravity (`agy`) -> verify with Claude (read-only `--permission-mode plan`):**
+- **From Antigravity (`agy`) or Codex -> verify with Claude (read-only `--permission-mode plan`):**
   ```bash
   # Personal / public repo
   claude-personal -p "<diff/branch + proof block + /vix-verify checklist>" \
@@ -25,7 +25,7 @@ Prefer a different model/CLI than the one that wrote the code:
   claude-work -p "<diff/branch + proof block + /vix-verify checklist>" \
     --permission-mode plan --output-format json
   ```
-- **From Claude -> verify with Antigravity (read-only `--mode plan`):**
+- **From Claude or Codex -> verify with Antigravity (read-only `--mode plan`):**
   ```bash
   agy -p "<diff/branch + proof block + /vix-verify checklist>" \
     --mode plan --output-format json
