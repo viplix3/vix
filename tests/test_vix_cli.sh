@@ -6,9 +6,10 @@ REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 VIX_BIN="$REPO_DIR/bin/vix"
 
 # Isolate from caller environment overrides
-unset VIX_WORK_DIR VIX_WORK_ACCOUNT AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
+unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
+      VIX_WORK_DIR VIX_WORK_ACCOUNT AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
-      CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR
+      CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -27,7 +28,12 @@ mkdir -p "$STUB_BIN"
 cat > "$STUB_BIN/agent-deck" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ -n "${FAKE_SESSIONS:-}" ] && [ "$*" = "list --json" ]; then
+    printf '%s\n' "$FAKE_SESSIONS"
+    exit "${FAKE_LIST_RC:-0}"
+fi
 printf 'ENV_CLAUDE_CONFIG_DIR=%s\n' "${CLAUDE_CONFIG_DIR-<unset>}"
+printf 'ENV_CLAUDE_SECURESTORAGE_CONFIG_DIR=%s\n' "${CLAUDE_SECURESTORAGE_CONFIG_DIR-<unset>}"
 printf 'ARGS='
 printf '%q ' "$@"
 printf '\n'
@@ -47,29 +53,29 @@ mkdir -p "$HOME/dev/work/proj" "$HOME/personal/proj"
 
 # 1. vix agy <title> -> add --attach . -t <title> -c antigravity
 out="$(cd "$HOME/personal/proj" && "$VIX_BIN" agy my-task)"
-echo "$out" | grep -qxF "ARGS=add --attach . -t my-task -c antigravity " || fail "vix agy args: $out"
+grep -qxF "ARGS=add --attach . -t my-task -c antigravity " <<<"$out" || fail "vix agy args: $out"
 
 # 2. vix agy --bg <title> -> launch . -t <title> -c antigravity
 out="$(cd "$HOME/personal/proj" && "$VIX_BIN" agy --bg bg-task -g ml)"
-echo "$out" | grep -qxF "ARGS=launch . -t bg-task -c antigravity -g ml " || fail "vix agy --bg args: $out"
+grep -qxF "ARGS=launch . -t bg-task -c antigravity -g ml " <<<"$out" || fail "vix agy --bg args: $out"
 
 # 3. vix claude inside $VIX_WORK_DIR -> --account work --auto-mode
 out="$(cd "$HOME/dev/work/proj" && "$VIX_BIN" claude work-task)"
-echo "$out" | grep -qxF "ARGS=add --attach . -t work-task -c claude --account work --auto-mode " || fail "vix claude in work dir: $out"
+grep -qxF "ARGS=add --attach . -t work-task -c claude --account work --auto-mode " <<<"$out" || fail "vix claude in work dir: $out"
 
 # 4. vix claude outside $VIX_WORK_DIR -> unsets CLAUDE_CONFIG_DIR, personal profile
 out="$(cd "$HOME/personal/proj" && CLAUDE_CONFIG_DIR=/should/clear "$VIX_BIN" claude oss-task)"
-echo "$out" | grep -qxF "ENV_CLAUDE_CONFIG_DIR=<unset>" || fail "vix claude outside work dir did not unset CLAUDE_CONFIG_DIR: $out"
-echo "$out" | grep -qxF "ARGS=add --attach . -t oss-task -c claude --auto-mode " || fail "vix claude outside work dir args: $out"
+grep -qxF "ENV_CLAUDE_CONFIG_DIR=<unset>" <<<"$out" || fail "vix claude outside work dir did not unset CLAUDE_CONFIG_DIR: $out"
+grep -qxF "ARGS=add --attach . -t oss-task -c claude --auto-mode " <<<"$out" || fail "vix claude outside work dir args: $out"
 
 # 4b. Sibling directory (~/dev/workshop) must NOT match ~/dev/work; symlink INTO ~/dev/work MUST match work
 mkdir -p "$HOME/dev/workshop"
 out="$(cd "$HOME/dev/workshop" && "$VIX_BIN" claude sibling-task)"
-echo "$out" | grep -qxF "ARGS=add --attach . -t sibling-task -c claude --auto-mode " || fail "sibling dir false-matched work profile: $out"
+grep -qxF "ARGS=add --attach . -t sibling-task -c claude --auto-mode " <<<"$out" || fail "sibling dir false-matched work profile: $out"
 
 ln -s "$HOME/dev/work/proj" "$HOME/personal/work-link"
 out="$(cd "$HOME/personal/work-link" && "$VIX_BIN" claude symlink-work)"
-echo "$out" | grep -qxF "ARGS=add --attach . -t symlink-work -c claude --account work --auto-mode " || fail "symlink into work dir escaped to personal profile: $out"
+grep -qxF "ARGS=add --attach . -t symlink-work -c claude --account work --auto-mode " <<<"$out" || fail "symlink into work dir escaped to personal profile: $out"
 
 # 5. Legacy ~/.config/agent-ctl/config.env fallback sets custom work dir/account
 mkdir -p "$XDG_CONFIG_HOME/agent-ctl"
@@ -79,7 +85,7 @@ AGENT_CTL_WORK_ACCOUNT="corp"
 EOF
 mkdir -p "$HOME/custom-corp/repo"
 out="$(cd "$HOME/custom-corp/repo" && "$VIX_BIN" claude corp-task)"
-echo "$out" | grep -qxF "ARGS=add --attach . -t corp-task -c claude --account corp --auto-mode " || fail "legacy config.env fallback failed: $out"
+grep -qxF "ARGS=add --attach . -t corp-task -c claude --account corp --auto-mode " <<<"$out" || fail "legacy config.env fallback failed: $out"
 
 # 6. ~/.config/vix/config.env takes precedence over legacy config.env
 mkdir -p "$XDG_CONFIG_HOME/vix"
@@ -89,14 +95,105 @@ VIX_WORK_ACCOUNT="vixwork"
 EOF
 mkdir -p "$HOME/vix-corp/repo"
 out="$(cd "$HOME/vix-corp/repo" && "$VIX_BIN" claude vix-task)"
-echo "$out" | grep -qxF "ARGS=add --attach . -t vix-task -c claude --account vixwork --auto-mode " || fail "vix config.env override failed: $out"
+grep -qxF "ARGS=add --attach . -t vix-task -c claude --account vixwork --auto-mode " <<<"$out" || fail "vix config.env override failed: $out"
+
+# 6b. Generic VIX_AUTO_PROFILE_DIR / VIX_AUTO_PROFILE win over the legacy names, with the same path guards
+assert_line() {
+    grep -qxF -- "$2" <<<"$1" || fail "$3 (want line: '$2', got: $1)"
+}
+assert_env_cleared() {
+    assert_line "$1" "ENV_CLAUDE_CONFIG_DIR=<unset>" "$2"
+    assert_line "$1" "ENV_CLAUDE_SECURESTORAGE_CONFIG_DIR=<unset>" "$2"
+}
+cat >> "$XDG_CONFIG_HOME/vix/config.env" <<EOF
+VIX_AUTO_PROFILE_DIR="$HOME/auto"
+VIX_AUTO_PROFILE="team"
+EOF
+mkdir -p "$HOME/auto/repo" "$HOME/automatic"
+ln -s "$HOME/auto/repo" "$HOME/personal/auto-link"
+export CLAUDE_CONFIG_DIR=/should/clear CLAUDE_SECURESTORAGE_CONFIG_DIR=/should/clear
+for d in "$HOME/auto" "$HOME/auto/repo" "$HOME/personal/auto-link"; do
+    out="$(cd "$d" && "$VIX_BIN" claude t)"
+    assert_line "$out" "ARGS=add --attach . -t t -c claude --account team --auto-mode " "auto profile in $d"
+    assert_env_cleared "$out" "auto-routed profile must not inherit another profile's config dir"
+done
+for d in "$HOME/automatic" "$HOME/vix-corp/repo" "$HOME/personal/proj"; do
+    out="$(cd "$d" && "$VIX_BIN" claude t)"
+    assert_line "$out" "ARGS=add --attach . -t t -c claude --auto-mode " "no auto profile in $d"
+    assert_env_cleared "$out" "outside the auto-profile dir"
+done
+
+# 6c. Every -p/--profile/--account spelling selects the profile for every tool, even inside the auto dir
+cd "$HOME/auto/repo"
+for flag in "-p alt" "--profile alt" "-p=alt" "--profile=alt" "--account alt" "--account=alt"; do
+    # shellcheck disable=SC2086
+    out="$("$VIX_BIN" agy $flag -g ml t)"
+    assert_line "$out" "ARGS=add --attach . -t t -c antigravity --account alt -g ml " "vix agy $flag"
+    # shellcheck disable=SC2086
+    out="$("$VIX_BIN" codex $flag -g ml t)"
+    assert_line "$out" "ARGS=add --attach . -t t -c codex --account alt -g ml " "vix codex $flag"
+    # shellcheck disable=SC2086
+    out="$("$VIX_BIN" claude $flag -g ml t)"
+    assert_line "$out" "ARGS=add --attach . -t t -c claude --auto-mode --account alt -g ml " "vix claude $flag"
+    assert_env_cleared "$out" "vix claude $flag"
+done
+out="$("$VIX_BIN" agy --parent abc t)"
+assert_line "$out" "ARGS=add --attach . -t t -c antigravity --parent abc " "--parent still passes through"
+for bad in "-p" "-p=" "--profile=" "--account="; do
+    if out="$("$VIX_BIN" claude "$bad" 2>&1)"; then fail "vix claude $bad must require a value: $out"; fi
+    case "$out" in *"requires a value"*) ;; *) fail "vix claude $bad error message: $out" ;; esac
+done
+unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
+
+# 6d. vix <tool> ls|list filters by tool, renders a table, and never creates a session
+export FAKE_SESSIONS='[
+  {"title":"agy one","status":"running","group":"ml","account":"alt","path":"/p/one","tool":"antigravity"},
+  {"title":"claude-one","status":"waiting","group":"","account":"","path":"/p/two","tool":"claude"}]'
+for cmd in "agy ls" "antigravity list"; do
+    # shellcheck disable=SC2086
+    out="$("$VIX_BIN" $cmd)"
+    assert_eq "$(printf '%s\n' "$out" | sed 's/  */ /g')" "TITLE STATUS GROUP ACCOUNT PATH
+agy one running ml alt /p/one" "vix $cmd table"
+done
+out="$("$VIX_BIN" claude ls)"
+assert_eq "$(printf '%s\n' "$out" | sed 's/  */ /g')" "TITLE STATUS GROUP ACCOUNT PATH
+claude-one waiting - - /p/two" "vix claude ls table marks empty fields"
+assert_eq "$("$VIX_BIN" agy list --json | jq -c 'map(.title)')" '["agy one"]' "vix agy list --json"
+assert_eq "$("$VIX_BIN" codex ls)" "(no codex sessions)" "vix codex ls empty"
+assert_eq "$("$VIX_BIN" codex ls --json | jq -c .)" "[]" "vix codex ls --json empty"
+if out="$("$VIX_BIN" agy ls --bogus 2>&1)"; then fail "vix agy ls must reject unknown flags: $out"; fi
+case "$out" in *"Unknown option: --bogus"*) ;; *) fail "vix agy ls --bogus message: $out" ;; esac
+if FAKE_LIST_RC=3 "$VIX_BIN" agy ls >/dev/null 2>&1; then fail "vix agy ls must fail when agent-deck list fails"; fi
+unset FAKE_SESSIONS
+
+# 6e. vix <tool> attach|rm|remove forward to agent-deck
+assert_line "$("$VIX_BIN" agy attach my-sess)" "ARGS=session attach my-sess " "vix agy attach"
+assert_line "$("$VIX_BIN" agy rm my-sess)" "ARGS=remove my-sess " "vix agy rm"
+assert_line "$("$VIX_BIN" codex remove --force my-sess)" "ARGS=remove --force my-sess " "vix codex remove"
+
+# 6f. A subcommand after flags errors out instead of creating a session named after it; -t still allows it
+for word in ls list attach rm remove; do
+    if out="$("$VIX_BIN" claude -p alt "$word" 2>&1)"; then fail "vix claude -p alt $word must not start a session: $out"; fi
+    case "$out" in *"must come right after"*) ;; *) fail "vix claude -p alt $word message: $out" ;; esac
+done
+assert_line "$("$VIX_BIN" agy -t ls)" "ARGS=add --attach . -c antigravity -t ls " "explicit -t ls"
+
+# 6g. Help is generic; work/personal are no longer launcher subcommands
+for h in -h --help help; do
+    out="$("$VIX_BIN" "$h")" || fail "vix $h must succeed"
+    case "$out" in *"Usage:"*"--profile"*) ;; *) fail "vix $h usage missing: $out" ;; esac
+    case "$out" in *"vix work"*|*"vix personal"*) fail "vix $h mentions removed subcommands: $out" ;; esac
+done
+assert_line "$("$VIX_BIN" work x)" "ARGS=work x " "vix work is a plain passthrough"
+assert_line "$("$VIX_BIN" personal x)" "ARGS=personal x " "vix personal is a plain passthrough"
+cd "$REPO_DIR"
 
 # 7. vix token reads web-default-token and prints tailscale URL
 mkdir -p "$XDG_DATA_HOME/agent-deck"
 printf 'tok-test-123\n' > "$XDG_DATA_HOME/agent-deck/web-default-token"
 out="$("$VIX_BIN" token)"
-echo "$out" | grep -qxF "URL:   https://testbox.tailnet.ts.net/" || fail "vix token URL missing: $out"
-echo "$out" | grep -qxF "Token: tok-test-123" || fail "vix token value missing: $out"
+grep -qxF "URL:   https://testbox.tailnet.ts.net/" <<<"$out" || fail "vix token URL missing: $out"
+grep -qxF "Token: tok-test-123" <<<"$out" || fail "vix token value missing: $out"
 
 # 8. vix verify runs ./checks/run.sh from git repo root (even from a subdir) and propagates exit code
 FAKE_REPO="$TMP/fake-repo"
@@ -150,8 +247,8 @@ chmod +x "$STUB_BIN/ssh"
 
 printf 'HUB_SSH=hubuser@hub-saved.tailnet.ts.net\n' > "$XDG_CONFIG_HOME/vix/hub.env"
 out="$(EXPECT_SSH_TARGET="hubuser@hub-saved.tailnet.ts.net" "$VIX_BIN" hub-token)"
-echo "$out" | grep -qxF "URL:   https://hub-saved.tailnet.ts.net/" || fail "vix hub-token URL mismatch: $out"
-echo "$out" | grep -qxF "Token: hub-tok-xyz" || fail "vix hub-token value mismatch: $out"
+grep -qxF "URL:   https://hub-saved.tailnet.ts.net/" <<<"$out" || fail "vix hub-token URL mismatch: $out"
+grep -qxF "Token: hub-tok-xyz" <<<"$out" || fail "vix hub-token value mismatch: $out"
 
 # Propagates SSH failure cleanly
 if SSH_FAIL=1 "$VIX_BIN" hub-token >/dev/null 2>&1; then
@@ -167,8 +264,8 @@ echo '{"Self":{"UserID":42,"DNSName":"testbox.tailnet.ts.net."},"Peer":{"p1":{"U
 EOF
 chmod +x "$STUB_BIN/tailscale"
 out="$(EXPECT_SSH_TARGET="@agent-deck-hub.tailnet.ts.net" "$VIX_BIN" hub-token)"
-echo "$out" | grep -qxF "URL:   https://agent-deck-hub.tailnet.ts.net/" || fail "vix hub-token auto-discovery URL mismatch: $out"
-echo "$out" | grep -qxF "Token: hub-tok-xyz" || fail "vix hub-token auto-discovery token mismatch: $out"
+grep -qxF "URL:   https://agent-deck-hub.tailnet.ts.net/" <<<"$out" || fail "vix hub-token auto-discovery URL mismatch: $out"
+grep -qxF "Token: hub-tok-xyz" <<<"$out" || fail "vix hub-token auto-discovery token mismatch: $out"
 
 # Rejects peer owned by a different Tailscale user (shared tailnet protection)
 cat > "$STUB_BIN/tailscale" <<'EOF'

@@ -1,6 +1,6 @@
 # vix
 
-A verification-first, multi-PC, multi-agent control plane for **Google Antigravity (`agy`)**, **Claude Code** (personal + work profiles), and **Codex** — unified under [`agent-deck`](https://github.com/asheshgoplani/agent-deck) over `tmux` and exposed privately to your phone via an always-on **GCP `e2-micro` hub + Tailscale Serve** (zero public ports, zero third-party cloud relays).
+A verification-first, multi-PC, multi-agent control plane for **Google Antigravity (`agy`)**, **Claude Code**, and **Codex** — with any number of named account profiles, unified under [`agent-deck`](https://github.com/asheshgoplani/agent-deck) over `tmux` and exposed privately to your phone via an always-on **GCP `e2-micro` hub + Tailscale Serve** (zero public ports, zero third-party cloud relays).
 
 ## Install & Quickstart
 
@@ -11,7 +11,7 @@ A verification-first, multi-PC, multi-agent control plane for **Google Antigravi
 
 ### 1. Install on a PC
 
-**Option A — One-line release install (no `git clone` required, once a release is published):**
+**Option A — One-line release install (no `git clone` required):**
 
 ```bash
 curl -fsSL https://github.com/viplix3/vix/releases/latest/download/bootstrap.sh | bash
@@ -30,17 +30,35 @@ Sign in once per machine with whichever CLIs you installed:
 
 ```bash
 agy login
-claude-personal auth login
-claude-work auth login
+claude auth login
+codex login
 ```
 
-*(Optional)* Customize your work directory / profile slot in `~/.config/vix/config.env` (if you change `CLAUDE_WORK_CONFIG_DIR`, also update `config_dir` under `[profiles.work.claude]` in `~/.config/agent-deck/config.toml`):
+#### Multiple profiles (optional)
+
+Define any number of named profiles in `~/.config/agent-deck/config.toml`, with a section for each tool that should support the profile (Antigravity uses `data_dir`, the others `config_dir`):
+
+```toml
+[profiles.<name>.claude]
+config_dir = "~/.claude-<name>"
+
+[profiles.<name>.antigravity]
+data_dir = "~/.gemini-<name>"
+
+[profiles.<name>.codex]
+config_dir = "~/.codex-<name>"
+```
+
+Select one with `-p <name>` (e.g. `vix claude -p <name>`) and sign in when the session first opens.
+
+To make `vix claude` pick a profile automatically inside one directory tree, set both values in `~/.config/vix/config.env`:
 
 ```bash
-VIX_WORK_DIR="$HOME/dev/my-company"
-VIX_WORK_ACCOUNT="work"
-CLAUDE_WORK_CONFIG_DIR="$HOME/.claude-work"
+VIX_AUTO_PROFILE_DIR="$HOME/dev/<dir>"   # default: ~/dev/work
+VIX_AUTO_PROFILE="<name>"                # default: work
 ```
+
+An explicit `-p` always wins; outside that directory `vix claude` uses your default Claude login. The older `VIX_WORK_DIR` / `VIX_WORK_ACCOUNT` names still work.
 
 ### 2. Add another PC to an existing hub (Linux or macOS)
 
@@ -86,25 +104,25 @@ Open `https://<vm-name>.<your-tailnet>.ts.net/` on your phone (with Tailscale co
 
 ```bash
 vix                           # Open agent-deck TUI
-vix agy [title]               # Launch & attach Antigravity session (visible on phone)
-vix agy -g "project"          # Launch into a named project/feature group
-vix claude [title]            # Auto-picks work profile under $VIX_WORK_DIR, else personal
-vix work [title]              # Explicit work Claude profile (--auto-mode)
-vix personal [title]          # Explicit personal Claude profile (--auto-mode)
-vix codex [title]             # Launch & attach Codex
-vix agy --bg [title]          # Launch in background without attaching
+vix <tool> [-p <profile>] [-g <group>] [--bg] [title]   # <tool>: agy, claude, or codex
+vix agy my-task               # Launch & attach an Antigravity session (visible on phone)
+vix claude -p <profile>       # Use a named profile (same flag for every tool)
+vix codex -g "project"        # Launch into a named project/feature group
+vix agy --bg my-task          # Launch in background without attaching
+vix <tool> ls [--json]        # List only that tool's sessions
+vix <tool> attach <name>      # Re-attach local terminal to a running session
+vix <tool> rm [--force] <name>  # Stop and remove a session
 vix verify                    # Run the current repo's deterministic checks & TDD tests
 vix token                     # Print this PC's Tailscale web URL + bearer token
 vix hub-token                 # Print the cloud hub's web URL + bearer token (over SSH)
 vix --version                 # Print installed vix version
-vix ls                        # List sessions
-vix attach <name>             # Re-attach local terminal to a running session
-vix rm [--force] <name>       # Stop and remove a session
+vix ls                        # List sessions across all tools
+vix --help                    # Show usage
 ```
 
 ## Verification-first orchestration (`/vix` & `/vix-verify`)
 
-- **`/vix` (Orchestrator):** Decomposes tasks into worktree-isolated subagents across `agy`, `claude-personal`, `claude-work`, `codex`, and remote PCs (`fleet-dispatch`), enforcing strict **TDD (Red → Green → Refactor)** and a mandatory **Empirical Proof Block** on every handback.
+- **`/vix` (Orchestrator):** Decomposes tasks into worktree-isolated subagents across `agy`, `claude`, `codex`, and remote PCs (`fleet-dispatch`), enforcing strict **TDD (Red → Green → Refactor)** and a mandatory **Empirical Proof Block** on every handback.
 - **`/vix-verify` (Independent Verifier):** Strictly read-only, cross-model verification pass auditing diff scope, TDD coverage, real proof output, edge cases, and security hygiene (`PASS` / `CHANGES_REQUIRED`).
 - **Strike-2 Rule (`checks/`):** Any mistake seen twice graduates into an executable deterministic check under `checks/rules/` with positive & negative TDD tests in `tests/test_checks.sh`, enforced automatically by `vix verify` and CI.
 
@@ -120,10 +138,10 @@ Phone PWA / Browser
 
 ## What's included
 
-- **`bin/vix`** — single short launcher (`vix`, `vix agy`, `vix claude`, `vix work`, `vix personal`, `vix codex`, `vix verify`, `vix token`, `vix hub-token`, `vix --version`). Automatically routes Claude to `work` inside `$VIX_WORK_DIR` (default `~/dev/work`) and `personal` elsewhere, with legacy `~/.config/agent-ctl/` fallback.
-- **`bin/claude-personal` & `bin/claude-work`** — executable `CLAUDE_CONFIG_DIR` wrappers so non-interactive shells and cross-agent handoffs never mix personal and work accounts.
+- **`bin/vix`** — single short launcher for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
+- **`bin/claude-personal` & `bin/claude-work`** — `CLAUDE_CONFIG_DIR` wrappers kept for existing scripts and cross-agent handoffs.
 - **`rules/AGENTS.md`** — generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
-- **`skills/shared/vix` & `skills/shared/vix-verify`** — Orchestrator & read-only cross-model Verifier skills installed across `agy` and both Claude profiles.
+- **`skills/shared/vix` & `skills/shared/vix-verify`** — Orchestrator & read-only cross-model Verifier skills installed across `agy` and Claude Code.
 - **`skills/shared/fleet-dispatch`** — cross-PC parallelization skill discovering online PCs on your hub, syncing exact git SHAs, sharding tests/simulations, and aggregating results.
 - **`skills/agy/handoff-claude` & `skills/claude/handoff-agy`** — bidirectional handoff & multi-turn session orchestration skills.
 - **`checks/` & `tests/`** — deterministic rule engine (`checks/run.sh`, `checks/rules/*.sh`, `checks/repeat-mistakes.md`) and zero-dependency bash TDD suite (`tests/run.sh`).
