@@ -26,6 +26,19 @@ if "$RULE_STRICT" "$BAD_STRICT" >/dev/null 2>&1; then
     fail "01-strict-bash.sh failed to reject script without set -euo pipefail"
 fi
 
+# 1b. Heredoc containing `set -euo pipefail` must NOT satisfy strict-mode prologue check
+BAD_HEREDOC="$TMP/bad-heredoc"
+mkdir -p "$BAD_HEREDOC/bin"
+cat > "$BAD_HEREDOC/bin/heredoc.sh" <<'EOF'
+#!/usr/bin/env bash
+cat <<'INNER' >/dev/null
+set -euo pipefail
+INNER
+EOF
+if "$RULE_STRICT" "$BAD_HEREDOC" >/dev/null 2>&1; then
+    fail "01-strict-bash.sh accepted set -euo pipefail inside a heredoc"
+fi
+
 GOOD_STRICT="$TMP/good-strict"
 mkdir -p "$GOOD_STRICT/bin"
 cat > "$GOOD_STRICT/bin/ok.sh" <<'EOF'
@@ -89,6 +102,37 @@ description: Valid test skill.
 EOF
 "$RULE_HYGIENE" "$GOOD_HYG" >/dev/null || fail "03-repo-hygiene.sh rejected valid repo fixture"
 
+# 3b. Isolated negative fixtures for YAML skill metadata (valid repo structure otherwise)
+BAD_YAML_NULL="$TMP/bad-yaml-null"
+mkdir -p "$BAD_YAML_NULL/rules" "$BAD_YAML_NULL/skills/shared/nullmeta"
+touch "$BAD_YAML_NULL/AGENTS.md" "$BAD_YAML_NULL/rules/AGENTS.md"
+ln -s AGENTS.md "$BAD_YAML_NULL/CLAUDE.md"
+cat > "$BAD_YAML_NULL/skills/shared/nullmeta/SKILL.md" <<'EOF'
+---
+name: # no value
+description: # no value
+---
+# Null metadata
+EOF
+if "$RULE_HYGIENE" "$BAD_YAML_NULL" >/dev/null 2>&1; then
+    fail "03-repo-hygiene.sh accepted comment-only null YAML metadata"
+fi
+
+BAD_YAML_SYNTAX="$TMP/bad-yaml-syntax"
+mkdir -p "$BAD_YAML_SYNTAX/rules" "$BAD_YAML_SYNTAX/skills/shared/badmeta"
+touch "$BAD_YAML_SYNTAX/AGENTS.md" "$BAD_YAML_SYNTAX/rules/AGENTS.md"
+ln -s AGENTS.md "$BAD_YAML_SYNTAX/CLAUDE.md"
+cat > "$BAD_YAML_SYNTAX/skills/shared/badmeta/SKILL.md" <<'EOF'
+---
+name: [unterminated
+description: Valid description
+---
+# Malformed YAML
+EOF
+if "$RULE_HYGIENE" "$BAD_YAML_SYNTAX" >/dev/null 2>&1; then
+    fail "03-repo-hygiene.sh accepted malformed YAML frontmatter"
+fi
+
 # 4. checks/run.sh must fail closed on bad bash syntax AND bad JSON even when NOT the last file
 BAD_HARNESS="$TMP/bad-harness"
 mkdir -p "$BAD_HARNESS/checks/rules" "$BAD_HARNESS/bin"
@@ -124,3 +168,8 @@ fi
 
 rm -f "$BAD_HARNESS/01-bad.json"
 "$BAD_HARNESS/checks/run.sh" --fast >/dev/null || fail "checks/run.sh rejected clean fixture"
+
+# Without --fast, missing tests/run.sh must fail closed!
+if "$BAD_HARNESS/checks/run.sh" >/dev/null 2>&1; then
+    fail "checks/run.sh failed open when tests/run.sh was missing (without --fast)"
+fi

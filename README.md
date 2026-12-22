@@ -34,7 +34,7 @@ claude-personal auth login
 claude-work auth login
 ```
 
-*(Optional)* Customize your work directory / profile slot in `~/.config/vix/config.env` (if you change `CLAUDE_WORK_CONFIG_DIR`, also update `config_dir` under `[claude.accounts.work]` in `~/.config/agent-deck/config.toml`):
+*(Optional)* Customize your work directory / profile slot in `~/.config/vix/config.env` (if you change `CLAUDE_WORK_CONFIG_DIR`, also update `config_dir` under `[profiles.work.claude]` in `~/.config/agent-deck/config.toml`):
 
 ```bash
 VIX_WORK_DIR="$HOME/dev/my-company"

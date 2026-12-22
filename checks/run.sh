@@ -94,8 +94,13 @@ check_json_files() {
 }
 run_check "syntax:json" check_json_files
 
-if [ "$FAST" -eq 0 ] && [ -e "$REPO_DIR/tests/run.sh" ]; then
-    run_check "tests:suite" "$REPO_DIR/tests/run.sh"
+if [ "$FAST" -eq 0 ]; then
+    if [ -x "$REPO_DIR/tests/run.sh" ]; then
+        run_check "tests:suite" "$REPO_DIR/tests/run.sh"
+    else
+        echo "FAIL tests:suite (missing or non-executable tests/run.sh)" >&2
+        failed=$((failed + 1))
+    fi
 fi
 
 echo "Checks: $passed passed, $failed failed"

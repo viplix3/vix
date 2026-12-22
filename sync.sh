@@ -26,6 +26,7 @@ if command -v flock >/dev/null 2>&1; then
     fi
 else
     LOCK_DIR="${LOCK_BASE}.lockdir"
+    RECOVER_DIR="${LOCK_BASE}.recover"
     acquire_lockdir() {
         if mkdir "$LOCK_DIR" 2>/dev/null; then
             printf '%s\n' "$$" > "$LOCK_DIR/pid"
@@ -34,33 +35,42 @@ else
         return 1
     }
     if ! acquire_lockdir; then
-        owner_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-        stale=0
-        if [ -n "$owner_pid" ]; then
-            if ! kill -0 "$owner_pid" 2>/dev/null; then
-                stale=1
+        # Serialize stale detection, removal, and re-acquisition under RECOVER_DIR
+        if ! mkdir "$RECOVER_DIR" 2>/dev/null; then
+            log "skip: sync lock held ($LOCK_DIR)"
+            exit 0
+        fi
+        trap 'rmdir "$RECOVER_DIR" 2>/dev/null || true' EXIT
+        acquired=0
+        if [ ! -d "$LOCK_DIR" ]; then
+            if acquire_lockdir; then
+                acquired=1
             fi
         else
-            now="$(date +%s)"
-            mtime="$(dir_mtime "$LOCK_DIR")"
-            if [ "$mtime" -gt 0 ] && [ $((now - mtime)) -ge 60 ]; then
-                stale=1
+            owner_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+            stale=0
+            if [ -n "$owner_pid" ]; then
+                if ! kill -0 "$owner_pid" 2>/dev/null; then
+                    stale=1
+                fi
+            else
+                now="$(date +%s)"
+                mtime="$(dir_mtime "$LOCK_DIR")"
+                if [ "$mtime" -gt 0 ] && [ $((now - mtime)) -ge 60 ]; then
+                    stale=1
+                fi
+            fi
+            if [ "$stale" -eq 1 ]; then
+                rm -rf "$LOCK_DIR"
+                if acquire_lockdir; then
+                    acquired=1
+                    log "warn: recovered stale sync lock ($LOCK_DIR)"
+                fi
             fi
         fi
-        if [ "$stale" -eq 1 ]; then
-            stale_tmp="${LOCK_DIR}.stale.$$"
-            if mv "$LOCK_DIR" "$stale_tmp" 2>/dev/null; then
-                rm -rf "$stale_tmp"
-                if ! acquire_lockdir; then
-                    log "skip: sync lock held ($LOCK_DIR)"
-                    exit 0
-                fi
-                log "warn: recovered stale sync lock ($LOCK_DIR)"
-            else
-                log "skip: sync lock held ($LOCK_DIR)"
-                exit 0
-            fi
-        else
+        rmdir "$RECOVER_DIR" 2>/dev/null || true
+        trap - EXIT
+        if [ "$acquired" -ne 1 ]; then
             log "skip: sync lock held ($LOCK_DIR)"
             exit 0
         fi
