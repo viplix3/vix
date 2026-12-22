@@ -21,6 +21,8 @@ Usage:
   vix <tool> ls [--json]                                 List that tool's sessions
   vix <tool> attach <name>                               Attach to a session
   vix <tool> rm [--force] <name>                         Remove a session
+  vix account add <name> [tools...] [--dir <path>]       Add profile slots to agent-deck config
+  vix account ls                                         List configured profile slots
   vix verify [args...]                                   Run the repo's ./checks/run.sh
   vix token                                              Print this PC's web URL and token
   vix hub-token [--hub user@host]                        Print the cloud hub's web URL and token
@@ -108,6 +110,428 @@ discover_hub_host() {
     printf '%s' "$matches"
 }
 
+# toml_slot_status <file> <name> <tool>:
+#   returns 0 if profile/tool already exists, 2 if a conflicting/unsupported TOML construct
+#   prevents safely appending [profiles.<name>.<tool>], 3 if existing TOML is invalid, or 1 if safe.
+toml_slot_status() {
+    local file="$1" name="$2" tool="$3"
+    if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
+        python3 -I -c '
+import sys, tomllib
+path, name, tool = sys.argv[1], sys.argv[2], sys.argv[3]
+raw = open(path, "rb").read().decode("utf-8")
+try:
+    data = tomllib.loads(raw)
+except Exception:
+    sys.exit(3)
+profiles = data.get("profiles")
+if isinstance(profiles, dict):
+    entry = profiles.get(name)
+    if isinstance(entry, dict) and tool in entry:
+        sys.exit(0)
+    if entry is not None and not isinstance(entry, dict):
+        sys.exit(2)
+elif profiles is not None:
+    sys.exit(2)
+probe = raw + ("\n" if raw and not raw.endswith("\n") else "") + f"\n[profiles.{name}.{tool}]\n"
+try:
+    tomllib.loads(probe)
+except Exception:
+    sys.exit(2)
+sys.exit(1)
+' "$file" "$name" "$tool"
+        return $?
+    fi
+    awk -v target_p="$name" -v target_t="$tool" '
+        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        function has_escape(s) { return (s ~ /^".*\\.*"$/) }
+        function unquote(s) {
+            s = trim(s)
+            if ((s ~ /^".*"$/) || (s ~ /^\047.*\047$/)) {
+                return substr(s, 2, length(s) - 2)
+            }
+            return s
+        }
+        function split_keys(s, out,    i, c, q, tok, n, raw) {
+            n = 0; q = ""; tok = ""
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (q != "") {
+                    tok = tok c
+                    if (c == q) q = ""
+                } else if (c == "\"" || c == "\047") {
+                    q = c; tok = tok c
+                } else if (c == ".") {
+                    raw = trim(tok)
+                    if (has_escape(raw)) { escape_err = 1; return -1 }
+                    out[++n] = unquote(raw); tok = ""
+                } else {
+                    tok = tok c
+                }
+            }
+            raw = trim(tok)
+            if (raw != "") {
+                if (has_escape(raw)) { escape_err = 1; return -1 }
+                out[++n] = unquote(raw)
+            }
+            return n
+        }
+        BEGIN { in_root = 1; status = 1; escape_err = 0 }
+        {
+            if ($0 ~ /"""|\047\047\047/) { status = 2; exit 2 }
+            line = trim($0)
+            if (line == "" || line ~ /^#/) next
+            if (line ~ /^\[\[[^][]+\]\][[:space:]]*(#.*)?$/) {
+                in_root = 0; in_profile = 0; in_profiles = 0
+                next
+            }
+            if (line ~ /^\[[^][]+\][[:space:]]*(#.*)?$/) {
+                in_root = 0; in_profile = 0; in_profiles = 0
+                sub(/\][[:space:]]*(#.*)?$/, "", line)
+                sub(/^\[/, "", line)
+                n = split_keys(line, segs)
+                if (n < 0) { status = 2; exit 2 }
+                if (n == 3 && segs[1] == "profiles" && segs[2] == target_p && segs[3] == target_t) {
+                    status = 0; exit 0
+                } else if (n == 2 && segs[1] == "profiles" && segs[2] == target_p) {
+                    in_profile = 1
+                } else if (n == 1 && segs[1] == "profiles") {
+                    in_profiles = 1
+                }
+                next
+            }
+            eq = index(line, "=")
+            if (eq > 1) {
+                lhs = substr(line, 1, eq - 1)
+                n = split_keys(lhs, segs)
+                if (n < 0) { status = 2; exit 2 }
+                if (in_root && n >= 1 && segs[1] == "profiles") {
+                    status = 2; exit 2
+                }
+                if (in_profile && n >= 1 && segs[1] == target_t) {
+                    status = 0; exit 0
+                }
+                if (in_profiles && n == 1 && segs[1] == target_p) {
+                    status = 2; exit 2
+                }
+                if (in_profiles && n >= 2 && segs[1] == target_p && segs[2] == target_t) {
+                    status = 0; exit 0
+                }
+            }
+        }
+        END { exit status }
+    ' "$file"
+}
+
+# manage_accounts <add|ls|list> ...
+manage_accounts() {
+    local ad_dir="${CFG_BASE}/agent-deck"
+    local ad_cfg="${ad_dir}/config.toml"
+    local action="${1:-}"
+    case "$action" in
+        -h|--help|help|"")
+            cat <<'EOF'
+Usage:
+  vix account add <name> [claude|agy|codex ...] [--dir <path>]
+  vix account ls
+EOF
+            [ -n "$action" ] && return 0 || return 1
+            ;;
+        ls|list)
+            shift
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    -h|--help) echo "Usage: vix account ls"; return 0 ;;
+                    *) echo "Unknown option: $1 (usage: vix account ls)" >&2; return 1 ;;
+                esac
+                shift
+            done
+            if [ ! -f "$ad_cfg" ]; then
+                echo "(no profiles configured)"
+                return 0
+            fi
+            if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
+                local py_rc=0
+                python3 -I -c '
+import sys, tomllib
+try:
+    with open(sys.argv[1], "rb") as fh:
+        data = tomllib.load(fh)
+except Exception as exc:
+    print(f"Error: invalid TOML in {sys.argv[1]}: {exc}", file=sys.stderr)
+    sys.exit(1)
+profiles = data.get("profiles")
+rows = []
+if isinstance(profiles, dict):
+    for pname, pval in profiles.items():
+        if not isinstance(pval, dict):
+            continue
+        for tname, tval in pval.items():
+            if not isinstance(tval, dict):
+                continue
+            d = tval.get("config_dir") or tval.get("data_dir") or "-"
+            rows.append((str(pname), str(tname), str(d)))
+if not rows:
+    sys.exit(2)
+w1 = max([7] + [len(r[0]) for r in rows])
+w2 = max([4] + [len(r[1]) for r in rows])
+h1, h2 = "PROFILE", "TOOL"
+print(f"{h1:<{w1}}  {h2:<{w2}}  DIR")
+for p, t, d in rows:
+    print(f"{p:<{w1}}  {t:<{w2}}  {d}")
+' "$ad_cfg" || py_rc=$?
+                if [ "$py_rc" -eq 2 ]; then
+                    echo "(no profiles configured)"
+                    return 0
+                fi
+                return "$py_rc"
+            fi
+            local rc=0
+            awk '
+                function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+                function unquote(s) {
+                    s = trim(s)
+                    if ((s ~ /^".*"$/) || (s ~ /^\047.*\047$/)) {
+                        return substr(s, 2, length(s) - 2)
+                    }
+                    return s
+                }
+                function split_keys(s, out,    i, c, q, tok, k) {
+                    k = 0; q = ""; tok = ""
+                    for (i = 1; i <= length(s); i++) {
+                        c = substr(s, i, 1)
+                        if (q != "") {
+                            tok = tok c
+                            if (c == q) q = ""
+                        } else if (c == "\"" || c == "\047") {
+                            q = c; tok = tok c
+                        } else if (c == ".") {
+                            out[++k] = unquote(tok); tok = ""
+                        } else {
+                            tok = tok c
+                        }
+                    }
+                    if (trim(tok) != "") out[++k] = unquote(tok)
+                    return k
+                }
+                function flush() {
+                    if (prof != "" && tool != "") {
+                        rows[++n] = prof "\t" tool "\t" (dir != "" ? dir : "-")
+                    }
+                    prof = ""; tool = ""; dir = ""
+                }
+                /^[[:space:]]*\[/ {
+                    flush()
+                    line = trim($0)
+                    if (line ~ /^\[[^][]+\][[:space:]]*(#.*)?$/) {
+                        sub(/\][[:space:]]*(#.*)?$/, "", line)
+                        sub(/^\[/, "", line)
+                        k = split_keys(line, segs)
+                        if (k == 3 && segs[1] == "profiles" && segs[2] != "" && segs[3] != "") {
+                            prof = segs[2]
+                            tool = segs[3]
+                        }
+                    }
+                    next
+                }
+                prof != "" && /^[[:space:]]*(config_dir|data_dir)[[:space:]]*=/ {
+                    val = $0
+                    sub(/^[[:space:]]*(config_dir|data_dir)[[:space:]]*=[[:space:]]*/, "", val)
+                    if (val ~ /^"/) {
+                        sub(/^"/, "", val)
+                        sub(/".*$/, "", val)
+                    } else if (val ~ /^\047/) {
+                        sub(/^\047/, "", val)
+                        sub(/\047.*$/, "", val)
+                    } else {
+                        sub(/[[:space:]]*(#.*)?$/, "", val)
+                    }
+                    dir = val
+                }
+                END {
+                    flush()
+                    if (n == 0) exit 2
+                    w1 = 7; w2 = 4
+                    for (i = 1; i <= n; i++) {
+                        split(rows[i], f, "\t")
+                        if (length(f[1]) > w1) w1 = length(f[1])
+                        if (length(f[2]) > w2) w2 = length(f[2])
+                    }
+                    printf "%-" w1 "s  %-" w2 "s  %s\n", "PROFILE", "TOOL", "DIR"
+                    for (i = 1; i <= n; i++) {
+                        split(rows[i], f, "\t")
+                        printf "%-" w1 "s  %-" w2 "s  %s\n", f[1], f[2], f[3]
+                    }
+                }
+            ' "$ad_cfg" || rc=$?
+            if [ "$rc" -eq 2 ]; then
+                echo "(no profiles configured)"
+                return 0
+            fi
+            return "$rc"
+            ;;
+        add)
+            shift
+            local name="" name_set=0 custom_dir="" has_dir=0
+            local tools=()
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    -h|--help)
+                        echo "Usage: vix account add <name> [claude|agy|codex ...] [--dir <path>]"
+                        return 0
+                        ;;
+                    --dir)
+                        has_dir=1
+                        custom_dir="${2:?--dir requires a path}"
+                        shift
+                        ;;
+                    --dir=*)
+                        has_dir=1
+                        custom_dir="${1#*=}"
+                        [ -n "$custom_dir" ] || { echo "Error: --dir requires a path." >&2; return 1; }
+                        ;;
+                    -*)
+                        echo "Unknown option: $1" >&2
+                        return 1
+                        ;;
+                    *)
+                        if [ "$name_set" -eq 0 ]; then
+                            name="$1"
+                            name_set=1
+                        else
+                            local norm=""
+                            case "$1" in
+                                claude|codex) norm="$1" ;;
+                                agy|antigravity) norm="antigravity" ;;
+                                *) echo "Error: unknown tool '$1' (expected claude, agy, or codex)." >&2; return 1 ;;
+                            esac
+                            local seen=0 existing
+                            if [ "${#tools[@]}" -gt 0 ]; then
+                                for existing in "${tools[@]}"; do
+                                    [ "$existing" = "$norm" ] && seen=1
+                                done
+                            fi
+                            [ "$seen" -eq 0 ] && tools+=("$norm")
+                        fi
+                        ;;
+                esac
+                shift
+            done
+            if [ "$name_set" -eq 0 ] || [ -z "$name" ] || [[ ! "$name" =~ ^[A-Za-z0-9_-]+$ ]]; then
+                echo "Error: profile name must match [A-Za-z0-9_-]+." >&2
+                return 1
+            fi
+            if [ "${#tools[@]}" -eq 0 ]; then
+                tools=(claude antigravity codex)
+            fi
+            if [ "$has_dir" -eq 1 ]; then
+                if [ "${#tools[@]}" -ne 1 ]; then
+                    echo "Error: --dir requires specifying exactly one tool (claude, agy, or codex)." >&2
+                    return 1
+                fi
+                case "$custom_dir" in
+                    ""|*\"*|*\\*|*[[:cntrl:]]*)
+                        echo "Error: --dir must be non-empty and cannot contain quotes, backslashes, or control characters." >&2
+                        return 1
+                        ;;
+                esac
+            fi
+
+            if [ -L "$ad_cfg" ]; then
+                echo "Error: ${ad_cfg} is a symlink; detach it into a regular file or run install.sh first." >&2
+                return 1
+            fi
+            if [ ! -e "$ad_cfg" ] && [ -e "$HOME/.agent-deck/config.toml" ]; then
+                echo "Error: legacy ~/.agent-deck/config.toml exists; run 'agent-deck migrate-paths' first so creating ${ad_cfg} does not shadow it." >&2
+                return 1
+            fi
+
+            mkdir -p "$ad_dir"
+            chmod 700 "$ad_dir"
+
+            _write_account_slots() {
+                _vix_tmp="${ad_cfg}.tmp.$$"
+                trap '[ -n "${_vix_tmp:-}" ] && rm -f "$_vix_tmp"' EXIT
+                if [ -f "$ad_cfg" ]; then
+                    cp "$ad_cfg" "$_vix_tmp"
+                else
+                    (umask 077; : > "$_vix_tmp")
+                fi
+                chmod 600 "$_vix_tmp"
+
+                local t key dir added=0 slot_rc
+                local notes=()
+                for t in "${tools[@]}"; do
+                    slot_rc=0
+                    toml_slot_status "$_vix_tmp" "$name" "$t" || slot_rc=$?
+                    if [ "$slot_rc" -eq 0 ]; then
+                        notes+=("  exists: [profiles.${name}.${t}]")
+                        continue
+                    elif [ "$slot_rc" -eq 2 ]; then
+                        echo "Error: ${ad_cfg} uses an inline, escaped, multiline, or root-level TOML form that conflicts with [profiles.${name}.${t}]; edit ${ad_cfg} directly." >&2
+                        return 1
+                    elif [ "$slot_rc" -eq 3 ]; then
+                        echo "Error: refusing to modify invalid TOML in ${ad_cfg}; original file left unchanged." >&2
+                        return 1
+                    elif [ "$slot_rc" -ne 1 ]; then
+                        echo "Error: failed to inspect ${ad_cfg} (status ${slot_rc})." >&2
+                        return 1
+                    fi
+                    case "$t" in
+                        claude)      key="config_dir"; dir="${custom_dir:-~/.claude-${name}}" ;;
+                        antigravity) key="data_dir";   dir="${custom_dir:-~/.gemini-${name}}" ;;
+                        codex)       key="config_dir"; dir="${custom_dir:-~/.codex-${name}}" ;;
+                    esac
+                    if [ -s "$_vix_tmp" ]; then
+                        if [ "$(tail -c 1 "$_vix_tmp" | wc -l)" -eq 0 ]; then
+                            printf '\n' >> "$_vix_tmp"
+                        fi
+                        printf '\n' >> "$_vix_tmp"
+                    fi
+                    printf '[profiles.%s.%s]\n%s = "%s"\n' "$name" "$t" "$key" "$dir" >> "$_vix_tmp"
+                    notes+=("  added:  [profiles.${name}.${t}] (${key} = ${dir})")
+                    added=$((added + 1))
+                done
+
+                if [ "$added" -gt 0 ]; then
+                    if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
+                        if ! python3 -I -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$_vix_tmp" 2>/dev/null; then
+                            echo "Error: refusing to write invalid TOML to ${ad_cfg}; original file left unchanged." >&2
+                            return 1
+                        fi
+                    fi
+                    mv -f "$_vix_tmp" "$ad_cfg"
+                    _vix_tmp=""
+                else
+                    rm -f "$_vix_tmp"
+                    _vix_tmp=""
+                    [ -f "$ad_cfg" ] && chmod 600 "$ad_cfg"
+                fi
+                if [ "${#notes[@]}" -gt 0 ]; then
+                    printf '%s\n' "${notes[@]}"
+                fi
+                if [ "$added" -gt 0 ]; then
+                    echo "Updated ${ad_cfg}. Sign in on first run with: vix <tool> -p ${name}"
+                fi
+            }
+
+            local lock_file="${ad_dir}/.config.toml.lock"
+            if command -v flock >/dev/null 2>&1; then
+                (
+                    flock 9
+                    _write_account_slots
+                ) 9>"$lock_file"
+            else
+                _write_account_slots
+            fi
+            ;;
+        *)
+            echo "Unknown account command: ${action} (usage: vix account add|ls)" >&2
+            return 1
+            ;;
+    esac
+}
+
 [ "$#" -eq 0 ] && exec agent-deck
 
 sub="$1"
@@ -116,6 +540,7 @@ case "$sub" in
     agy|antigravity) tool=antigravity; shift ;;
     claude|codex) tool="$sub"; shift ;;
     attach) shift; exec agent-deck session attach "$@" ;;
+    account) shift; manage_accounts "$@"; exit $? ;;
     -V|--version|version)
         self_dir="$(resolve_self_dir)"
         ver_file="${self_dir}/../VERSION"

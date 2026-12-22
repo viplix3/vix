@@ -36,20 +36,15 @@ codex login
 
 #### Multiple profiles (optional)
 
-Define any number of named profiles in `~/.config/agent-deck/config.toml`, with a section for each tool that should support the profile (Antigravity uses `data_dir`, the others `config_dir`):
+Add any number of named profiles (no manual TOML editing required):
 
-```toml
-[profiles.<name>.claude]
-config_dir = "~/.claude-<name>"
-
-[profiles.<name>.antigravity]
-data_dir = "~/.gemini-<name>"
-
-[profiles.<name>.codex]
-config_dir = "~/.codex-<name>"
+```bash
+vix account add <name>                    # adds claude, agy, and codex slots to config.toml
+vix account add <name> claude agy         # or only selected tools
+vix account ls                            # list configured profile slots
 ```
 
-Select one with `-p <name>` (e.g. `vix claude -p <name>`) and sign in when the session first opens.
+This writes `[profiles.<name>.<tool>]` entries into `~/.config/agent-deck/config.toml` (`data_dir` for Antigravity, `config_dir` for Claude and Codex) without overwriting existing slots. Select one with `-p <name>` (e.g. `vix claude -p <name>`) and sign in when the session first opens.
 
 To make `vix claude` pick a profile automatically inside one directory tree, set both values in `~/.config/vix/config.env`:
 
@@ -138,7 +133,7 @@ Phone PWA / Browser
 
 ## What's included
 
-- **`bin/vix`:** single short launcher for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
+- **`bin/vix`:** single short launcher for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix account add|ls`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
 - **`bin/claude-personal` & `bin/claude-work`:** `CLAUDE_CONFIG_DIR` wrappers kept for existing scripts and cross-agent handoffs.
 - **`rules/AGENTS.md`:** generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
 - **`skills/shared/vix` & `skills/shared/vix-verify`:** Orchestrator & read-only cross-model Verifier skills installed across `agy`, Claude Code, and Codex (`~/.agents/skills`).
