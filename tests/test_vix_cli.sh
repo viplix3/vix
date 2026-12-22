@@ -712,3 +712,9 @@ assert_line "$got" "ARGS=launch . -t agy-work -c antigravity " \
 got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg -p team agy-work)"
 assert_line "$got" "ARGS=launch . -t agy-work -c antigravity --account team --instructions-file ${team_proj_md} " \
     "explicit vix agy -p team inside AUTO_DIR must inject team memory"
+
+# Caller VIX_MEMORY_SYNC_PROFILES env var must survive bin/vix sourcing config.env
+printf 'VIX_MEMORY_SYNC_PROFILES="default,team"\n' >> "$XDG_CONFIG_HOME/vix/config.env"
+if VIX_MEMORY_SYNC_PROFILES="default,*" "$VIX_BIN" memory sync --peer "user@pc-b.tailnet.ts.net" --dry-run >/dev/null 2>&1; then
+    fail "bin/vix let config.env overwrite caller VIX_MEMORY_SYNC_PROFILES"
+fi

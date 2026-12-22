@@ -4,10 +4,18 @@
 set -euo pipefail
 
 CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+_ENV_VIX_MEM_PROFILES="${VIX_MEMORY_SYNC_PROFILES:-}"
+_ENV_VIX_MEM_DIR="${VIX_MEMORY_DIR:-}"
+_ENV_VIX_MEM_PEERS="${VIX_MEMORY_PEERS:-}"
+_ENV_VIX_HOST_ID="${VIX_HOST_ID:-}"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
+[ -n "$_ENV_VIX_MEM_PROFILES" ] && VIX_MEMORY_SYNC_PROFILES="$_ENV_VIX_MEM_PROFILES"
+[ -n "$_ENV_VIX_MEM_DIR" ] && VIX_MEMORY_DIR="$_ENV_VIX_MEM_DIR"
+[ -n "$_ENV_VIX_MEM_PEERS" ] && VIX_MEMORY_PEERS="$_ENV_VIX_MEM_PEERS"
+[ -n "$_ENV_VIX_HOST_ID" ] && VIX_HOST_ID="$_ENV_VIX_HOST_ID"
 
 # AGENT_CTL_WORK_* are the legacy names from pre-rename agent-ctl/config.env.
 AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"

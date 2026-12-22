@@ -304,16 +304,20 @@ if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
 fi
 [ ! -s "$TMP/ssh.log" ] || fail "sync contacted first peer before validating all peers"
 
-# Safe default (VIX_MEMORY_SYNC_PROFILES unset) AND caller env overriding memory.env both keep 'work' off peer;
+# Safe default allowlist (VIX_MEMORY_SYNC_PROFILES unset) syncs ONLY 'default':
+# neither local 'work' nor an unknown remote profile 'team' crosses the wire;
 # also verifies a third host's longer local file (pc-c.md) is preserved when peer has an older prefix.
-mkdir -p "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts"
+mkdir -p "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts" \
+         "$PC_B_MEM/team/git.internal.example-team-secret/hosts"
+printf -- '- [2026-12-22 05:00Z] Secret team note\n' > "$PC_B_MEM/team/git.internal.example-team-secret/hosts/pc-b.md"
 printf -- '- [2026-12-22 05:00Z] pc-c line 1\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-c.md"
 printf -- '- [2026-12-22 05:00Z] pc-c line 1\n- [2026-12-22 05:30Z] pc-c line 2\n' \
     > "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-c.md"
-# Unset VIX_MEMORY_SYNC_PROFILES must still exclude work by default!
+# Unset VIX_MEMORY_SYNC_PROFILES must exclude BOTH local work and remote unknown profile 'team'!
 TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" \
     env -u USER "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
 [ ! -d "$PC_B_MEM/work" ] || fail "default sync with VIX_MEMORY_SYNC_PROFILES unset leaked work profile to peer"
+[ ! -d "$XDG_STATE_HOME/vix/memory/team" ] || fail "default sync with VIX_MEMORY_SYNC_PROFILES unset pulled unknown remote profile 'team'"
 grep -qF "pc-c line 2" "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-c.md" \
     || fail "sync truncated longer local third-host file pc-c.md with peer's older prefix"
 # Explicit caller env VIX_MEMORY_SYNC_PROFILES=default overrides persisted memory.env containing default,work
@@ -447,10 +451,16 @@ chmod +x "$SYSD_BIN/systemctl" "$SYSD_BIN/crontab"
 if TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="default" "$MEM_BIN" enable-sync >/dev/null 2>&1; then
     fail "enable-sync must refuse when VIX_MEMORY_SYNC_PROFILES is only set in shell env and not persisted in memory.env"
 fi
+if TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_HUB_SSH="u@unpersisted-hub.ts.net" "$MEM_BIN" enable-sync >/dev/null 2>&1; then
+    fail "enable-sync must refuse when VIX_HUB_SSH is only set in shell env and not persisted in hub.env"
+fi
+if TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_AUTO_PROFILE="team" "$MEM_BIN" enable-sync >/dev/null 2>&1; then
+    fail "enable-sync must refuse when VIX_AUTO_PROFILE is only set in shell env and not persisted in config.env"
+fi
 printf 'VIX_MEMORY_SYNC_PROFILES="default"\n' > "$XDG_CONFIG_HOME/vix/memory.env"
 chmod 600 "$XDG_CONFIG_HOME/vix/memory.env"
 : > "$TMP/timer.log"
-TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="default" "$MEM_BIN" enable-sync >/dev/null
+TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null
 [ -f "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync did not write systemd timer"
 [ -f "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "enable-sync did not write systemd service"
 grep -qF 'Environment="PATH=' "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing PATH"
@@ -481,8 +491,8 @@ else
 fi
 EOF
 chmod +x "$CRON_BIN/systemctl" "$CRON_BIN/crontab"
-TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null
-TMP="$TMP" PATH="$CRON_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null
+TMP="$TMP" PATH="$CRON_BIN:$PATH" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null
+TMP="$TMP" PATH="$CRON_BIN:$PATH" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null
 assert_eq "$(grep -c '# vix-memory-sync' "$TMP/fake-crontab")" "1" "enable-sync cron must be idempotent"
 grep -qF 'PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin' "$TMP/fake-crontab" || fail "cron job missing explicit PATH"
 grep -qF "XDG_CONFIG_HOME='${XDG_CONFIG_HOME}'" "$TMP/fake-crontab" || fail "cron job missing XDG_CONFIG_HOME"
@@ -510,8 +520,31 @@ touch "$TMP/badcron-wrote"
 exit 1
 EOF
 chmod +x "$BADCRON_BIN/systemctl" "$BADCRON_BIN/crontab"
-if TMP="$TMP" PATH="$BADCRON_BIN:$PATH" "$MEM_BIN" enable-sync >/dev/null 2>&1; then
+if TMP="$TMP" PATH="$BADCRON_BIN:$PATH" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null 2>&1; then
     fail "enable-sync must refuse to overwrite crontab when crontab -l fails with an error"
 fi
 [ ! -e "$TMP/badcron-wrote" ] || fail "enable-sync wrote crontab despite crontab -l failure"
+
+# First-time enable with 'no crontab for <user>' on stderr installs cleanly without injecting stderr text
+EMPTYCRON_BIN="$TMP/emptycron-bin"
+mkdir -p "$EMPTYCRON_BIN"
+cat > "$EMPTYCRON_BIN/systemctl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+cat > "$EMPTYCRON_BIN/crontab" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "-l" ]; then
+    echo "no crontab for tester" >&2
+    exit 1
+fi
+cat > "$TMP/empty-crontab.out"
+EOF
+chmod +x "$EMPTYCRON_BIN/systemctl" "$EMPTYCRON_BIN/crontab"
+TMP="$TMP" PATH="$EMPTYCRON_BIN:$PATH" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null
+grep -qF '# vix-memory-sync' "$TMP/empty-crontab.out" || fail "enable-sync failed on first-time 'no crontab for' user"
+if grep -qF 'no crontab' "$TMP/empty-crontab.out"; then
+    fail "enable-sync wrote crontab stderr warning into installed crontab"
+fi
 rm -f "$XDG_CONFIG_HOME/vix/memory.env"

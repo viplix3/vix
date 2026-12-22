@@ -45,8 +45,8 @@ Usage:
   vix memory enable-sync | disable-sync                     Install/remove 5m P2P sync timer
 
 Settings (~/.config/vix/memory.env, mode 600):
-  VIX_MEMORY_SYNC_PROFILES  Comma/space-separated profiles allowed to sync (default: all except
-                            VIX_AUTO_PROFILE; list it explicitly on every work PC to sync work)
+  VIX_MEMORY_SYNC_PROFILES  Comma/space-separated profiles allowed to sync (default: 'default'
+                            only; list additional profiles like 'default,work' on every work PC)
   VIX_MEMORY_DIR            Override memory root (default: ~/.local/state/vix/memory)
   VIX_MEMORY_PEERS          Explicit space/comma-separated peer list (default: Tailscale auto)
   VIX_HOST_ID               Explicit per-machine host ID (default: persisted in ~/.config/vix/host-id)
@@ -628,10 +628,10 @@ cmd_sync() {
         if [ "${#profile_filters[@]}" -gt 0 ]; then
             stage_args+=("${profile_filters[@]}" "--exclude=/*/")
             push_args+=("${profile_filters[@]}" "--exclude=/*/")
-        elif [ -n "$AUTO_PROFILE" ]; then
-            # Safe default: never sync the work/auto profile unless explicitly listed in VIX_MEMORY_SYNC_PROFILES.
-            stage_args+=("--exclude=/${AUTO_PROFILE}/")
-            push_args+=("--exclude=/${AUTO_PROFILE}/")
+        else
+            # Fail-safe default allowlist: only sync 'default' unless extra profiles are explicitly listed.
+            stage_args+=("--include=/default/" "--exclude=/*/")
+            push_args+=("--include=/default/" "--exclude=/*/")
         fi
         stage_args+=(--include='*/' --include='hosts/' --include='hosts/*.md' --exclude='*' -e "$ssh_cmd")
         push_args+=(--include='*/' --include='hosts/' "--include=hosts/${hid}.md" --exclude='*' -e "$ssh_cmd")
@@ -647,12 +647,8 @@ cmd_sync() {
             continue
         fi
 
-        local peer_conflict=0 rf rel lf bname ptmp="${stage_dir}/.prefix"
-        while IFS= read -r -d '' rf; do
-            [ -f "$rf" ] && [ ! -L "$rf" ] || continue
-            rel="${rf#"${stage_dir}/"}"
-            lf="${MEM_ROOT}/${rel}"
-            bname="$(basename "$rf")"
+        local peer_conflict=0 rf rel lf bname tier_dir ptmp="${stage_dir}/.prefix"
+        _apply_staged_file() {
             if [ ! -f "$lf" ]; then
                 mkdir -p "$(dirname "$lf")"
                 chmod 700 "$(dirname "$lf")"
@@ -661,23 +657,41 @@ cmd_sync() {
                 if [ "$bname" = "${hid}.md" ]; then
                     echo "Restored missing local host history ${rel} from ${peer}"
                 fi
+                return 0
             elif cmp -s "$rf" "$lf"; then
-                continue
+                return 0
             elif file_is_prefix "$lf" "$rf" "$ptmp"; then
                 cp "$rf" "$lf"
                 chmod 600 "$lf"
                 if [ "$bname" = "${hid}.md" ]; then
                     echo "Fast-forwarded local host history ${rel} from ${peer}"
                 fi
+                return 0
             elif file_is_prefix "$rf" "$lf" "$ptmp"; then
                 # Local file is strictly longer with matching prefix: keep local (allowed to push own file,
                 # and avoids overwriting a newer local copy of a third host in a multi-PC mesh).
-                continue
+                return 0
             else
                 echo "warn: history divergence for ${rel} with ${peer}; keeping local copy and refusing push." >&2
                 echo "warn: reconcile ${lf} against ${peer}:${remote_mem}/${rel} (or give the cloned PC a distinct ~/.config/vix/host-id)." >&2
-                peer_conflict=1
+                return 2
             fi
+        }
+        while IFS= read -r -d '' rf; do
+            [ -f "$rf" ] && [ ! -L "$rf" ] || continue
+            rel="${rf#"${stage_dir}/"}"
+            lf="${MEM_ROOT}/${rel}"
+            bname="$(basename "$rf")"
+            tier_dir="$(dirname "$(dirname "$lf")")"
+            mkdir -p "$tier_dir"
+            chmod 700 "$tier_dir"
+            local apply_rc=0
+            if command -v flock >/dev/null 2>&1; then
+                (flock 9; _apply_staged_file) 9>"${tier_dir}/.mem.lock" || apply_rc=$?
+            else
+                _apply_staged_file || apply_rc=$?
+            fi
+            [ "$apply_rc" -eq 0 ] || peer_conflict=1
         done < <(find "${stage_dir}/" -type f -path '*/hosts/*.md' -print0)
 
         if [ "$peer_conflict" -eq 1 ]; then
@@ -704,11 +718,19 @@ cmd_sync() {
 
 check_unpersisted_timer_env() {
     local var cur persisted missing=()
-    for var in VIX_MEMORY_SYNC_PROFILES VIX_MEMORY_DIR VIX_MEMORY_PEERS VIX_HOST_ID; do
+    for var in VIX_MEMORY_SYNC_PROFILES VIX_MEMORY_DIR VIX_MEMORY_PEERS VIX_HOST_ID \
+               VIX_AUTO_PROFILE AGENT_CTL_WORK_ACCOUNT \
+               VIX_HUB_SSH AGENT_CTL_HUB_SSH HUB_SSH HUB_URL GCP_VM_NAME; do
         cur="${!var:-}"
         [ -n "$cur" ] || continue
         persisted="$(
-            unset VIX_MEMORY_SYNC_PROFILES VIX_MEMORY_DIR VIX_MEMORY_PEERS VIX_HOST_ID
+            unset VIX_MEMORY_SYNC_PROFILES VIX_MEMORY_DIR VIX_MEMORY_PEERS VIX_HOST_ID \
+                  VIX_AUTO_PROFILE AGENT_CTL_WORK_ACCOUNT \
+                  VIX_HUB_SSH AGENT_CTL_HUB_SSH HUB_SSH HUB_URL GCP_VM_NAME
+            # shellcheck disable=SC1090,SC1091
+            [ -f "${CFG_BASE}/agent-ctl/hub.env" ] && source "${CFG_BASE}/agent-ctl/hub.env"
+            # shellcheck disable=SC1090,SC1091
+            [ -f "${CFG_BASE}/vix/hub.env" ] && source "${CFG_BASE}/vix/hub.env"
             # shellcheck disable=SC1090,SC1091
             [ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
             # shellcheck disable=SC1090,SC1091
@@ -722,8 +744,8 @@ check_unpersisted_timer_env() {
         fi
     done
     if [ "${#missing[@]}" -gt 0 ]; then
-        echo "Error: the following settings are set in your shell environment but not persisted in ${CFG_BASE}/vix/memory.env: ${missing[*]}" >&2
-        echo "Background timers do not inherit shell variables. Save them in ${CFG_BASE}/vix/memory.env (chmod 600) before running 'vix memory enable-sync'." >&2
+        echo "Error: the following settings are set in your shell environment but not persisted in ${CFG_BASE}/vix/{memory,hub}.env: ${missing[*]}" >&2
+        echo "Background timers do not inherit shell variables. Save them in ${CFG_BASE}/vix/memory.env (or hub.env, chmod 600) before running 'vix memory enable-sync'." >&2
         return 1
     fi
 }
@@ -733,9 +755,9 @@ cmd_timer() {
     local self_path
     self_path="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
     local timer_path="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-    case "$CFG_BASE$STATE_BASE" in
-        *$'\n'*|*\'*|*\"*)
-            echo "Error: unsafe characters in XDG_CONFIG_HOME or XDG_STATE_HOME." >&2
+    case "${CFG_BASE}${STATE_BASE}${self_path}" in
+        *$'\n'*|*\'*|*\"*|*%*)
+            echo "Error: unsafe characters in XDG_CONFIG_HOME, XDG_STATE_HOME, or install path." >&2
             return 1
             ;;
     esac
@@ -753,7 +775,7 @@ Type=oneshot
 Environment="PATH=${timer_path}"
 Environment="XDG_CONFIG_HOME=${CFG_BASE}"
 Environment="XDG_STATE_HOME=${STATE_BASE}"
-ExecStart=${self_path} sync
+ExecStart="${self_path}" sync
 EOF
             cat > "$udir/vix-memory-sync.timer" <<'EOF'
 [Unit]
@@ -773,17 +795,20 @@ EOF
         elif command -v crontab >/dev/null 2>&1; then
             local marker="# vix-memory-sync"
             local line="*/5 * * * * PATH=${timer_path} XDG_CONFIG_HOME='${CFG_BASE}' XDG_STATE_HOME='${STATE_BASE}' '${self_path}' sync ${marker}"
-            local cur_cron="" cron_rc=0 existing=""
-            cur_cron="$(crontab -l 2>&1)" || cron_rc=$?
+            local cur_cron="" cron_rc=0 existing="" err_file err_msg=""
+            err_file="$(mktemp)"
+            cur_cron="$(crontab -l 2>"$err_file")" || cron_rc=$?
+            err_msg="$(cat "$err_file" 2>/dev/null || true)"
+            rm -f "$err_file"
             if [ "$cron_rc" -eq 0 ]; then
                 existing="$(grep -vF "$marker" <<<"$cur_cron" || true)"
             else
                 local lower_err
-                lower_err="$(printf '%s' "$cur_cron" | tr '[:upper:]' '[:lower:]')"
+                lower_err="$(printf '%s' "$err_msg" | tr '[:upper:]' '[:lower:]')"
                 case "$lower_err" in
                     *"no crontab for"*) existing="" ;;
                     *)
-                        echo "Error: could not read existing crontab (${cur_cron}); refusing to overwrite." >&2
+                        echo "Error: could not read existing crontab (${err_msg}); refusing to overwrite." >&2
                         return 1
                         ;;
                 esac
