@@ -8,5 +8,6 @@ hub.env
 authorized_key.pub
 *credentials*
 *secret*
+!checks/rules/02-no-secrets.sh
 *.key
 *.pem

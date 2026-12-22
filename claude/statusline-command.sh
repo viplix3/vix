@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# vix:allow-non-strict (status bar degrades gracefully when fields are missing)
 # Claude Code status line — Powerline-style bar.
 # Layout: [ os ] [ cwd ] [ git-branch ] [ model ] [ effort ] [ ctx% ] [ 5h% ] [ 7d% ]
 # Requires: jq, git, a Nerd Font.
