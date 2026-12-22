@@ -182,18 +182,26 @@ with_tier_lock() {
         return $?
     fi
     local lock_dir="${tier_dir}/.mem.lock.d"
-    local attempts=0
+    local attempts=0 holder_pid=""
     while ! mkdir "$lock_dir" 2>/dev/null; do
+        if [ -f "${lock_dir}/pid" ]; then
+            holder_pid="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
+            if [[ "$holder_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$holder_pid" 2>/dev/null; then
+                rm -rf "$lock_dir" 2>/dev/null || true
+                continue
+            fi
+        fi
         attempts=$((attempts + 1))
         if [ "$attempts" -ge 50 ]; then
-            echo "Error: timed out waiting for memory lock ${lock_dir}" >&2
+            echo "Error: timed out waiting for memory lock ${lock_dir} (remove it if no vix process is running)" >&2
             return 1
         fi
         sleep 0.1
     done
+    printf '%s\n' "$$" > "${lock_dir}/pid" 2>/dev/null || true
     local rc=0
     "$@" || rc=$?
-    rmdir "$lock_dir" 2>/dev/null || true
+    rm -rf "$lock_dir" 2>/dev/null || true
     return "$rc"
 }
 
@@ -254,18 +262,43 @@ find_tailscale() {
     printf '%s' "$ts_bin"
 }
 
+is_ip_literal() {
+    local h="$1"
+    [[ "$h" == *:* ]] || [[ "$h" =~ ^[0-9]+(\.[0-9]+)*$ ]] || [[ "$h" =~ ^0x[0-9a-f]+(\.[0-9a-fx]+)*$ ]]
+}
+
+strip_host_port() {
+    local h="$1"
+    case "$h" in
+        '['*']'*)
+            h="${h#\[}"
+            h="${h%%\]*}"
+            ;;
+        *:*:*) ;; # bare IPv6 literal, no port to strip
+        *)
+            h="${h%%:*}"
+            ;;
+    esac
+    printf '%s' "$h"
+}
+
 emit_hub_hosts() {
     local h_vm="${GCP_VM_NAME:-}" h_ssh="${HUB_SSH:-}" h_vix="${VIX_HUB_SSH:-}" h_actl="${AGENT_CTL_HUB_SSH:-}" h
     for h in "$h_vm" "${h_ssh##*@}" "${h_vix##*@}" "${h_actl##*@}"; do
-        [ -n "$h" ] && printf '%s\n' "${h%%:*}"
+        if [ -n "$h" ]; then
+            printf '%s\n' "$(strip_host_port "$h")"
+        fi
     done
     if [ -n "${HUB_URL:-}" ]; then
         h="${HUB_URL#*://}"
         h="${h%%/*}"
-        h="${h%%:*}"
-        [ -n "$h" ] && printf '%s\n' "$h"
+        if [ -n "$h" ]; then
+            printf '%s\n' "$(strip_host_port "$h")"
+        fi
     fi
 }
+
+TS_STATUS_CACHE=""
 
 load_hub_exclusions() {
     local raw="" env_file chunk
@@ -284,7 +317,55 @@ load_hub_exclusions() {
         [ -n "$chunk" ] && raw="${raw:+${raw}$'\n'}${chunk}"
     done
     [ -n "$raw" ] || return 0
-    printf '%s\n' "$raw" | tr '[:upper:]' '[:lower:]' | sed 's/\.$//' | sort -u
+
+    local expanded="" item resolved="" mapped="" ts_json="" ts_bin=""
+    while IFS= read -r item; do
+        item="$(printf '%s' "$item" | tr '[:upper:]' '[:lower:]' | sed 's/\.$//')"
+        [ -n "$item" ] || continue
+        expanded="${expanded:+${expanded}$'\n'}${item}"
+        if command -v ssh >/dev/null 2>&1; then
+            resolved="$(ssh -G "$item" 2>/dev/null | awk '$1 == "hostname" { print tolower($2); exit }' || true)"
+            resolved="${resolved%.}"
+            if [ -n "$resolved" ] && [ "$resolved" != "$item" ]; then
+                expanded="${expanded}"$'\n'"${resolved}"
+            fi
+        fi
+    done <<< "$raw"
+
+    # If any configured or ssh-resolved hub target is a raw IP, map it to its Tailscale DNSName
+    # via tailscale status --json so peers discovered or addressed by DNS name cannot bypass exclusion.
+    local final="$expanded"
+    while IFS= read -r item; do
+        [ -n "$item" ] || continue
+        is_ip_literal "$item" || continue
+        if [ -z "$ts_json" ]; then
+            if [ -n "$TS_STATUS_CACHE" ]; then
+                ts_json="$TS_STATUS_CACHE"
+            else
+                ts_bin="$(find_tailscale)"
+                if [ -n "$ts_bin" ] && command -v jq >/dev/null 2>&1; then
+                    ts_json="$("$ts_bin" status --json 2>/dev/null || true)"
+                fi
+            fi
+        fi
+        if [ -z "$ts_json" ]; then
+            echo "Error: hub '${item}' is configured by raw IP and Tailscale status is unavailable to map it; set its MagicDNS hostname in ${CFG_BASE}/vix/hub.env." >&2
+            return 1
+        fi
+        mapped="$(printf '%s\n' "$ts_json" | jq -r --arg ip "$item" '
+            .Peer // {} | to_entries[].value
+            | select((.TailscaleIPs // []) | map(ascii_downcase) | index($ip))
+            | ((.DNSName // "" | rtrimstr(".")), (.HostName // ""))
+            | select(. != "")
+        ' 2>/dev/null || true)"
+        if [ -z "$mapped" ]; then
+            echo "Error: hub '${item}' is configured by raw IP and matched no Tailscale peer; set its MagicDNS hostname in ${CFG_BASE}/vix/hub.env." >&2
+            return 1
+        fi
+        final="${final}"$'\n'"${mapped}"
+    done <<< "$expanded"
+
+    printf '%s\n' "$final" | tr '[:upper:]' '[:lower:]' | sed 's/\.$//' | sort -u
 }
 
 # Returns 0 if host is a hub, 1 if not a hub, 2 if hub config could not be loaded (fail closed).
@@ -314,6 +395,7 @@ discover_peers() {
     command -v jq >/dev/null 2>&1 || { echo "Error: jq is required for peer discovery." >&2; return 1; }
     local raw
     raw="$("$ts_bin" status --json 2>/dev/null)" || { echo "Error: tailscale status failed." >&2; return 1; }
+    TS_STATUS_CACHE="$raw"
     local candidates dns
     candidates="$(printf '%s\n' "$raw" | jq -r '
         (.Self.UserID // null) as $uid
@@ -359,9 +441,7 @@ validate_peer() {
     fi
     for check_host in "$lower_host" "$resolved_host"; do
         [ -n "$check_host" ] || continue
-        if [[ "$check_host" == *:* ]] \
-            || [[ "$check_host" =~ ^[0-9]+(\.[0-9]+)*$ ]] \
-            || [[ "$check_host" =~ ^0x[0-9a-f]+(\.[0-9a-fx]+)*$ ]]; then
+        if is_ip_literal "$check_host"; then
             echo "Error: refusing raw IP peer '${target}'; use Tailscale MagicDNS hostname so hub/user checks apply." >&2
             return 1
         fi
@@ -801,6 +881,28 @@ check_unpersisted_timer_env() {
     fi
 }
 
+# read_crontab_safe: prints existing crontab to stdout; returns 0 on success or "no crontab for", 1 on real error.
+read_crontab_safe() {
+    local cur_cron="" cron_rc=0 err_file err_msg=""
+    err_file="$(mktemp)"
+    cur_cron="$(crontab -l 2>"$err_file")" || cron_rc=$?
+    err_msg="$(cat "$err_file" 2>/dev/null || true)"
+    rm -f "$err_file"
+    if [ "$cron_rc" -eq 0 ]; then
+        printf '%s' "$cur_cron"
+        return 0
+    fi
+    local lower_err
+    lower_err="$(printf '%s' "$err_msg" | tr '[:upper:]' '[:lower:]')"
+    case "$lower_err" in
+        *"no crontab for"*) return 0 ;;
+        *)
+            echo "Error: could not read existing crontab (${err_msg}); refusing to modify crontab." >&2
+            return 1
+            ;;
+    esac
+}
+
 cmd_timer() {
     local mode="$1"
     local self_path
@@ -846,23 +948,10 @@ EOF
         elif command -v crontab >/dev/null 2>&1; then
             local marker="# vix-memory-sync"
             local line="*/5 * * * * PATH=${timer_path} XDG_CONFIG_HOME='${CFG_BASE}' XDG_STATE_HOME='${STATE_BASE}' '${self_path}' sync ${marker}"
-            local cur_cron="" cron_rc=0 existing="" err_file err_msg=""
-            err_file="$(mktemp)"
-            cur_cron="$(crontab -l 2>"$err_file")" || cron_rc=$?
-            err_msg="$(cat "$err_file" 2>/dev/null || true)"
-            rm -f "$err_file"
-            if [ "$cron_rc" -eq 0 ]; then
+            local cur_cron="" existing=""
+            cur_cron="$(read_crontab_safe)" || return 1
+            if [ -n "$cur_cron" ]; then
                 existing="$(grep -vF "$marker" <<<"$cur_cron" || true)"
-            else
-                local lower_err
-                lower_err="$(printf '%s' "$err_msg" | tr '[:upper:]' '[:lower:]')"
-                case "$lower_err" in
-                    *"no crontab for"*) existing="" ;;
-                    *)
-                        echo "Error: could not read existing crontab (${err_msg}); refusing to overwrite." >&2
-                        return 1
-                        ;;
-                esac
             fi
             if [ -n "$existing" ]; then
                 printf '%s\n%s\n' "$existing" "$line" | crontab -
@@ -882,8 +971,9 @@ EOF
             systemctl --user daemon-reload 2>/dev/null || true
         fi
         if command -v crontab >/dev/null 2>&1; then
-            local cur_cron filtered
-            if cur_cron="$(crontab -l 2>/dev/null)" && grep -qF "# vix-memory-sync" <<<"$cur_cron"; then
+            local cur_cron="" filtered=""
+            cur_cron="$(read_crontab_safe)" || return 1
+            if [ -n "$cur_cron" ] && grep -qF "# vix-memory-sync" <<<"$cur_cron"; then
                 filtered="$(grep -vF "# vix-memory-sync" <<<"$cur_cron" || true)"
                 if [ -n "$filtered" ]; then
                     printf '%s\n' "$filtered" | crontab -

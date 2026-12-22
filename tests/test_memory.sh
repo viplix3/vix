@@ -148,13 +148,14 @@ cat <<'JSON'
 {
   "Self": {"UserID": 42, "HostName": "pc-a", "DNSName": "pc-a.tailnet.ts.net."},
   "Peer": {
-    "p_hub":      {"UserID": 42, "HostName": "agent-deck-hub", "DNSName": "agent-deck-hub.tailnet.ts.net.", "Online": true,  "OS": "linux"},
-    "p_cust_hub": {"UserID": 42, "HostName": "my-custom-hub",  "DNSName": "my-custom-hub.tailnet.ts.net.",  "Online": true,  "OS": "linux"},
-    "p_laptop":   {"UserID": 42, "HostName": "pc-b",           "DNSName": "pc-b.tailnet.ts.net.",           "Online": true,  "OS": "linux"},
-    "p_mac":      {"UserID": 42, "HostName": "mac-c",          "DNSName": "mac-c.tailnet.ts.net.",          "Online": true,  "OS": "macOS"},
-    "p_offline":  {"UserID": 42, "HostName": "pc-off",         "DNSName": "pc-off.tailnet.ts.net.",         "Online": false, "OS": "linux"},
-    "p_ios":      {"UserID": 42, "HostName": "iphone",         "DNSName": "iphone.tailnet.ts.net.",         "Online": true,  "OS": "iOS"},
-    "p_other":    {"UserID": 99, "HostName": "other-pc",       "DNSName": "other-pc.tailnet.ts.net.",       "Online": true,  "OS": "linux"}
+    "p_hub":      {"UserID": 42, "HostName": "agent-deck-hub", "DNSName": "agent-deck-hub.tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"], "Online": true,  "OS": "linux"},
+    "p_cust_hub": {"UserID": 42, "HostName": "my-custom-hub",  "DNSName": "my-custom-hub.tailnet.ts.net.",  "TailscaleIPs": ["100.64.0.2"], "Online": true,  "OS": "linux"},
+    "p_ip_hub":   {"UserID": 42, "HostName": "cloud-box",      "DNSName": "cloud-box.tailnet.ts.net.",      "TailscaleIPs": ["100.64.0.5"], "Online": true,  "OS": "linux"},
+    "p_laptop":   {"UserID": 42, "HostName": "pc-b",           "DNSName": "pc-b.tailnet.ts.net.",           "TailscaleIPs": ["100.64.0.10"], "Online": true,  "OS": "linux"},
+    "p_mac":      {"UserID": 42, "HostName": "mac-c",          "DNSName": "mac-c.tailnet.ts.net.",          "TailscaleIPs": ["100.64.0.11"], "Online": true,  "OS": "macOS"},
+    "p_offline":  {"UserID": 42, "HostName": "pc-off",         "DNSName": "pc-off.tailnet.ts.net.",         "TailscaleIPs": ["100.64.0.12"], "Online": false, "OS": "linux"},
+    "p_ios":      {"UserID": 42, "HostName": "iphone",         "DNSName": "iphone.tailnet.ts.net.",         "TailscaleIPs": ["100.64.0.13"], "Online": true,  "OS": "iOS"},
+    "p_other":    {"UserID": 99, "HostName": "other-pc",       "DNSName": "other-pc.tailnet.ts.net.",       "TailscaleIPs": ["100.64.0.99"], "Online": true,  "OS": "linux"}
   }
 }
 JSON
@@ -243,15 +244,31 @@ set -euo pipefail
 if [ "${1:-}" = "-G" ]; then
     h="${2##*@}"
     case "$h" in
-        hub-alias)  echo "hostname my-custom-hub.tailnet.ts.net" ;;
-        ipv6-alias) echo "hostname fd7a:115c:a1e0::1" ;;
-        *)          echo "hostname $h" ;;
+        hub-alias)      echo "hostname my-custom-hub.tailnet.ts.net" ;;
+        cloudbox-alias) echo "hostname cloud-box.tailnet.ts.net" ;;
+        ipv6-alias)     echo "hostname fd7a:115c:a1e0::1" ;;
+        *)              echo "hostname $h" ;;
     esac
     exit 0
 fi
 echo "SSH_CALLED" >> "$TMP/ssh.log"
-mkdir -p -m 700 "$FAKE_REMOTE_MEM"
-printf '%s\t%s\n' "$FAKE_REMOTE_MEM" "${FAKE_REMOTE_PROFILES:-default}"
+# Execute the REAL remote probe command via POSIX sh against FAKE_REMOTE_HOME when provided
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) shift 2 ;;
+        -*) shift ;;
+        *)  shift; break ;;
+    esac
+done
+if [ -n "${FAKE_REMOTE_HOME:-}" ] && [ "$#" -gt 0 ]; then
+    env -i PATH="/usr/bin:/bin" HOME="$FAKE_REMOTE_HOME" \
+        XDG_CONFIG_HOME="$FAKE_REMOTE_HOME/.config" \
+        XDG_STATE_HOME="$FAKE_REMOTE_HOME/.local/state" \
+        sh -c "$*"
+else
+    mkdir -p -m 700 "$FAKE_REMOTE_MEM"
+    printf '%s\t%s\n' "$FAKE_REMOTE_MEM" "${FAKE_REMOTE_PROFILES:-default}"
+fi
 EOF
 cat > "$STUB_BIN/rsync" <<'EOF'
 #!/usr/bin/env bash
@@ -296,6 +313,26 @@ for bad_alias in hub-alias ipv6-alias; do
     fi
 done
 
+# Hub configured by raw Tailscale IP OR SSH alias in HUB_SSH must exclude cloud-box in BOTH peers discovery AND explicit --peer!
+peers_ip_hub="$(PATH="$STUB_BIN:$PATH" HUB_SSH="u@100.64.0.5" "$MEM_BIN" peers)"
+if grep -q "cloud-box" <<<"$peers_ip_hub"; then
+    fail "peers discovery failed to exclude hub configured by IP 100.64.0.5: $peers_ip_hub"
+fi
+if PATH="$STUB_BIN:$PATH" HUB_SSH="u@100.64.0.5" "$MEM_BIN" sync --peer "u@cloud-box.tailnet.ts.net" --dry-run >/dev/null 2>&1; then
+    fail "sync --peer failed to refuse hub configured by IP 100.64.0.5"
+fi
+peers_alias_hub="$(PATH="$STUB_BIN:$PATH" HUB_SSH="u@cloudbox-alias" "$MEM_BIN" peers)"
+if grep -q "cloud-box" <<<"$peers_alias_hub"; then
+    fail "peers discovery failed to exclude hub configured by SSH alias cloudbox-alias: $peers_alias_hub"
+fi
+if PATH="$STUB_BIN:$PATH" HUB_SSH="u@cloudbox-alias" "$MEM_BIN" sync --peer "u@cloud-box.tailnet.ts.net" --dry-run >/dev/null 2>&1; then
+    fail "sync --peer failed to refuse hub configured by SSH alias cloudbox-alias"
+fi
+# Unmappable hub IP fails closed (never silently bypasses hub exclusion)
+if PATH="$STUB_BIN:$PATH" HUB_SSH="u@100.64.0.250" "$MEM_BIN" sync --peer "u@pc-b.tailnet.ts.net" --dry-run >/dev/null 2>&1; then
+    fail "unmappable hub IP must fail closed"
+fi
+
 # Validate ALL peers before syncing ANY peer (second peer is a hub -> zero SSH calls made!)
 : > "$TMP/ssh.log"
 if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
@@ -328,18 +365,29 @@ TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" FAKE_REMOTE_PROFIL
 [ ! -d "$PC_B_MEM/work" ] || fail "memory.env overrode caller's VIX_MEMORY_SYNC_PROFILES=default and leaked work"
 rm -f "$XDG_CONFIG_HOME/vix/memory.env"
 
-# Mutual opt-in: sender lists default,work, but personal peer reports only 'default' -> work MUST NOT be pushed!
-TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" FAKE_REMOTE_PROFILES="default" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default,work" \
+# Mutual opt-in via REAL POSIX sh remote probe against a fake remote HOME with real memory.env!
+REMOTE_PERSONAL_HOME="$TMP/remote-personal-home"
+mkdir -p "$REMOTE_PERSONAL_HOME/.config/vix"
+# No VIX_MEMORY_SYNC_PROFILES on personal peer -> probe returns default only, so work MUST NOT be pushed!
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_PERSONAL_HOME" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default,work" \
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
-[ ! -d "$PC_B_MEM/work" ] || fail "work profile leaked to a peer that did not opt into work"
+[ ! -d "$REMOTE_PERSONAL_HOME/.local/state/vix/memory/work" ] \
+    || fail "work profile leaked to a personal peer via real probe"
+[ -f "$REMOTE_PERSONAL_HOME/.local/state/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-a.md" ] \
+    || fail "default profile failed to sync to personal peer via real probe"
 
-# When BOTH sender AND peer opt into default,work -> work syncs cleanly
-PC_B_WORK_MEM="$TMP/pc-b-work-mem"
-mkdir -p "$PC_B_WORK_MEM"
-TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_WORK_MEM" FAKE_REMOTE_PROFILES="default,work" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default,work" \
+# When peer's memory.env sets custom VIX_MEMORY_DIR + VIX_MEMORY_SYNC_PROFILES=default,work -> work syncs into peer's custom dir!
+REMOTE_WORK_HOME="$TMP/remote-work-home"
+REMOTE_WORK_CUSTOM="$TMP/remote-work-custom-dir"
+mkdir -p "$REMOTE_WORK_HOME/.config/vix"
+cat > "$REMOTE_WORK_HOME/.config/vix/memory.env" <<EOF
+VIX_MEMORY_DIR="$REMOTE_WORK_CUSTOM"
+VIX_MEMORY_SYNC_PROFILES="default,work"
+EOF
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_WORK_HOME" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default,work" \
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
-[ -f "$PC_B_WORK_MEM/work/git.internal.example-team-corpapp/hosts/pc-a.md" ] \
-    || fail "work profile failed to sync when both sender and peer opted in"
+[ -f "$REMOTE_WORK_CUSTOM/work/git.internal.example-team-corpapp/hosts/pc-a.md" ] \
+    || fail "real remote probe did not honor peer's VIX_MEMORY_DIR and VIX_MEMORY_SYNC_PROFILES=default,work"
 
 # After sync: pc-a has BOTH notes compiled, pulled file is mode 600, pc-b received second pc-a note
 grep -qF "Use strict bash everywhere" "$proj_file" || fail "pc-a lost its own note after sync"
@@ -420,7 +468,20 @@ rm -f "$proj_file"
 VIX_MEMORY_DIR="$TMP/mem-symlink" "$MEM_BIN" rebuild
 [ -s "$proj_file" ] || fail "rebuild did not descend into symlinked VIX_MEMORY_DIR"
 
-# 6e. Empty-array edge cases under set -u (Bash 3.2 safety): empty add & separator-only VIX_MEMORY_PEERS
+# 6f. Portable mkdir lock fallback (no flock on PATH): successful add + stale dead-PID lock recovery + lock cleanup
+NOFLOCK_BIN="$TMP/noflock-bin"
+mkdir -p "$NOFLOCK_BIN"
+for tool in bash sh git date mkdir rm rmdir chmod touch cat tr sed awk grep basename dirname mv cp od hostname cksum wc head cmp sleep; do
+    tpath="$(command -v "$tool" || true)"
+    [ -n "$tpath" ] && ln -s "$tpath" "$NOFLOCK_BIN/$tool"
+done
+# Seed a stale lock dir with a dead PID to verify automatic recovery
+tier_app="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp"
+mkdir -p "$tier_app/.mem.lock.d"
+printf '999999\n' > "$tier_app/.mem.lock.d/pid"
+(cd "$HOME/personal/app" && PATH="$NOFLOCK_BIN" VIX_HOST_ID="pc-a" "$MEM_BIN" add "Added via mkdir lock fallback") >/dev/null
+grep -qF "Added via mkdir lock fallback" "$proj_file" || fail "mkdir lock fallback failed to add note"
+[ ! -d "$tier_app/.mem.lock.d" ] || fail "mkdir lock fallback did not clean up .mem.lock.d"
 if (cd "$HOME/personal/app" && "$MEM_BIN" add >/dev/null 2>&1); then
     fail "add with no note must fail cleanly"
 fi
@@ -468,11 +529,12 @@ set -euo pipefail
 echo "SYSTEMCTL $*" >> "$TMP/timer.log"
 exit 0
 EOF
-# Sentinel crontab stub: fails test if disable-sync ever tries to mutate crontab when crontab -l fails
+# Sentinel crontab stub: simulates normal 'no crontab for' on -l and fails test if disable-sync ever tries to mutate crontab
 cat > "$SYSD_BIN/crontab" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [ "${1:-}" = "-l" ]; then
+    echo "no crontab for tester" >&2
     exit 1
 fi
 touch "$TMP/crontab-mutated"
@@ -562,6 +624,9 @@ if TMP="$TMP" PATH="$BADCRON_BIN:$PATH" env -u VIX_AUTO_PROFILE "$MEM_BIN" enabl
     fail "enable-sync must refuse to overwrite crontab when crontab -l fails with an error"
 fi
 [ ! -e "$TMP/badcron-wrote" ] || fail "enable-sync wrote crontab despite crontab -l failure"
+if TMP="$TMP" PATH="$BADCRON_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null 2>&1; then
+    fail "disable-sync must fail closed when crontab -l fails with a real error"
+fi
 
 # First-time enable with 'no crontab for <user>' on stderr installs cleanly without injecting stderr text
 EMPTYCRON_BIN="$TMP/emptycron-bin"
