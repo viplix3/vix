@@ -642,14 +642,30 @@ hooks_status="$(GIT_CONFIG_GLOBAL="$TMP/hooks-global.cfg" "$VIX_BIN" hooks statu
 grep -q 'global core.hooksPath:' <<<"$hooks_status" || fail "vix hooks status output mismatch: $hooks_status"
 
 # 16. vix memory subcommand + automatic deterministic --instructions-file injection on tool launch
+mem_short_hash() {
+    local h=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        h="$(printf '%s' "$1" | sha256sum | awk '{print $1}')"
+    elif command -v shasum >/dev/null 2>&1; then
+        h="$(printf '%s' "$1" | shasum -a 256 | awk '{print $1}')"
+    elif command -v openssl >/dev/null 2>&1; then
+        h="$(printf '%s' "$1" | openssl dgst -sha256 | awk '{print $NF}')"
+    else
+        h="$(printf '%08x' "$(printf '%s' "$1" | cksum | awk '{print $1}')")"
+    fi
+    printf '%s' "${h:0:8}" | tr '[:upper:]' '[:lower:]'
+}
 MEM_PROJ="$TMP/mem-proj"
 mkdir -p "$MEM_PROJ"
 git -C "$MEM_PROJ" init -q -b feat/mem-inject
 git -C "$MEM_PROJ" remote add origin "git@github.com:ExampleOrg/MemInject.git"
 (cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Project wide rule") >/dev/null
 (cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add --feature "Feature specific rule") >/dev/null
-mem_proj_md="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-meminject/PROJECT.md"
-mem_feat_md="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-meminject/features/feat-mem-inject/FEATURE.md"
+mem_proj_slug="github.com-exampleorg-meminject-$(mem_short_hash "github.com/exampleorg/meminject")"
+mem_feat_slug="feat-mem-inject-$(mem_short_hash "feat/mem-inject")"
+mem_feat_b_slug="feat-b-$(mem_short_hash "feat/b")"
+mem_proj_md="$XDG_STATE_HOME/vix/memory/default/${mem_proj_slug}/PROJECT.md"
+mem_feat_md="$XDG_STATE_HOME/vix/memory/default/${mem_proj_slug}/features/${mem_feat_slug}/FEATURE.md"
 [ -f "$mem_proj_md" ] && [ -f "$mem_feat_md" ] || fail "vix memory add did not create 2-tier memory files"
 
 got="$(cd "$MEM_PROJ" && "$VIX_BIN" agy --bg mem-task)"
@@ -679,7 +695,7 @@ assert_line "$got" "ARGS=launch . -t mem-task -c antigravity --ssh remote-pc " "
 
 # -w <branch> injects the target worktree branch's FEATURE.md (both from another feature branch and from main)
 (cd "$MEM_PROJ" && VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Branch B rule" --feature feat/b) >/dev/null
-mem_feat_b="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-meminject/features/feat-b/FEATURE.md"
+mem_feat_b="$XDG_STATE_HOME/vix/memory/default/${mem_proj_slug}/features/${mem_feat_b_slug}/FEATURE.md"
 got="$(cd "$MEM_PROJ" && "$VIX_BIN" claude --bg -w feat/b -b mem-wt)"
 assert_line "$got" "ARGS=launch . -t mem-wt -c claude --auto-mode -w feat/b -b --instructions-file ${mem_proj_md} --instructions-file ${mem_feat_b} " \
     "-w feat/b from feat/mem-inject must inject feat-b FEATURE.md, not caller branch"
@@ -702,7 +718,8 @@ git -C "$WORK_MEM_REPO" config user.email t@example.invalid
 git -C "$WORK_MEM_REPO" commit -q --allow-empty -m init
 git -C "$WORK_MEM_REPO" worktree add -q "$TMP/outside-auto-wt" -b wt-auto
 (cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" VIX_HOST_ID="pc-test" "$VIX_BIN" memory add "Private team rule") >/dev/null
-team_proj_md="$XDG_STATE_HOME/vix/memory/team/git.internal.example-team-workmem/PROJECT.md"
+team_proj_slug="git.internal.example-team-workmem-$(mem_short_hash "git.internal.example/team/workmem")"
+team_proj_md="$XDG_STATE_HOME/vix/memory/team/${team_proj_slug}/PROJECT.md"
 got="$(cd "$TMP/outside-auto-wt" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" claude --bg wt-task)"
 assert_line "$got" "ARGS=launch . -t wt-task -c claude --account team --auto-mode --instructions-file ${team_proj_md} " \
     "external worktree of AUTO_DIR repo must route Claude to --account team and inject team memory"
