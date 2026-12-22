@@ -174,6 +174,29 @@ resolve_feature_slug() {
     esac
 }
 
+with_tier_lock() {
+    local tier_dir="$1"
+    shift
+    if command -v flock >/dev/null 2>&1; then
+        (flock 9; "$@") 9>"${tier_dir}/.mem.lock"
+        return $?
+    fi
+    local lock_dir="${tier_dir}/.mem.lock.d"
+    local attempts=0
+    while ! mkdir "$lock_dir" 2>/dev/null; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 50 ]; then
+            echo "Error: timed out waiting for memory lock ${lock_dir}" >&2
+            return 1
+        fi
+        sleep 0.1
+    done
+    local rc=0
+    "$@" || rc=$?
+    rmdir "$lock_dir" 2>/dev/null || true
+    return "$rc"
+}
+
 compile_tier_unlocked() {
     local tier_dir="$1" out_name="$2" label="$3"
     local hosts_dir="${tier_dir}/hosts"
@@ -188,26 +211,22 @@ compile_tier_unlocked() {
     [ "${#host_files[@]}" -gt 0 ] || return 0
 
     local tmp="${tier_dir}/.${out_name}.tmp.$$"
-    : > "$tmp"
-    chmod 600 "$tmp"
-    printf '# vix Memory (%s)\n' "$label" >> "$tmp"
+    : > "$tmp" || return 1
+    chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+    printf '# vix Memory (%s)\n' "$label" >> "$tmp" || { rm -f "$tmp"; return 1; }
     local hname
     for f in "${host_files[@]}"; do
         hname="$(basename "$f" .md)"
-        printf '\n## Host: %s\n\n' "$hname" >> "$tmp"
-        cat "$f" >> "$tmp"
+        printf '\n## Host: %s\n\n' "$hname" >> "$tmp" || { rm -f "$tmp"; return 1; }
+        cat "$f" >> "$tmp" || { rm -f "$tmp"; return 1; }
     done
-    mv -f "$tmp" "${tier_dir}/${out_name}"
-    chmod 600 "${tier_dir}/${out_name}"
+    mv -f "$tmp" "${tier_dir}/${out_name}" || { rm -f "$tmp"; return 1; }
+    chmod 600 "${tier_dir}/${out_name}" || return 1
 }
 
 compile_tier() {
     local tier_dir="$1" out_name="$2" label="$3"
-    if command -v flock >/dev/null 2>&1; then
-        (flock 9; compile_tier_unlocked "$tier_dir" "$out_name" "$label") 9>"${tier_dir}/.mem.lock"
-    else
-        compile_tier_unlocked "$tier_dir" "$out_name" "$label"
-    fi
+    with_tier_lock "$tier_dir" compile_tier_unlocked "$tier_dir" "$out_name" "$label"
 }
 
 rebuild_all() {
@@ -432,16 +451,12 @@ cmd_add() {
     local ts
     ts="$(date -u +%Y-%m-%d\ %H:%MZ)"
     _append_note() {
-        touch "$hfile"
-        chmod 600 "$hfile"
-        printf -- '- [%s] %s\n' "$ts" "$note" >> "$hfile"
-        compile_tier_unlocked "$tier_dir" "$out_name" "$label"
+        touch "$hfile" || return 1
+        chmod 600 "$hfile" || return 1
+        printf -- '- [%s] %s\n' "$ts" "$note" >> "$hfile" || return 1
+        compile_tier_unlocked "$tier_dir" "$out_name" "$label" || return 1
     }
-    if command -v flock >/dev/null 2>&1; then
-        (flock 9; _append_note) 9>"${tier_dir}/.mem.lock"
-    else
-        _append_note
-    fi
+    with_tier_lock "$tier_dir" _append_note
     echo "Saved note to ${tier_dir}/${out_name} (host: ${hid})"
 }
 
@@ -555,7 +570,7 @@ cmd_sync() {
         return 0
     fi
 
-    local profile_filters=()
+    local local_profiles=()
     if [ -n "${VIX_MEMORY_SYNC_PROFILES:-}" ]; then
         local raw_profs=() prof
         IFS=', ' read -r -a raw_profs <<< "$VIX_MEMORY_SYNC_PROFILES"
@@ -566,13 +581,16 @@ cmd_sync() {
                     echo "Error: invalid profile '${prof}' in VIX_MEMORY_SYNC_PROFILES." >&2
                     return 1
                 fi
-                profile_filters+=("--include=/${prof}/")
+                local_profiles+=("$prof")
             done
         fi
-        if [ "${#profile_filters[@]}" -eq 0 ]; then
+        if [ "${#local_profiles[@]}" -eq 0 ]; then
             echo "Error: VIX_MEMORY_SYNC_PROFILES is set but contains no valid profiles." >&2
             return 1
         fi
+    else
+        # Fail-safe default allowlist: only sync 'default' unless extra profiles are explicitly listed.
+        local_profiles=(default)
     fi
 
     local peer
@@ -589,10 +607,10 @@ cmd_sync() {
     file_is_prefix() {
         local short_f="$1" long_f="$2" ptmp="$3"
         local sb lb
-        sb="$(wc -c < "$short_f" | tr -d '[:space:]')"
-        lb="$(wc -c < "$long_f" | tr -d '[:space:]')"
+        sb="$(wc -c < "$short_f" | tr -d '[:space:]')" || return 1
+        lb="$(wc -c < "$long_f" | tr -d '[:space:]')" || return 1
         [ "$sb" -le "$lb" ] || return 1
-        head -c "$sb" "$long_f" > "$ptmp"
+        head -c "$sb" "$long_f" > "$ptmp" || return 1
         cmp -s "$short_f" "$ptmp"
     }
 
@@ -607,15 +625,16 @@ cmd_sync() {
             echo "DRY-RUN P2P sync: ${peer} (host_id=${hid}, root=${MEM_ROOT})"
             continue
         fi
-        # Resolve remote absolute memory path over SSH first (modern rsync escapes $ in remote paths).
+        # Resolve remote absolute memory path AND peer's effective VIX_MEMORY_SYNC_PROFILES over SSH.
         # Uses POSIX '.' (dash-safe) and reads config files in the same order as local commands.
-        local remote_mem
-        if ! remote_mem="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" \
-            'cfg="${XDG_CONFIG_HOME:-$HOME/.config}"; [ -f "$cfg/agent-ctl/config.env" ] && . "$cfg/agent-ctl/config.env"; [ -f "$cfg/vix/config.env" ] && . "$cfg/vix/config.env"; [ -f "$cfg/vix/memory.env" ] && . "$cfg/vix/memory.env"; d="${VIX_MEMORY_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/vix/memory}"; mkdir -p -m 700 "$d" && cd -P "$d" && pwd' 2>/dev/null)"; then
+        local probe_out remote_mem remote_profs_raw
+        if ! probe_out="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" \
+            'cfg="${XDG_CONFIG_HOME:-$HOME/.config}"; [ -f "$cfg/agent-ctl/config.env" ] && . "$cfg/agent-ctl/config.env"; [ -f "$cfg/vix/config.env" ] && . "$cfg/vix/config.env"; [ -f "$cfg/vix/memory.env" ] && . "$cfg/vix/memory.env"; d="${VIX_MEMORY_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/vix/memory}"; mkdir -p -m 700 "$d" && p="$(cd -P "$d" && pwd)" && printf "%s\t%s\n" "$p" "${VIX_MEMORY_SYNC_PROFILES:-default}"' 2>/dev/null)"; then
             echo "warn: could not reach peer ${peer}; skipping" >&2
             failed=$((failed + 1))
             continue
         fi
+        IFS=$'\t' read -r remote_mem remote_profs_raw <<< "$probe_out"
         remote_mem="${remote_mem%/}"
         if [[ ! "$remote_mem" =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then
             echo "warn: peer ${peer} returned unsafe remote memory path; skipping" >&2
@@ -623,18 +642,42 @@ cmd_sync() {
             continue
         fi
 
+        # Mutual opt-in: sync ONLY the intersection of local and peer allowlists.
+        local remote_raw_arr=() remote_profiles=() rprof rbad=0
+        IFS=', ' read -r -a remote_raw_arr <<< "${remote_profs_raw:-default}"
+        if [ "${#remote_raw_arr[@]}" -gt 0 ]; then
+            for rprof in "${remote_raw_arr[@]}"; do
+                [ -n "$rprof" ] || continue
+                if [[ ! "$rprof" =~ ^[A-Za-z0-9_-]+$ ]]; then
+                    echo "warn: peer ${peer} reported invalid sync profile '${rprof}'; skipping" >&2
+                    rbad=1
+                    break
+                fi
+                remote_profiles+=("$rprof")
+            done
+        fi
+        if [ "$rbad" -eq 1 ] || [ "${#remote_profiles[@]}" -eq 0 ]; then
+            failed=$((failed + 1))
+            continue
+        fi
+        local shared_filters=() lprof
+        for lprof in "${local_profiles[@]}"; do
+            for rprof in "${remote_profiles[@]}"; do
+                if [ "$lprof" = "$rprof" ]; then
+                    shared_filters+=("--include=/${lprof}/")
+                    break
+                fi
+            done
+        done
+        if [ "${#shared_filters[@]}" -eq 0 ]; then
+            echo "No shared sync profiles with ${peer}; skipping."
+            continue
+        fi
+
         local stage_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=Du=rwx,Dgo-rwx,Fu=rw,Fgo-rwx")
         local push_args=(-rlptDz --no-links --prune-empty-dirs "--chmod=Du=rwx,Dgo-rwx,Fu=rw,Fgo-rwx")
-        if [ "${#profile_filters[@]}" -gt 0 ]; then
-            stage_args+=("${profile_filters[@]}" "--exclude=/*/")
-            push_args+=("${profile_filters[@]}" "--exclude=/*/")
-        else
-            # Fail-safe default allowlist: only sync 'default' unless extra profiles are explicitly listed.
-            stage_args+=("--include=/default/" "--exclude=/*/")
-            push_args+=("--include=/default/" "--exclude=/*/")
-        fi
-        stage_args+=(--include='*/' --include='hosts/' --include='hosts/*.md' --exclude='*' -e "$ssh_cmd")
-        push_args+=(--include='*/' --include='hosts/' "--include=hosts/${hid}.md" --exclude='*' -e "$ssh_cmd")
+        stage_args+=("${shared_filters[@]}" "--exclude=/*/" --include='*/' --include='hosts/' --include='hosts/*.md' --exclude='*' -e "$ssh_cmd")
+        push_args+=("${shared_filters[@]}" "--exclude=/*/" --include='*/' --include='hosts/' "--include=hosts/${hid}.md" --exclude='*' -e "$ssh_cmd")
 
         # Pull all remote host files into a staging dir first so append-only monotonicity protects
         # BOTH foreign host files (pull) and our own host file (push) against truncation/divergence.
@@ -648,12 +691,22 @@ cmd_sync() {
         fi
 
         local peer_conflict=0 rf rel lf bname tier_dir ptmp="${stage_dir}/.prefix"
+        _atomic_install() {
+            local src="$1" dst="$2" ddir ltmp
+            ddir="$(dirname "$dst")"
+            mkdir -p "$ddir" || return 1
+            chmod 700 "$ddir" || return 1
+            ltmp="${dst}.tmp.$$"
+            cp "$src" "$ltmp" || { rm -f "$ltmp"; return 1; }
+            chmod 600 "$ltmp" || { rm -f "$ltmp"; return 1; }
+            mv -f "$ltmp" "$dst" || { rm -f "$ltmp"; return 1; }
+        }
         _apply_staged_file() {
             if [ ! -f "$lf" ]; then
-                mkdir -p "$(dirname "$lf")"
-                chmod 700 "$(dirname "$lf")"
-                cp "$rf" "$lf"
-                chmod 600 "$lf"
+                _atomic_install "$rf" "$lf" || {
+                    echo "warn: failed to install ${rel} from ${peer}; aborting push" >&2
+                    return 1
+                }
                 if [ "$bname" = "${hid}.md" ]; then
                     echo "Restored missing local host history ${rel} from ${peer}"
                 fi
@@ -661,8 +714,10 @@ cmd_sync() {
             elif cmp -s "$rf" "$lf"; then
                 return 0
             elif file_is_prefix "$lf" "$rf" "$ptmp"; then
-                cp "$rf" "$lf"
-                chmod 600 "$lf"
+                _atomic_install "$rf" "$lf" || {
+                    echo "warn: failed to fast-forward ${rel} from ${peer}; aborting push" >&2
+                    return 1
+                }
                 if [ "$bname" = "${hid}.md" ]; then
                     echo "Fast-forwarded local host history ${rel} from ${peer}"
                 fi
@@ -683,14 +738,10 @@ cmd_sync() {
             lf="${MEM_ROOT}/${rel}"
             bname="$(basename "$rf")"
             tier_dir="$(dirname "$(dirname "$lf")")"
-            mkdir -p "$tier_dir"
-            chmod 700 "$tier_dir"
+            mkdir -p "$tier_dir" || { peer_conflict=1; break; }
+            chmod 700 "$tier_dir" || { peer_conflict=1; break; }
             local apply_rc=0
-            if command -v flock >/dev/null 2>&1; then
-                (flock 9; _apply_staged_file) 9>"${tier_dir}/.mem.lock" || apply_rc=$?
-            else
-                _apply_staged_file || apply_rc=$?
-            fi
+            with_tier_lock "$tier_dir" _apply_staged_file || apply_rc=$?
             [ "$apply_rc" -eq 0 ] || peer_conflict=1
         done < <(find "${stage_dir}/" -type f -path '*/hosts/*.md' -print0)
 
@@ -756,7 +807,7 @@ cmd_timer() {
     self_path="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
     local timer_path="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
     case "${CFG_BASE}${STATE_BASE}${self_path}" in
-        *$'\n'*|*\'*|*\"*|*%*)
+        *$'\n'*|*\'*|*\"*|*%*|*\$*|*\\*)
             echo "Error: unsafe characters in XDG_CONFIG_HOME, XDG_STATE_HOME, or install path." >&2
             return 1
             ;;

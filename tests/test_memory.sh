@@ -251,7 +251,7 @@ if [ "${1:-}" = "-G" ]; then
 fi
 echo "SSH_CALLED" >> "$TMP/ssh.log"
 mkdir -p -m 700 "$FAKE_REMOTE_MEM"
-printf '%s\n' "$FAKE_REMOTE_MEM"
+printf '%s\t%s\n' "$FAKE_REMOTE_MEM" "${FAKE_REMOTE_PROFILES:-default}"
 EOF
 cat > "$STUB_BIN/rsync" <<'EOF'
 #!/usr/bin/env bash
@@ -323,10 +323,23 @@ grep -qF "pc-c line 2" "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg
 # Explicit caller env VIX_MEMORY_SYNC_PROFILES=default overrides persisted memory.env containing default,work
 printf 'VIX_MEMORY_SYNC_PROFILES="default,work"\n' > "$XDG_CONFIG_HOME/vix/memory.env"
 chmod 600 "$XDG_CONFIG_HOME/vix/memory.env"
-TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" FAKE_REMOTE_PROFILES="default,work" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
 [ ! -d "$PC_B_MEM/work" ] || fail "memory.env overrode caller's VIX_MEMORY_SYNC_PROFILES=default and leaked work"
 rm -f "$XDG_CONFIG_HOME/vix/memory.env"
+
+# Mutual opt-in: sender lists default,work, but personal peer reports only 'default' -> work MUST NOT be pushed!
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" FAKE_REMOTE_PROFILES="default" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default,work" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
+[ ! -d "$PC_B_MEM/work" ] || fail "work profile leaked to a peer that did not opt into work"
+
+# When BOTH sender AND peer opt into default,work -> work syncs cleanly
+PC_B_WORK_MEM="$TMP/pc-b-work-mem"
+mkdir -p "$PC_B_WORK_MEM"
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_WORK_MEM" FAKE_REMOTE_PROFILES="default,work" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default,work" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
+[ -f "$PC_B_WORK_MEM/work/git.internal.example-team-corpapp/hosts/pc-a.md" ] \
+    || fail "work profile failed to sync when both sender and peer opted in"
 
 # After sync: pc-a has BOTH notes compiled, pulled file is mode 600, pc-b received second pc-a note
 grep -qF "Use strict bash everywhere" "$proj_file" || fail "pc-a lost its own note after sync"
@@ -376,8 +389,26 @@ fi
 grep -qF "Second precious pc-b note" "$local_pc_b" || fail "pull destroyed local foreign host history with newer shorter file"
 cp "$local_pc_b" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
 
-# 6c. Recovery: if local hosts/pc-a.md is wiped, sync restores it from peer instead of losing it
+# 6c. Recovery + atomic copy failure guard:
+# (i) If cp fails during restore (disk full / I/O error), sync must abort non-zero and leave peer untouched!
 rm -f "$host_a_file"
+FAILCP_BIN="$TMP/failcp-bin"
+mkdir -p "$FAILCP_BIN"
+cat > "$FAILCP_BIN/cp" <<'EOF'
+#!/usr/bin/env bash
+echo "cp: simulated disk full" >&2
+exit 1
+EOF
+chmod +x "$FAILCP_BIN/cp"
+if TMP="$TMP" PATH="$FAILCP_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null 2>&1; then
+    fail "sync must fail closed when local cp fails during restore/fast-forward"
+fi
+grep -qF "Peer extended pc-a history" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" \
+    || fail "sync overwrote peer file after failed local cp"
+[ ! -e "$host_a_file" ] || fail "failed atomic cp left partial destination file"
+
+# (ii) Normal recovery: if local hosts/pc-a.md is wiped, sync restores it from peer instead of losing it
 TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
 grep -qF "Peer extended pc-a history" "$host_a_file" || fail "sync did not restore missing local own-host history from peer"
@@ -448,15 +479,22 @@ touch "$TMP/crontab-mutated"
 exit 1
 EOF
 chmod +x "$SYSD_BIN/systemctl" "$SYSD_BIN/crontab"
-if TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="default" "$MEM_BIN" enable-sync >/dev/null 2>&1; then
+# Isolate each unpersisted-env negative test (unset VIX_AUTO_PROFILE) and assert stderr names the exact offending variable!
+err_out=""
+if err_out="$(TMP="$TMP" PATH="$SYSD_BIN:$PATH" env -u VIX_AUTO_PROFILE VIX_MEMORY_SYNC_PROFILES="default" "$MEM_BIN" enable-sync 2>&1)"; then
     fail "enable-sync must refuse when VIX_MEMORY_SYNC_PROFILES is only set in shell env and not persisted in memory.env"
 fi
-if TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_HUB_SSH="u@unpersisted-hub.ts.net" "$MEM_BIN" enable-sync >/dev/null 2>&1; then
+grep -qF "VIX_MEMORY_SYNC_PROFILES" <<<"$err_out" || fail "stderr must name VIX_MEMORY_SYNC_PROFILES: $err_out"
+
+if err_out="$(TMP="$TMP" PATH="$SYSD_BIN:$PATH" env -u VIX_AUTO_PROFILE VIX_HUB_SSH="u@unpersisted-hub.ts.net" "$MEM_BIN" enable-sync 2>&1)"; then
     fail "enable-sync must refuse when VIX_HUB_SSH is only set in shell env and not persisted in hub.env"
 fi
-if TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_AUTO_PROFILE="team" "$MEM_BIN" enable-sync >/dev/null 2>&1; then
+grep -qF "VIX_HUB_SSH" <<<"$err_out" || fail "stderr must name VIX_HUB_SSH: $err_out"
+
+if err_out="$(TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_AUTO_PROFILE="team" "$MEM_BIN" enable-sync 2>&1)"; then
     fail "enable-sync must refuse when VIX_AUTO_PROFILE is only set in shell env and not persisted in config.env"
 fi
+grep -qF "VIX_AUTO_PROFILE" <<<"$err_out" || fail "stderr must name VIX_AUTO_PROFILE: $err_out"
 printf 'VIX_MEMORY_SYNC_PROFILES="default"\n' > "$XDG_CONFIG_HOME/vix/memory.env"
 chmod 600 "$XDG_CONFIG_HOME/vix/memory.env"
 : > "$TMP/timer.log"
