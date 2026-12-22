@@ -122,7 +122,7 @@ vix --help                    # Show usage
 
 ## Verification-first orchestration (`/vix` & `/vix-verify`)
 
-- **`/vix` (Orchestrator):** Decomposes tasks into worktree-isolated subagents across `agy`, `claude`, `codex`, and remote PCs (`fleet-dispatch`), enforcing strict **TDD (Red → Green → Refactor)** and a mandatory **Empirical Proof Block** on every handback.
+- **`/vix` (Orchestrator, active by default via `rules/AGENTS.md`):** On non-trivial features, refactors, and bugfixes, automatically decomposes independent work into worktree-isolated subagents across `agy`, `claude`, `codex`, and remote PCs (`fleet-dispatch`), enforcing strict **TDD (Red → Green → Refactor)** and a mandatory **Empirical Proof Block** on every handback.
 - **`/vix-verify` (Independent Verifier):** Strictly read-only, cross-model verification pass auditing diff scope, TDD coverage, real proof output, edge cases, and security hygiene (`PASS` / `CHANGES_REQUIRED`).
 - **Strike-2 Rule (`checks/`):** Any mistake seen twice graduates into an executable deterministic check under `checks/rules/` with positive & negative TDD tests in `tests/test_checks.sh`, enforced automatically by `vix verify` and CI.
 
@@ -141,7 +141,7 @@ Phone PWA / Browser
 - **`bin/vix`** — single short launcher for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
 - **`bin/claude-personal` & `bin/claude-work`** — `CLAUDE_CONFIG_DIR` wrappers kept for existing scripts and cross-agent handoffs.
 - **`rules/AGENTS.md`** — generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
-- **`skills/shared/vix` & `skills/shared/vix-verify`** — Orchestrator & read-only cross-model Verifier skills installed across `agy` and Claude Code.
+- **`skills/shared/vix` & `skills/shared/vix-verify`** — Orchestrator & read-only cross-model Verifier skills installed across `agy`, Claude Code, and Codex (`~/.agents/skills`).
 - **`skills/shared/fleet-dispatch`** — cross-PC parallelization skill discovering online PCs on your hub, syncing exact git SHAs, sharding tests/simulations, and aggregating results.
 - **`skills/agy/handoff-claude` & `skills/claude/handoff-agy`** — bidirectional handoff & multi-turn session orchestration skills.
 - **`checks/` & `tests/`** — deterministic rule engine (`checks/run.sh`, `checks/rules/*.sh`, `checks/repeat-mistakes.md`) and zero-dependency bash TDD suite (`tests/run.sh`).

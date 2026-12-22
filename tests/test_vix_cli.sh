@@ -139,6 +139,8 @@ for flag in "-p alt" "--profile alt" "-p=alt" "--profile=alt" "--account alt" "-
 done
 out="$("$VIX_BIN" agy --parent abc t)"
 assert_line "$out" "ARGS=add --attach . -t t -c antigravity --parent abc " "--parent still passes through"
+out="$("$VIX_BIN" claude --bg -p alt --trust-folder --parent abc -w feat/slice -b -t vix-slice -m task)"
+assert_line "$out" "ARGS=launch . -c claude --auto-mode --account alt --trust-folder --parent abc -w feat/slice -b -t vix-slice -m task " "vix claude --bg forwards --parent and worktree flags"
 for bad in "-p" "-p=" "--profile=" "--account="; do
     if out="$("$VIX_BIN" claude "$bad" 2>&1)"; then fail "vix claude $bad must require a value: $out"; fi
     case "$out" in *"requires a value"*) ;; *) fail "vix claude $bad error message: $out" ;; esac

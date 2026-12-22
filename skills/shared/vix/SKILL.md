@@ -4,8 +4,9 @@ description: >-
   Orchestrate multi-agent, cross-subscription, and multi-PC engineering tasks
   with strict TDD, worktree isolation, empirical proof blocks, independent
   cross-model verification (/vix-verify), and Strike-2 deterministic checks.
-  Use whenever the user invokes /vix or asks to orchestrate a feature, bugfix,
-  or multi-agent workflow.
+  Use automatically on non-trivial features, refactors, or bugfixes (per
+  rules/AGENTS.md) unless you are already a dispatched worker or verifier, or
+  whenever the user invokes /vix.
 ---
 
 # `vix` Orchestrator
@@ -17,7 +18,7 @@ Coordinate implementation across subscriptions (`agy`, `claude-personal`, `claud
 1. **Define done up front:** State acceptance criteria and the exact verification command (`vix verify` or repo test suite) before touching code.
 2. **Choose execution shape:**
    - Small/coupled change -> 1 worker directly in the feature branch.
-   - 2+ independent modules/files -> parallel workers in isolated git worktrees (`agent-deck launch . -w <branch> -b ...`) with **disjoint file ownership**.
+   - 2+ independent modules/files -> parallel workers in isolated git worktrees (`vix <tool> --bg --parent <id> -w <branch> -b ...`) with **disjoint file ownership**.
    - Heavy tests/simulations/builds -> shard across online PCs via `fleet-dispatch`.
 3. **Subscription routing guardrail:**
    - Inside `$VIX_WORK_DIR` (or `$AGENT_CTL_WORK_DIR`, default `~/dev/work`) or any proprietary repo -> **only `claude-work` (`--account work`), `agy`, or `codex`**. Never send proprietary code to `claude-personal`.
@@ -46,11 +47,17 @@ Every worker launched via `agent-deck launch` or subagent MUST follow:
 ## 3. Dispatching Workers via `agent-deck`
 
 ```bash
-# Example: launch a worktree-isolated Claude worker visible on the phone/web hub
-agent-deck launch . -c claude --account personal --auto-mode --trust-folder \
+# Resolve current agent-deck session so spawned workers nest under this parent
+parent_id="${AGENTDECK_INSTANCE_ID:-$(agent-deck session show --json 2>/dev/null | jq -r '.id // empty' || true)}"
+parent_args=()
+[ -n "$parent_id" ] && parent_args=(--parent "$parent_id")
+
+# Example: launch a worktree-isolated worker nested under the parent session
+vix claude --bg -p <profile> --trust-folder \
+  ${parent_args[@]+"${parent_args[@]}"} \
   -w "feat/<slice>" -b \
   -t "vix-<slice>" \
-  -m "<task, owned files, TDD requirement, and required Empirical Proof Block>"
+  -m "You are a dispatched worker; do not run /vix or spawn sub-workers. <task, owned files, TDD requirement, and required Empirical Proof Block>"
 
 # Wait until worker returns to idle ("waiting"); fail closed on errors or unexpected states
 while true; do
@@ -64,7 +71,7 @@ done
 agent-deck session output "vix-<slice>" --json
 ```
 
-Use `-c antigravity` for Antigravity workers, `-c claude --account work` for work repos, or `-c codex` for Codex.
+Use `vix agy --bg`, `vix claude --bg -p <profile>`, or `vix codex --bg` (all forward `--parent`, `-w`, `-b`, `-t`, `--trust-folder`, and `-m` to `agent-deck launch`). For non-worktree child sessions that should also inherit the parent's group, add `--inherit-group`.
 
 ## 4. Independent Verifier Gate (`/vix-verify`)
 
