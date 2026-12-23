@@ -4,10 +4,9 @@
 # hub discovery, portable locking, and the single canonical secret regex.
 set -euo pipefail
 
-if [ -n "${_VIX_COMMON_LOADED:-}" ]; then
+if declare -F vix_load_config >/dev/null 2>&1; then
     return 0
 fi
-_VIX_COMMON_LOADED=1
 
 # Single source of truth for secret/credential scanning across checks, hooks,
 # CI, and vix memory. Enforced unique by checks/rules/05-single-secret-pattern.sh.
@@ -222,7 +221,7 @@ sys.exit(1)
             }
             if (q != "") bad = 1
         }
-        BEGIN { in_slot = 0; found = ""; bad = 0; arr_depth = 0; ml_quote = "" }
+        BEGIN { in_root = 1; in_profiles = 0; in_profile = 0; in_slot = 0; found = ""; bad = 0; arr_depth = 0; ml_quote = "" }
         {
             if (ml_quote != "" || arr_depth > 0) {
                 scan_value($0)
@@ -232,17 +231,20 @@ sys.exit(1)
             line = trim($0)
             if (line == "" || line ~ /^#/) next
             if (line ~ /^\[/) {
+                in_root = 0; in_profiles = 0; in_profile = 0; in_slot = 0
                 if (line ~ /^\[\[[^][]+\]\][[:space:]]*(#.*)?$/) {
-                    in_slot = 0
                     next
                 }
                 if (line ~ /^\[[^][]+\][[:space:]]*(#.*)?$/) {
-                    in_slot = 0
                     sub(/\][[:space:]]*(#.*)?$/, "", line)
                     sub(/^\[/, "", line)
                     n = split_keys(line, segs)
                     if (n == 3 && segs[1] == "profiles" && segs[2] == tp && segs[3] == tt) {
                         in_slot = 1
+                    } else if (n == 2 && segs[1] == "profiles" && segs[2] == tp) {
+                        in_profile = 1
+                    } else if (n == 1 && segs[1] == "profiles") {
+                        in_profiles = 1
                     }
                     next
                 }
@@ -254,12 +256,23 @@ sys.exit(1)
                 bad = 1
                 exit 2
             }
+            lhs = trim(substr(line, 1, eq - 1))
             rhs = trim(substr(line, eq + 1))
             scan_value(rhs)
             if (bad) exit 2
+            kn = split_keys(lhs, ksegs)
+            if ((in_root && kn >= 1 && ksegs[1] == "profiles") ||
+                (in_profiles && kn >= 1 && ksegs[1] == tp) ||
+                (in_profile && kn >= 1 && ksegs[1] == tt)) {
+                bad = 1
+                exit 2
+            }
             if (in_slot) {
-                lhs = trim(substr(line, 1, eq - 1))
-                if (unquote(lhs) == tk) {
+                if (kn == 1 && ksegs[1] == tk) {
+                    if (rhs ~ /^\{/) {
+                        bad = 1
+                        exit 2
+                    }
                     if (rhs ~ /^"/) { sub(/^"/, "", rhs); sub(/".*$/, "", rhs) }
                     else if (rhs ~ /^\047/) { sub(/^\047/, "", rhs); sub(/\047.*$/, "", rhs) }
                     else { sub(/[[:space:]]*(#.*)?$/, "", rhs) }

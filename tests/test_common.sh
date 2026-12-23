@@ -69,6 +69,12 @@ got="$(
 )"
 assert_eq "$got" "$HOME/cfg-work|corp" "empty VIX_AUTO_PROFILE_DIR/PROFILE must not override config.env"
 
+# 1b. Exported _VIX_COMMON_LOADED must NOT skip loading lib/vix-common.sh
+got="$(
+    _VIX_COMMON_LOADED=1 bash -c 'source "$1"; printf "%s" "${VIX_SECRET_PATTERN:+loaded}"' _ "$COMMON"
+)"
+assert_eq "$got" "loaded" "exported _VIX_COMMON_LOADED must not prevent sourcing lib/vix-common.sh"
+
 # 2. vix_in_auto_dir: direct dir, subdir, symlink, external linked worktree, and sibling rejection
 mkdir -p "$HOME/cfg-work/repo/sub" "$HOME/cfg-workshop" "$HOME/oss"
 git -C "$HOME/cfg-work/repo" init -q
@@ -156,6 +162,18 @@ for p in "$PATH" "$NO_PY_BIN:$PATH"; do
     assert_eq "$rc" "2" "malformed TOML after matching slot must return 2 (PATH=$p)"
 done
 
+# Awk fallback must fail closed (2) on valid TOML forms it cannot parse (inline table / dotted key under profiles)
+for unsupported in \
+    $'[profiles.corp]\nclaude = { config_dir = "~/.claude-corp" }\n' \
+    $'[profiles.corp]\nclaude.config_dir = "~/.claude-corp"\n' \
+    $'[profiles]\ncorp.claude.config_dir = "~/.claude-corp"\n' \
+    $'profiles.corp.claude.config_dir = "~/.claude-corp"\n'; do
+    printf '%s' "$unsupported" > "$AD_CFG"
+    rc=0
+    PATH="$NO_PY_BIN:$PATH" bash -c 'source "$1"; vix_profile_slot_dir corp claude' _ "$COMMON" >/dev/null 2>&1 || rc=$?
+    assert_eq "$rc" "2" "awk fallback must return 2 on unsupported TOML form: $unsupported"
+done
+
 rm -f "$AD_CFG"
 rc=0
 vix_profile_slot_dir corp claude >/dev/null 2>&1 || rc=$?
@@ -226,6 +244,16 @@ done
 wait
 assert_eq "$(cat "$COUNTER")" "4" "no-flock vix_with_lock lost updates"
 [ ! -e "$LOCK_DIR/.nf.lock.pid" ] || fail "no-flock vix_with_lock left lock file behind"
+
+# Failing command under no-flock must propagate non-zero status and clean up lock file
+rc=0
+PATH="$NOFLOCK_BIN" bash -c '
+    source "$1"
+    fail_cmd() { return 7; }
+    vix_with_lock "$2" 20 0.05 fail_cmd
+' _ "$COMMON" "$LOCK_DIR/.nf-fail" || rc=$?
+assert_eq "$rc" "7" "no-flock vix_with_lock must propagate failing command exit status"
+[ ! -e "$LOCK_DIR/.nf-fail.lock.pid" ] || fail "no-flock vix_with_lock left lock file behind after command failure"
 
 # 6. vix_discover_hub_host: unique same-user hub only
 STUB_TS="$TMP/ts-bin"
