@@ -13,6 +13,7 @@ permissions:
   contents: write
   pull-requests: write
   checks: read
+  actions: write
 
 concurrency:
   group: release-prepare
@@ -29,6 +30,7 @@ jobs:
       RELEASE_VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
       CHECK_RUNS_TOKEN: ${{ github.token }}
+      RELEASE_PR_TOKEN_SET: ${{ secrets.RELEASE_PR_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -172,5 +174,11 @@ jobs:
             --head "$BRANCH" \
             --title "chore(release): ${TAG}" \
             --body "$BODY"
+
+          # A PR opened with the default token starts no pull_request runs, so the required
+          # 'ci' check would never report. Dispatch it on the release branch instead.
+          if [ "$RELEASE_PR_TOKEN_SET" != true ]; then
+            gh workflow run ci.yml --ref "$BRANCH"
+          fi
 
           echo "Opened release PR for ${TAG}. Review and merge it to ship."

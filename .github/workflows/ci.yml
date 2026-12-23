@@ -5,6 +5,8 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # release-prepare dispatches CI on release branches: PRs opened with GITHUB_TOKEN start no pull_request runs.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -42,7 +44,7 @@ jobs:
           echo "Conventional commit check passed."
 
       - name: Check release PR base
-        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'chore/release-v')
+        if: startsWith(github.head_ref || github.ref_name, 'chore/release-v')
         run: bash .release/check-base.sh
 
       - name: Bash syntax and ShellCheck

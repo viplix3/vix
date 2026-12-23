@@ -161,3 +161,13 @@ git -C "$REL_REPO" commit -q -m "chore(release): v0.2.0" -m "Prepared-from: ${BA
 git -C "$REL_REPO" checkout -q main
 git -C "$REL_REPO" merge -q --no-ff chore/release-v0.2.0 -m "Merge pull request #15 from viplix3/chore/release-v0.2.0"
 (cd "$REL_REPO" && "$CHECK_BASE") || fail "check-base.sh failed on --no-ff merge commit"
+
+# Release PRs opened with the default GITHUB_TOKEN start no pull_request runs (GitHub blocks
+# token-triggered events except workflow_dispatch), so release-prepare must dispatch CI itself.
+CI_YML="$REPO_DIR/.github/workflows/ci.yml"
+PREP_YML="$REPO_DIR/.github/workflows/release-prepare.yml"
+grep -qx '  workflow_dispatch:' "$CI_YML" || fail "ci.yml must allow workflow_dispatch so release-prepare can start it"
+grep -qx '  actions: write' "$PREP_YML" || fail "release-prepare needs actions: write to dispatch CI"
+grep -qF 'gh workflow run ci.yml --ref "$BRANCH"' "$PREP_YML" || fail "release-prepare must dispatch CI on the release branch"
+grep -qF "startsWith(github.head_ref || github.ref_name, 'chore/release-v')" "$CI_YML" \
+    || fail "the release-base check must also run on dispatched CI"
