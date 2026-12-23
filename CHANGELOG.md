@@ -1,3 +1,17 @@
+## [0.4.0] - 2026-12-23
+
+### Bug Fixes
+
+- *(hooks)* Drain stdin before tool-guard's VIX_SKIP_HOOKS exit ([#23](https://github.com/viplix3/vix/pull/23))
+
+### Chores
+
+- *(guardrails)* Enable multi-TUI default, guard tmux kill-server, and fix SC2337 ([#20](https://github.com/viplix3/vix/pull/20))
+
+### Features
+
+- *(lib)* Add lib/vix-common.sh and unify secret scanning (P1-1) ([#21](https://github.com/viplix3/vix/pull/21))
+- *(guardrails)* All-tool work-profile routing for agy and codex (P0-1) ([#22](https://github.com/viplix3/vix/pull/22))
 ## [0.3.0] - 2026-12-23
 
 ### Features
