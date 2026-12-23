@@ -221,7 +221,7 @@ sys.exit(1)
             }
             if (q != "") bad = 1
         }
-        BEGIN { in_root = 1; in_profiles = 0; in_profile = 0; in_slot = 0; found = ""; bad = 0; arr_depth = 0; ml_quote = "" }
+        BEGIN { in_root = 1; in_profiles = 0; in_profile = 0; in_slot = 0; seen = 0; found = ""; bad = 0; arr_depth = 0; ml_quote = "" }
         {
             if (ml_quote != "" || arr_depth > 0) {
                 scan_value($0)
@@ -269,10 +269,12 @@ sys.exit(1)
             }
             if (in_slot) {
                 if (kn == 1 && ksegs[1] == tk) {
-                    if (rhs ~ /^\{/) {
+                    # Duplicates, inline tables, multi-line strings and escapes are beyond this parser: fail closed.
+                    if (seen || rhs ~ /^\{/ || rhs ~ /^("""|\047\047\047)/ || (rhs ~ /^"/ && rhs ~ /\\/)) {
                         bad = 1
                         exit 2
                     }
+                    seen = 1
                     if (rhs ~ /^"/) { sub(/^"/, "", rhs); sub(/".*$/, "", rhs) }
                     else if (rhs ~ /^\047/) { sub(/^\047/, "", rhs); sub(/\047.*$/, "", rhs) }
                     else { sub(/[[:space:]]*(#.*)?$/, "", rhs) }

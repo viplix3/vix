@@ -9,12 +9,15 @@ ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 ROOT="$(cd -P "$ROOT" && pwd)"
 
 list="$(mktemp)"
-trap 'rm -f "$list"' EXIT
+errs="$(mktemp)"
+trap 'rm -f "$list" "$errs"' EXIT
 use_git=0
 if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     use_git=1
-    if ! git -C "$ROOT" ls-files -z --cached --others --exclude-standard > "$list"; then
+    # git ls-files only warns (exit 0) on unreadable directories, so any stderr fails closed.
+    if ! git -C "$ROOT" ls-files -z --cached --others --exclude-standard > "$list" 2> "$errs" || [ -s "$errs" ]; then
         echo "05-single-secret-pattern: git ls-files failed while scanning ${ROOT}" >&2
+        cat "$errs" >&2
         exit 1
     fi
 else

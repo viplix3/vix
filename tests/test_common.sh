@@ -174,6 +174,18 @@ for unsupported in \
     assert_eq "$rc" "2" "awk fallback must return 2 on unsupported TOML form: $unsupported"
 done
 
+# Awk fallback must fail closed (2) on duplicate keys, multi-line strings, and escapes it cannot decode
+for unsupported in \
+    $'[profiles.corp.claude]\nconfig_dir = "~/.claude-corp"\nconfig_dir = "~/.claude"\n' \
+    $'[profiles.corp.claude]\nconfig_dir = """~/.claude-corp"""\n' \
+    $'[profiles.corp.claude]\nconfig_dir = \'\'\'~/.claude-corp\'\'\'\n' \
+    $'[profiles.corp.claude]\nconfig_dir = "~/.claude\\u002dcorp"\n'; do
+    printf '%s' "$unsupported" > "$AD_CFG"
+    rc=0
+    PATH="$NO_PY_BIN:$PATH" bash -c 'source "$1"; vix_profile_slot_dir corp claude' _ "$COMMON" >/dev/null 2>&1 || rc=$?
+    assert_eq "$rc" "2" "awk fallback must return 2 on undecodable slot value: $unsupported"
+done
+
 rm -f "$AD_CFG"
 rc=0
 vix_profile_slot_dir corp claude >/dev/null 2>&1 || rc=$?
