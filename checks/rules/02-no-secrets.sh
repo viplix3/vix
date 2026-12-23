@@ -3,11 +3,14 @@
 # non-binary file under ROOT. Reports filenames only (never echoes secret values).
 set -euo pipefail
 
-ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
-PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}'
+RULE_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../../lib/vix-common.sh
+source "${RULE_DIR}/../../lib/vix-common.sh"
+
+ROOT="${1:-$(cd "${RULE_DIR}/../.." && pwd)}"
 
 rc=0
-matches="$(grep -r -l -I -E --exclude-dir=.git "$PATTERN" "$ROOT")" || rc=$?
+matches="$(grep -r -l -I -E --exclude-dir=.git "$VIX_SECRET_PATTERN" "$ROOT")" || rc=$?
 
 if [ "$rc" -eq 0 ]; then
     echo "02-no-secrets: potential secret or private key detected in:" >&2

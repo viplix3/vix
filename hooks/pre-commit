@@ -9,8 +9,17 @@ if [ "${VIX_SKIP_HOOKS:-}" = 1 ]; then
     exit 0
 fi
 
-# Keep in sync with checks/rules/02-no-secrets.sh.
-SECRET_PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}'
+_src="${BASH_SOURCE[0]}"
+while [ -L "$_src" ]; do
+    _dir="$(cd -P "$(dirname "$_src")" && pwd)"
+    _tgt="$(readlink "$_src")"
+    case "$_tgt" in /*) _src="$_tgt" ;; *) _src="${_dir}/${_tgt}" ;; esac
+done
+HOOK_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
+# shellcheck source=../lib/vix-common.sh
+source "${HOOK_DIR}/../lib/vix-common.sh"
+
+SECRET_PATTERN="$VIX_SECRET_PATTERN"
 EM_DASH="$(printf '\342\200\224')"
 
 die() { echo "pre-commit: $*" >&2; exit 1; }

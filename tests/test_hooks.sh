@@ -100,6 +100,17 @@ printf '%s\n' "-----BEGIN RSA"" PRIVATE KEY-----" > key; git add key
 run "$PRE_COMMIT"; expect 1 "private key"
 echo clean > key; git add key
 
+# Unified secret patterns in pre-commit (Tailscale and Google API keys)
+TS_KEY="tskey-""auth-1234567890abcdef"
+GCP_KEY="AIza""SyDummyApiKey1234567890123456789012"
+printf '%s\n' "$TS_KEY" > key; git add key
+run "$PRE_COMMIT"; expect 1 "Tailscale auth key"
+lacks "$TS_KEY" "Tailscale key value leaked into output"
+printf '%s\n' "$GCP_KEY" > key; git add key
+run "$PRE_COMMIT"; expect 1 "Google API key"
+lacks "$GCP_KEY" "Google key value leaked into output"
+echo clean > key; git add key
+
 # Binary files (NUL anywhere) skip the em-dash scan.
 printf 'x %s\n\000' "$DASH" > blob.bin; git add blob.bin
 run "$PRE_COMMIT"; expect 0 "em-dash bytes in a binary file"

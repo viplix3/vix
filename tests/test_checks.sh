@@ -71,6 +71,23 @@ if "$RULE_SECRETS" "$BAD_TOK" >/dev/null 2>&1; then
     fail "02-no-secrets.sh failed to catch GitHub token"
 fi
 
+# Unified secret patterns: Tailscale, Google API, GitLab, OpenAI project, Slack
+for pair in \
+    "tskey-|auth-1234567890abcdef" \
+    "AIza|SyDummyApiKey1234567890123456789012" \
+    "glpat-|1234567890abcdef1234" \
+    "sk-proj-|1234567890abcdef1234567890" \
+    "xoxb-|1234567890-abcdefghij"; do
+    pfx="${pair%%|*}"
+    rest="${pair#*|}"
+    d="$TMP/bad-${pfx%-}"
+    mkdir -p "$d"
+    printf 'leak=%s%s\n' "$pfx" "$rest" > "$d/leak.txt"
+    if "$RULE_SECRETS" "$d" >/dev/null 2>&1; then
+        fail "02-no-secrets.sh failed to catch ${pfx}* secret"
+    fi
+done
+
 GOOD_SEC="$TMP/good-sec"
 mkdir -p "$GOOD_SEC"
 printf 'safe config example\n' > "$GOOD_SEC/ok.txt"
@@ -312,4 +329,38 @@ if then fi
 EOF
 if "$HARNESS_FIX/checks/run.sh" --fast >/dev/null 2>&1; then
     fail "checks/run.sh failed to catch syntax error in extensionless hooks/pre-commit"
+fi
+
+# 7. 05-single-secret-pattern.sh rejects duplicate secret regexes outside lib/vix-common.sh
+RULE_SINGLE_SEC="$REPO_DIR/checks/rules/05-single-secret-pattern.sh"
+[ -x "$RULE_SINGLE_SEC" ] || fail "missing executable $RULE_SINGLE_SEC"
+
+GOOD_SS="$TMP/good-single-sec"
+mkdir -p "$GOOD_SS/lib" "$GOOD_SS/hooks" "$GOOD_SS/tests"
+cat > "$GOOD_SS/lib/vix-common.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+VIX_SECRET_PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}'
+EOF
+cat > "$GOOD_SS/hooks/pre-commit" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "uses VIX_SECRET_PATTERN"
+EOF
+cat > "$GOOD_SS/tests/fixture.sh" <<'EOF'
+#!/usr/bin/env bash
+# tests may reference pattern fragments freely
+PATTERN='gh[pousr]_[A-Za-z0-9]{20,}'
+EOF
+"$RULE_SINGLE_SEC" "$GOOD_SS" >/dev/null || fail "05-single-secret-pattern.sh rejected clean fixture"
+
+BAD_SS="$TMP/bad-single-sec"
+cp -R "$GOOD_SS" "$BAD_SS"
+cat > "$BAD_SS/hooks/pre-commit" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+SECRET_PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}'
+EOF
+if "$RULE_SINGLE_SEC" "$BAD_SS" >/dev/null 2>&1; then
+    fail "05-single-secret-pattern.sh failed to catch duplicate secret regex in hooks/pre-commit"
 fi
