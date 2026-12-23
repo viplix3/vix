@@ -38,14 +38,21 @@ TMUX=/tmp/fake,1,0 VIX_VIXIFY_DELAY=0 run_cd
 [ "$RC" -eq 0 ] || fail "tmux copy must succeed: $OUT"
 has "$OUT" "clipboard: tmux" "tmux clipboard"
 has "$(cat "$TMP/tmux.args")" "load-buffer -w -" "tmux load-buffer -w"
+[ "$(tail -n 1 <<<"$OUT")" = "countdown: done" ] || fail "last line must be 'countdown: done' so agents know the wait finished: $OUT"
 cmp -s "$TMP/prompt.txt" "$TMP/tmux.in" || fail "prompt must reach tmux verbatim"
 
-# 2. tmux older than 3.2 (no -w): falls back to plain load-buffer
+# 2. tmux older than 3.2 (no -w): falls back to plain load-buffer, reported as tmux-buffer (not the system clipboard)
 stub tmux 'case "$*" in *-w*) exit 1 ;; esac'
 TMUX=/tmp/fake,1,0 VIX_VIXIFY_DELAY=0 run_cd
-has "$OUT" "clipboard: tmux" "tmux fallback"
+has "$OUT" "clipboard: tmux-buffer" "tmux fallback must not claim the system clipboard"
 [ "$(cat "$TMP/tmux.args")" = "load-buffer -" ] || fail "fallback must call plain load-buffer: $(cat "$TMP/tmux.args")"
-rm -f "$STUBS/tmux"
+# 2b. Inside tmux on a desktop: also copy natively (terminals like VTE ignore tmux's OSC 52)
+stub tmux
+stub xclip
+TMUX=/tmp/fake,1,0 DISPLAY=:0 VIX_VIXIFY_DELAY=0 run_cd
+has "$OUT" "clipboard: tmux,xclip" "tmux plus native clipboard"
+cmp -s "$TMP/prompt.txt" "$TMP/xclip.in" || fail "prompt must reach xclip verbatim inside tmux too"
+rm -f "$STUBS/tmux" "$STUBS/xclip"
 
 # 3. Outside tmux with X11: xclip clipboard selection
 stub xclip
@@ -91,7 +98,9 @@ body="$(cat "$SKILL")"
 fm="$(awk 'NR==1 && /^---$/ {f=1; next} f && /^---$/ {exit} f' "$SKILL")"
 grep -qx 'name: vixify' <<<"$fm" || fail "frontmatter must have name: vixify"
 grep -qx 'disable-model-invocation: true' <<<"$fm" || fail "/vixify must be user-invoked only"
-for want in "countdown.sh" "<<'VIXIFY_EOF'" "/vix-workflow" "/vix-verify" "fleet-dispatch" "--wait"; do
+# Claude Code: pre-approve only the helper, or the permission prompt stalls the countdown (headless -p denies it outright)
+grep -qx 'allowed-tools: Bash(\*/vixify/countdown.sh \*)' <<<"$fm" || fail "frontmatter must pre-approve only countdown.sh"
+for want in "countdown.sh" "<<'VIXIFY_EOF'" "/vix-workflow" "/vix-verify" "fleet-dispatch" "--wait" "countdown: done" "timeout" "tmux-buffer"; do
     has "$body" "$want" "SKILL.md must mention $want"
 done
-if grep -qE '`/vix`' "$SKILL"; then fail "SKILL.md must not refer to a /vix skill (vix is the CLI only)"; fi
+if grep -qE '`/vix`|vix skill' "$SKILL"; then fail "SKILL.md must not refer to a vix skill (vix is the CLI only)"; fi

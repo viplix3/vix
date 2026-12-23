@@ -30,21 +30,24 @@ prompt="${prompt%x}"
 [ -n "${prompt//[[:space:]]/}" ] || { echo "Error: no prompt on stdin." >&2; exit 2; }
 
 copy() { printf '%s' "$prompt" | "$@" >/dev/null 2>&1; }
-clip=unavailable
+clip=""
+add() { clip="${clip:+${clip},}$1"; }
 if [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
-    # -w also sets the terminal clipboard (OSC 52, tmux 3.2+); older tmux only fills its buffer.
-    if copy tmux load-buffer -w - || copy tmux load-buffer -; then clip=tmux; fi
-fi
-if [ "$clip" = unavailable ]; then
-    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1 && copy wl-copy; then
-        clip=wl-copy
-    elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1 && copy xclip -selection clipboard; then
-        clip=xclip
-    elif command -v pbcopy >/dev/null 2>&1 && copy pbcopy; then
-        clip=pbcopy
+    # -w also sets the terminal clipboard (OSC 52, tmux 3.2+); older tmux only fills its own buffer.
+    if copy tmux load-buffer -w -; then add tmux
+    elif copy tmux load-buffer -; then add tmux-buffer
     fi
 fi
+# Also copy natively: some terminals (e.g. VTE) ignore OSC 52 even when tmux reports success.
+if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1 && copy wl-copy; then
+    add wl-copy
+elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1 && copy xclip -selection clipboard; then
+    add xclip
+elif command -v pbcopy >/dev/null 2>&1 && copy pbcopy; then
+    add pbcopy
+fi
 
-echo "clipboard: ${clip}"
+echo "clipboard: ${clip:-unavailable}"
 echo "countdown: ${delay}s"
 sleep "$delay"
+echo "countdown: done"

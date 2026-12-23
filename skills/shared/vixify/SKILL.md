@@ -3,9 +3,10 @@ name: vixify
 description: >-
   Improve a rough prompt into a precise brief, show it with a short review
   countdown (the brief is copied to the clipboard), then run it in this
-  session through the right vix skill. Use only when the user types
+  session through the right skill. Use only when the user types
   /vixify <rough prompt>.
 disable-model-invocation: true
+allowed-tools: Bash(*/vixify/countdown.sh *)
 ---
 
 # `/vixify`: rough prompt in, sharp brief out, then run it
@@ -32,7 +33,7 @@ Route: </vix-workflow | /vix-verify | fleet-dispatch | direct>
 
 ## 2. Show it, copy it, count down
 
-1. Print the brief in a fenced block, then one line: `Starting after the countdown. Esc to stop; the brief is on your clipboard to paste and edit.`
+1. Print the brief in a fenced block, then one line: `Starting after the countdown. Esc to stop; the brief is also copied to your clipboard when one is available.`
 2. In the same turn, run the helper with the brief on stdin. The quoted heredoc keeps quotes, backticks, and `$` intact:
 
    ```bash
@@ -42,7 +43,9 @@ Route: </vix-workflow | /vix-verify | fleet-dispatch | direct>
    ```
 
    If the base directory is unknown, use the first that exists: `~/.claude/skills/vixify`, `~/.gemini/config/skills/vixify`, `~/.agents/skills/vixify`. The wait defaults to `VIX_VIXIFY_DELAY` in `~/.config/vix/config.env`, else 20 seconds.
-3. Exit 2: show the error and stop. `clipboard: unavailable`: mention it in one line and carry on.
+
+   Run it in the foreground with a tool timeout longer than the wait (Claude Code: more than (wait + 10) x 1000 ms). The window is over only when the output ends with `countdown: done`. If the tool returned earlier (backgrounded, yielded, or still running), wait for it to finish before section 3. If it timed out or was killed, stop.
+3. Exit 2: show the error and stop. `clipboard: unavailable`: mention it in one line and carry on. `tmux-buffer`: tell the user to paste with the tmux prefix + `]`.
 4. A correction typed during the countdown arrives with the tool result (Claude Code delivers mid-turn messages there): apply it, reprint the brief, and run the countdown once more. If the user pressed Esc, do nothing further.
 
 ## 3. Run it
