@@ -239,6 +239,10 @@ sys.exit(1)
                     sub(/\][[:space:]]*(#.*)?$/, "", line)
                     sub(/^\[/, "", line)
                     n = split_keys(line, segs)
+                    hk = ""
+                    for (j = 1; j <= n; j++) hk = hk SUBSEP segs[j]
+                    if (hk in tables) { bad = 1; exit 2 }
+                    tables[hk] = 1
                     if (n == 3 && segs[1] == "profiles" && segs[2] == tp && segs[3] == tt) {
                         in_slot = 1
                     } else if (n == 2 && segs[1] == "profiles" && segs[2] == tp) {
@@ -269,15 +273,15 @@ sys.exit(1)
             }
             if (in_slot) {
                 if (kn == 1 && ksegs[1] == tk) {
-                    # Duplicates, inline tables, multi-line strings and escapes are beyond this parser: fail closed.
-                    if (seen || rhs ~ /^\{/ || rhs ~ /^("""|\047\047\047)/ || (rhs ~ /^"/ && rhs ~ /\\/)) {
+                    # Only a single-line, escape-free quoted string is decoded; anything else
+                    # (duplicates, non-strings, multi-line, escapes, trailing junk) fails closed.
+                    if (seen || !(rhs ~ /^"[^"\\]*"[[:space:]]*(#.*)?$/ || rhs ~ /^\047[^\047]*\047[[:space:]]*(#.*)?$/)) {
                         bad = 1
                         exit 2
                     }
                     seen = 1
                     if (rhs ~ /^"/) { sub(/^"/, "", rhs); sub(/".*$/, "", rhs) }
-                    else if (rhs ~ /^\047/) { sub(/^\047/, "", rhs); sub(/\047.*$/, "", rhs) }
-                    else { sub(/[[:space:]]*(#.*)?$/, "", rhs) }
+                    else { sub(/^\047/, "", rhs); sub(/\047.*$/, "", rhs) }
                     found = trim(rhs)
                 }
             }

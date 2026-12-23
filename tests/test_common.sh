@@ -11,7 +11,7 @@ unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
       AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       VIX_MEMORY_DIR VIX_MEMORY_PEERS VIX_MEMORY_SYNC_PROFILES VIX_HOST_ID \
       VIX_REMOTE_CONTROL VIX_AGY_REMOTE_CONTROL VIX_CLAUDE_REMOTE_CONTROL \
-      VIX_ALLOW_DEFAULT_TOOLS VIX_AGY_WORK_DATA_DIR \
+      VIX_ALLOW_DEFAULT_TOOLS \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
       GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
@@ -179,7 +179,10 @@ for unsupported in \
     $'[profiles.corp.claude]\nconfig_dir = "~/.claude-corp"\nconfig_dir = "~/.claude"\n' \
     $'[profiles.corp.claude]\nconfig_dir = """~/.claude-corp"""\n' \
     $'[profiles.corp.claude]\nconfig_dir = \'\'\'~/.claude-corp\'\'\'\n' \
-    $'[profiles.corp.claude]\nconfig_dir = "~/.claude\\u002dcorp"\n'; do
+    $'[profiles.corp.claude]\nconfig_dir = "~/.claude\\u002dcorp"\n' \
+    $'[profiles.corp.claude]\nconfig_dir = 123\n' \
+    $'[profiles.corp.claude]\nconfig_dir = ~/.claude-corp\n' \
+    $'[profiles.corp.claude]\nconfig_dir = "~/.claude-corp" junk\n'; do
     printf '%s' "$unsupported" > "$AD_CFG"
     rc=0
     PATH="$NO_PY_BIN:$PATH" bash -c 'source "$1"; vix_profile_slot_dir corp claude' _ "$COMMON" >/dev/null 2>&1 || rc=$?
