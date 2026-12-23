@@ -789,16 +789,16 @@ while [ "$#" -gt 0 ]; do
             ;;
         --remote)
             if [ "$tool" = codex ]; then
-                extra+=("$1" "${2:?$1 requires a value}")
-                shift
-            else
-                remote_cli="on"
-                remote_name=""
+                echo "Error: --remote/--remote-control is only supported for claude and agy sessions (for Codex remote app server, use -c \"codex --remote <ADDR>\")." >&2
+                exit 1
             fi
+            remote_cli="on"
+            remote_name=""
             ;;
         --remote=*)
             if [ "$tool" = codex ]; then
-                extra+=("$1")
+                echo "Error: --remote/--remote-control is only supported for claude and agy sessions (for Codex remote app server, use -c \"codex --remote <ADDR>\")." >&2
+                exit 1
             elif [ "$tool" = antigravity ]; then
                 echo "Error: agy --remote-control does not take a name argument (use --remote without '=value')." >&2
                 exit 1
@@ -968,9 +968,16 @@ if [ "$tool" = claude ]; then
         args+=(--account "$AUTO_PROFILE")
     fi
     args+=(--auto-mode)
-    if [ "$use_remote" -eq 1 ] && [ "$has_user_rc_extra" -eq 0 ]; then
-        args+=(--extra-arg --remote-control)
-        [ -n "$remote_name" ] && args+=(--extra-arg "$remote_name")
+    if [ "$use_remote" -eq 1 ]; then
+        if [ "$has_user_rc_extra" -eq 1 ]; then
+            if [ -n "$remote_name" ]; then
+                echo "Error: cannot combine --remote=<name> with an explicit --extra-arg --remote-control." >&2
+                exit 1
+            fi
+        else
+            args+=(--extra-arg --remote-control)
+            [ -n "$remote_name" ] && args+=(--extra-arg "$remote_name")
+        fi
     fi
 fi
 

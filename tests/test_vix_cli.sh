@@ -790,9 +790,11 @@ assert_line "$out" "ARGS=add --attach . -t last-off -c claude --auto-mode " "las
 out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --no-remote --remote last-on)"
 assert_line "$out" "ARGS=add --attach . -t last-on -c claude --auto-mode --extra-arg --remote-control " "last CLI flag --remote wins"
 
-# Caller env VIX_REMOTE_CONTROL=0 and tool-specific overrides win over config.env
+# Caller env VIX_REMOTE_CONTROL=0, empty VIX_REMOTE_CONTROL="", and tool-specific overrides win over config.env
 out="$(cd "$RC_PROJ" && VIX_REMOTE_CONTROL=0 "$VIX_BIN" agy env-off)"
 assert_line "$out" "ARGS=add --attach . -t env-off -c antigravity " "caller VIX_REMOTE_CONTROL=0 overrides config.env"
+out="$(cd "$RC_PROJ" && VIX_REMOTE_CONTROL="" "$VIX_BIN" agy env-empty)"
+assert_line "$out" "ARGS=add --attach . -t env-empty -c antigravity " "caller empty VIX_REMOTE_CONTROL overrides config.env"
 out="$(cd "$RC_PROJ" && VIX_AGY_REMOTE_CONTROL=0 "$VIX_BIN" agy tool-off)"
 assert_line "$out" "ARGS=add --attach . -t tool-off -c antigravity " "VIX_AGY_REMOTE_CONTROL=0 overrides VIX_REMOTE_CONTROL=1"
 out="$(cd "$RC_PROJ" && VIX_REMOTE_CONTROL=0 VIX_CLAUDE_REMOTE_CONTROL=1 "$VIX_BIN" claude tool-on)"
@@ -812,29 +814,34 @@ assert_line "$out" "ARGS=add --attach . -t explicit-work-agy -c antigravity\\ --
 # 17e. Deduplication, custom -c/--cmd handling, and fail-closed validation
 out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --remote --extra-arg --remote-control dedup-rc)"
 assert_line "$out" "ARGS=add --attach . -t dedup-rc -c claude --auto-mode --extra-arg --remote-control " "must not duplicate user-supplied --extra-arg --remote-control"
+out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --remote --extra-arg=--remote-control dedup-rc-eq)"
+assert_line "$out" "ARGS=add --attach . -t dedup-rc-eq -c claude --auto-mode --extra-arg=--remote-control " "must not duplicate user-supplied --extra-arg=--remote-control"
 out="$(cd "$RC_PROJ" && "$VIX_BIN" agy -c custom-agy custom-cmd-cfg)"
 assert_line "$out" "ARGS=add --attach . -t custom-cmd-cfg -c antigravity -c custom-agy " "VIX_REMOTE_CONTROL=1 skips auto-injection when user passes custom -c"
-out="$(cd "$RC_PROJ" && "$VIX_BIN" codex --remote ws://127.0.0.1:9000)"
-assert_line "$out" "ARGS=add --attach . -c codex --remote ws://127.0.0.1:9000 " "vix codex must pass --remote <ADDR> through untouched"
 
-for bad_cmd in \
-    "codex --remote-control" \
-    "codex --remote-control=foo" \
-    "agy --remote=named" \
-    "agy --remote-control=named" \
-    "agy --remote -c custom" \
-    "claude --remote --cmd custom" \
-    "claude --remote=" \
-    "claude --remote-control=" \
-    "claude --remote=-badname"; do
-    # shellcheck disable=SC2086
-    if out="$(cd "$RC_PROJ" && "$VIX_BIN" $bad_cmd 2>&1)"; then
-        fail "vix $bad_cmd must fail closed: $out"
+assert_rc_fail() {
+    local want="$1"
+    shift
+    local err_out=""
+    if err_out="$(cd "$RC_PROJ" && "$VIX_BIN" "$@" 2>&1)"; then
+        fail "vix $* must fail closed: $err_out"
     fi
-done
-if out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --remote=$'bad\nname' 2>&1)"; then
-    fail "vix claude --remote with control char must fail closed: $out"
-fi
+    grep -qF -- "$want" <<<"$err_out" || fail "vix $* error mismatch (want '$want', got: $err_out)"
+}
+assert_rc_fail "only supported for claude and agy" codex --remote-control
+assert_rc_fail "only supported for claude and agy" codex --remote-control=foo
+assert_rc_fail "only supported for claude and agy" codex --remote ws://127.0.0.1:9000
+assert_rc_fail "only supported for claude and agy" codex --remote=ws://127.0.0.1:9000
+assert_rc_fail "does not take a name argument" agy --remote=named
+assert_rc_fail "does not take a name argument" agy --remote-control=named
+assert_rc_fail "cannot combine --remote-control with -c/--cmd" agy --remote -c custom
+assert_rc_fail "cannot combine --remote-control with -c/--cmd" claude --remote --cmd custom
+assert_rc_fail "cannot combine --remote=<name> with an explicit --extra-arg --remote-control" claude --remote=myname --extra-arg --remote-control
+assert_rc_fail "invalid remote-control session name" claude --remote=
+assert_rc_fail "invalid remote-control session name" claude --remote-control=
+assert_rc_fail "invalid remote-control session name" claude --remote=-badname
+assert_rc_fail "invalid remote-control session name" claude --remote=$'bad\nname'
 if out="$(cd "$RC_PROJ" && VIX_REMOTE_CONTROL=bogus "$VIX_BIN" agy bad-env 2>&1)"; then
     fail "invalid VIX_REMOTE_CONTROL value must fail closed: $out"
 fi
+grep -qF "invalid boolean value 'bogus' for VIX_REMOTE_CONTROL" <<<"$out" || fail "bad VIX_REMOTE_CONTROL error mismatch: $out"
