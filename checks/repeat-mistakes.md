@@ -21,3 +21,4 @@
 | Incident | Failure Class | Guard / Mitigation |
 | --- | --- | --- |
 | No-`flock` lock fallback races (PR #14) | Stale-lock ABA deletion or non-atomic external `mkdir` lock fallback (e.g. Ubuntu 26.04 `uutils` `mkdir`) allowing concurrent writers to interleave | Use shell-builtin `(umask 077; set -C; ...)` noclobber PID locks with ABA PID re-check, covered by concurrency and ABA tests in `tests/test_plan_and_review.sh` and `tests/test_memory.sh` (promote to `checks/rules/` if seen again) |
+| `tool-guard.sh` exited on `VIX_SKIP_HOOKS=1` before reading stdin (CI flake on main after PR #22) | Stdin-fed hooks exiting early make the writer hit EPIPE / SIGPIPE, which fails pipelines under `pipefail` intermittently | Drain stdin first; deterministic slow-writer test in `tests/test_hooks.sh` (promote to `checks/rules/` if seen again) |
