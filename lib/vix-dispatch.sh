@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch one worktree-isolated worker for the /vix workflow, with the profile guardrail,
+# Launch one worktree-isolated worker for the /vix-workflow skill, with the profile guardrail,
 # parent linking and worker contract enforced here instead of left to the prompt.
 set -euo pipefail
 
@@ -9,7 +9,7 @@ SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/vix-common.sh"
 VIX="${VIX_BIN:-$SCRIPT_DIR/../bin/vix}"
 PLAN="$SCRIPT_DIR/vix-plan.sh"
-CONTRACT='You are a dispatched worker; do not run /vix or spawn sub-workers. Follow strict TDD (Red -> Green -> Refactor) and return an Empirical Proof Block.'
+CONTRACT='You are a dispatched worker; do not run /vix-workflow or /vixify or spawn sub-workers. Follow strict TDD (Red -> Green -> Refactor) and return an Empirical Proof Block.'
 
 vix_load_config
 

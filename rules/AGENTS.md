@@ -1,10 +1,10 @@
 # Global Agent Rules (`vix`)
 
-Shared rules linked across Claude Code (`CLAUDE.md`), Antigravity (`GEMINI.md`), and Codex (`AGENTS.md`). Keep this file concise; detailed orchestration lives in skills (`/vix`, `/vix-verify`, `/fleet-dispatch`).
+Shared rules linked across Claude Code (`CLAUDE.md`), Antigravity (`GEMINI.md`), and Codex (`AGENTS.md`). Keep this file concise; detailed orchestration lives in skills (`/vix-workflow`, `/vix-verify`, `/fleet-dispatch`).
 
 ## 1. Verification-First Engineering
 
-- **Default `/vix` workflow:** On any non-trivial feature, refactor, or bugfix, follow the `/vix` skill automatically unless you are already a dispatched worker or verifier (no need for the user to type `/vix`): stay single-agent on small/coupled edits, or dispatch worktree-isolated workers (`vix <tool> --bg --parent <id> -w <branch> -b ...`) / remote shards (`fleet-dispatch`) when work splits cleanly into independent pieces, always gated by TDD, Empirical Proof, and `/vix-verify`.
+- **Default `/vix-workflow`:** On any non-trivial feature, refactor, or bugfix, follow the `/vix-workflow` skill automatically unless you are already a dispatched worker or verifier (no need for the user to type it): stay single-agent on small/coupled edits, or dispatch worktree-isolated workers (`vix <tool> --bg --parent <id> -w <branch> -b ...`) / remote shards (`fleet-dispatch`) when work splits cleanly into independent pieces, always gated by TDD, Empirical Proof, and `/vix-verify`.
 - **Strict TDD:** For any code change or bugfix, write or update a failing test first, run it to observe the failure (**Red**), write the minimum implementation to make it pass (**Green**), then refactor only while green.
 - **Empirical proof required:** Never claim work is done based on compilation, mocks alone, or reading code. Include an **Empirical Proof Block** with the exact verification commands run, observed output/behavior, and anything NOT verified.
 - **Independent verification (`/vix-verify`):** Non-trivial changes must be reviewed by a separate read-only agent (preferably cross-model / cross-subscription) before merging. Do not mark work complete until blockers are resolved and verification passes.

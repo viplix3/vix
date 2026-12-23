@@ -1,15 +1,15 @@
 ---
-name: vix
+name: vix-workflow
 description: >-
   Orchestrate multi-agent, cross-subscription, and multi-PC engineering tasks
   with strict TDD, worktree isolation, empirical proof blocks, independent
   cross-model verification (/vix-verify), and Strike-2 deterministic checks.
   Use automatically on non-trivial features, refactors, or bugfixes (per
   rules/AGENTS.md) unless you are already a dispatched worker or verifier, or
-  whenever the user invokes /vix.
+  whenever the user invokes /vix-workflow.
 ---
 
-# `vix` Orchestrator
+# `vix-workflow` Orchestrator
 
 Coordinate work deterministically with `vix plan`, `vix dispatch`, `vix review`, and `vix fleet` so guardrails, parent nesting, TDD contracts, and cross-model verification are enforced in code instead of prose.
 

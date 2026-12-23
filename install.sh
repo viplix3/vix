@@ -203,6 +203,13 @@ for skill_dir in "$REPO_DIR/skills/shared/"*; do
     link_item "$skill_dir" "$WORK_CONFIG_DIR/skills/$name"
     link_item "$skill_dir" "$HOME/.agents/skills/$name"
 done
+# The `vix` skill was renamed to vix-workflow (vix is the CLI only): drop only our own stale links.
+for d in "$HOME/.gemini/config/skills" "$HOME/.claude/skills" "$WORK_CONFIG_DIR/skills" "$HOME/.agents/skills"; do
+    if [ -L "$d/vix" ] && [ "$(readlink "$d/vix")" = "$REPO_DIR/skills/shared/vix" ]; then
+        rm -f "$d/vix"
+        echo "  removed stale $d/vix"
+    fi
+done
 
 echo "==> Migrating machine-local config to $CONFIG_DIR"
 mkdir -p "$CONFIG_DIR"
