@@ -1,32 +1,3 @@
-## [0.2.0] - 2026-12-23
-
-### Bug Fixes
-
-- *(install)* Link shared skills into ~/.agents/skills for Codex
-- *(checks)* Preserve NUL filename boundaries in 04-no-em-dash.sh
-- *(checks)* Detect late-NUL binary files before reporting hits
-- *(cli)* Harden TOML slot detection, flock writes, and account tests
-- Address all 22 Copilot review findings from PRs [#10](https://github.com/viplix3/vix/pull/10)-#13 ([#14](https://github.com/viplix3/vix/pull/14))
-
-### CI/CD
-
-- *(release)* Require green CI on main before preparing releases
-
-### Features
-
-- *(rules)* Enable /vix workflow by default on non-trivial tasks
-- *(vix)* Nest spawned agent-deck workers under parent session via --parent
-- *(rules)* Forbid em-dashes and clarify Strike-2 repo scope
-- *(checks)* Enforce no-em-dash rule with 04-no-em-dash.sh and TDD tests
-- *(cli)* Add vix account add and ls to manage agent-deck profile slots
-- *(cli)* Add deterministic vix plan, review, dispatch, fleet, and update commands ([#10](https://github.com/viplix3/vix/pull/10))
-- *(hooks)* Add deterministic git and tool guardrail hooks with vix hooks CLI ([#11](https://github.com/viplix3/vix/pull/11))
-- *(memory)* Add pure P2P cross-PC 2-tier memory store and Tailscale mesh sync ([#12](https://github.com/viplix3/vix/pull/12))
-- *(hub)* Enable web remote_control and add --binary / --update-binary deploy options ([#13](https://github.com/viplix3/vix/pull/13))
-
-### Refactoring
-
-- *(vix)* Remove legacy VIX_WORK_DIR and VIX_WORK_ACCOUNT support
 ## [0.1.0] - 2026-12-22
 
 ### Bug Fixes
