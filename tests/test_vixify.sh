@@ -83,3 +83,15 @@ VIX_VIXIFY_DELAY=x run_cd
 has "$OUT" "invalid" "invalid delay message"
 RC=0; OUT="$(PATH="$STUBS:$BASE" "$CD" --wait 0 < /dev/null 2>&1)" || RC=$?
 [ "$RC" -eq 2 ] || fail "empty prompt must exit 2 (got $RC)"
+
+# 7. SKILL.md contract: user-invoked only, heredoc-safe helper call, hands off to the renamed skills
+SKILL="$REPO_DIR/skills/shared/vixify/SKILL.md"
+[ -f "$SKILL" ] || fail "skills/shared/vixify/SKILL.md must exist"
+body="$(cat "$SKILL")"
+fm="$(awk 'NR==1 && /^---$/ {f=1; next} f && /^---$/ {exit} f' "$SKILL")"
+grep -qx 'name: vixify' <<<"$fm" || fail "frontmatter must have name: vixify"
+grep -qx 'disable-model-invocation: true' <<<"$fm" || fail "/vixify must be user-invoked only"
+for want in "countdown.sh" "<<'VIXIFY_EOF'" "/vix-workflow" "/vix-verify" "fleet-dispatch" "--wait"; do
+    has "$body" "$want" "SKILL.md must mention $want"
+done
+if grep -qE '`/vix`' "$SKILL"; then fail "SKILL.md must not refer to a /vix skill (vix is the CLI only)"; fi
