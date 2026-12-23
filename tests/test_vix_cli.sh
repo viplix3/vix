@@ -10,6 +10,7 @@ unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
       AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
       CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR \
+      ANTIGRAVITY_DATA_DIR CODEX_HOME VIX_ALLOW_DEFAULT_TOOLS VIX_AGY_WORK_DATA_DIR \
       VIX_MEMORY_DIR VIX_MEMORY_AUTO_INJECT XDG_STATE_HOME \
       VIX_REMOTE_CONTROL VIX_AGY_REMOTE_CONTROL VIX_CLAUDE_REMOTE_CONTROL
 
@@ -36,6 +37,8 @@ if [ -n "${FAKE_SESSIONS:-}" ] && [ "$*" = "list --json" ]; then
 fi
 printf 'ENV_CLAUDE_CONFIG_DIR=%s\n' "${CLAUDE_CONFIG_DIR-<unset>}"
 printf 'ENV_CLAUDE_SECURESTORAGE_CONFIG_DIR=%s\n' "${CLAUDE_SECURESTORAGE_CONFIG_DIR-<unset>}"
+printf 'ENV_ANTIGRAVITY_DATA_DIR=%s\n' "${ANTIGRAVITY_DATA_DIR-<unset>}"
+printf 'ENV_CODEX_HOME=%s\n' "${CODEX_HOME-<unset>}"
 printf 'ARGS='
 printf '%q ' "$@"
 printf '\n'
@@ -136,7 +139,7 @@ for flag in "-p alt" "--profile alt" "-p=alt" "--profile=alt" "--account alt" "-
     assert_line "$out" "ARGS=add --attach . -t t -c claude --auto-mode --account alt -g ml " "vix claude $flag"
     assert_env_cleared "$out" "vix claude $flag"
 done
-out="$("$VIX_BIN" agy --parent abc t)"
+out="$(cd "$HOME/personal/proj" && "$VIX_BIN" agy --parent abc t)"
 assert_line "$out" "ARGS=add --attach . -t t -c antigravity --parent abc " "--parent still passes through"
 out="$("$VIX_BIN" claude --bg -p alt --trust-folder --parent abc -w feat/slice -b -t vix-slice -m task)"
 assert_line "$out" "ARGS=launch . -c claude --auto-mode --account alt --trust-folder --parent abc -w feat/slice -b -t vix-slice -m task " "vix claude --bg forwards --parent and worktree flags"
@@ -177,7 +180,7 @@ for word in ls list attach rm remove; do
     if out="$("$VIX_BIN" claude -p alt "$word" 2>&1)"; then fail "vix claude -p alt $word must not start a session: $out"; fi
     case "$out" in *"must come right after"*) ;; *) fail "vix claude -p alt $word message: $out" ;; esac
 done
-assert_line "$("$VIX_BIN" agy -t ls)" "ARGS=add --attach . -c antigravity -t ls " "explicit -t ls"
+assert_line "$(cd "$HOME/personal/proj" && "$VIX_BIN" agy -t ls)" "ARGS=add --attach . -c antigravity -t ls " "explicit -t ls"
 
 # 6g. Help is generic; work/personal are no longer launcher subcommands
 for h in -h --help help; do
@@ -250,6 +253,15 @@ printf 'HUB_SSH=hubuser@hub-saved.tailnet.ts.net\n' > "$XDG_CONFIG_HOME/vix/hub.
 out="$(EXPECT_SSH_TARGET="hubuser@hub-saved.tailnet.ts.net" "$VIX_BIN" hub-token)"
 grep -qxF "URL:   https://hub-saved.tailnet.ts.net/" <<<"$out" || fail "vix hub-token URL mismatch: $out"
 grep -qxF "Token: hub-tok-xyz" <<<"$out" || fail "vix hub-token value mismatch: $out"
+
+# Caller HUB_SSH env var must beat hub.env, and hub.env must beat config.env (matching vix fleet precedence)
+cp "$XDG_CONFIG_HOME/vix/config.env" "$TMP/config.env.bak"
+printf 'HUB_SSH=cfguser@hub-cfg.tailnet.ts.net\n' >> "$XDG_CONFIG_HOME/vix/config.env"
+out="$(EXPECT_SSH_TARGET="hubuser@hub-saved.tailnet.ts.net" "$VIX_BIN" hub-token)"
+grep -qxF "URL:   https://hub-saved.tailnet.ts.net/" <<<"$out" || fail "vix hub-token hub.env must beat config.env: $out"
+out="$(HUB_SSH="envuser@hub-env.tailnet.ts.net" EXPECT_SSH_TARGET="envuser@hub-env.tailnet.ts.net" "$VIX_BIN" hub-token)"
+grep -qxF "URL:   https://hub-env.tailnet.ts.net/" <<<"$out" || fail "vix hub-token caller HUB_SSH env must beat hub.env: $out"
+mv "$TMP/config.env.bak" "$XDG_CONFIG_HOME/vix/config.env"
 
 # Propagates SSH failure cleanly
 if SSH_FAIL=1 "$VIX_BIN" hub-token >/dev/null 2>&1; then
@@ -726,9 +738,9 @@ team_proj_md="$XDG_STATE_HOME/vix/memory/team/${team_proj_slug}/PROJECT.md"
 got="$(cd "$TMP/outside-auto-wt" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" claude --bg wt-task)"
 assert_line "$got" "ARGS=launch . -t wt-task -c claude --account team --auto-mode --instructions-file ${team_proj_md} " \
     "external worktree of AUTO_DIR repo must route Claude to --account team and inject team memory"
-got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg agy-work)"
+got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg --allow-default agy-work)"
 assert_line "$got" "ARGS=launch . -t agy-work -c antigravity " \
-    "unrouted vix agy inside AUTO_DIR must not inject team memory without explicit -p"
+    "vix agy --allow-default inside AUTO_DIR must not inject team memory or forward --allow-default"
 got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg -p team agy-work)"
 assert_line "$got" "ARGS=launch . -t agy-work -c antigravity --account team --instructions-file ${team_proj_md} " \
     "explicit vix agy -p team inside AUTO_DIR must inject team memory"
@@ -812,14 +824,14 @@ out="$(cd "$HOME/auto/repo" && "$VIX_BIN" claude -p personal work-personal-no-au
 assert_line "$out" "ARGS=add --attach . -t work-personal-no-auto-rc -c claude --auto-mode --account personal " "vix claude -p personal inside AUTO_DIR must NOT auto-enable remote-control"
 out="$(cd "$HOME/auto/repo" && "$VIX_BIN" claude -p personal --remote work-personal-explicit-rc)"
 assert_line "$out" "ARGS=add --attach . -t work-personal-explicit-rc -c claude --auto-mode --extra-arg --remote-control --account personal " "explicit --remote with -p personal inside AUTO_DIR is honored"
-out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy unrouted-work-agy)"
-assert_line "$out" "ARGS=add --attach . -t unrouted-work-agy -c antigravity " "unrouted vix agy inside AUTO_DIR must not auto-enable remote-control from config"
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --allow-default unrouted-work-agy)"
+assert_line "$out" "ARGS=add --attach . -t unrouted-work-agy -c antigravity " "vix agy --allow-default inside AUTO_DIR must not auto-enable remote-control from config"
 out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy -p personal other-prof-work-agy)"
 assert_line "$out" "ARGS=add --attach . -t other-prof-work-agy -c antigravity --account personal " "vix agy -p personal inside AUTO_DIR must not auto-enable remote-control"
 out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy -p team routed-work-agy)"
 assert_line "$out" "ARGS=add --attach . -t routed-work-agy -c antigravity\\ --remote-control --account team " "routed vix agy -p team inside AUTO_DIR auto-enables remote-control"
-out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --remote explicit-work-agy)"
-assert_line "$out" "ARGS=add --attach . -t explicit-work-agy -c antigravity\\ --remote-control " "explicit vix agy --remote inside AUTO_DIR is honored"
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --allow-default --remote explicit-work-agy)"
+assert_line "$out" "ARGS=add --attach . -t explicit-work-agy -c antigravity\\ --remote-control " "explicit vix agy --allow-default --remote inside AUTO_DIR is honored"
 
 # 17e. Deduplication, custom -c/--cmd handling, and fail-closed validation
 out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --remote --extra-arg --remote-control dedup-rc)"
@@ -858,3 +870,66 @@ if out="$(cd "$RC_PROJ" && VIX_REMOTE_CONTROL=bogus "$VIX_BIN" agy bad-env 2>&1)
     fail "invalid VIX_REMOTE_CONTROL value must fail closed: $out"
 fi
 grep -qF "invalid boolean value 'bogus' for VIX_REMOTE_CONTROL" <<<"$out" || fail "bad VIX_REMOTE_CONTROL error mismatch: $out"
+
+# 18. All-tool work-profile guardrails (P0-1): auto-route when configured, fail closed otherwise
+rm -f "$AD_CFG"
+cat > "$XDG_CONFIG_HOME/vix/config.env" <<EOF
+VIX_AUTO_PROFILE_DIR="$HOME/auto"
+VIX_AUTO_PROFILE="team"
+VIX_REMOTE_CONTROL=1
+EOF
+
+# 18a. Inside AUTO_DIR (direct, symlink, external worktree) with no config.toml slot -> fail closed for agy & codex
+for d in "$HOME/auto/repo" "$HOME/personal/auto-link" "$TMP/outside-auto-wt"; do
+    for t in agy antigravity codex; do
+        if err_out="$(cd "$d" && "$VIX_BIN" "$t" fail-t 2>&1)"; then
+            fail "vix $t inside $d without profile slot must fail closed: $err_out"
+        fi
+        grep -qF "vix account add team" <<<"$err_out" || fail "missing actionable hint for vix $t: $err_out"
+        grep -qF -- "--allow-default" <<<"$err_out" || fail "missing --allow-default hint for vix $t: $err_out"
+    done
+done
+
+# 18b. Outside AUTO_DIR (including sibling dir), agy & codex work without config.toml and scrub inherited env
+for d in "$HOME/personal/proj" "$HOME/automatic"; do
+    out="$(cd "$d" && ANTIGRAVITY_DATA_DIR=/leak/agy "$VIX_BIN" agy --no-remote out-agy)"
+    assert_line "$out" "ENV_ANTIGRAVITY_DATA_DIR=<unset>" "vix agy outside AUTO_DIR must unset ANTIGRAVITY_DATA_DIR"
+    assert_line "$out" "ARGS=add --attach . -t out-agy -c antigravity " "vix agy outside AUTO_DIR"
+    out="$(cd "$d" && CODEX_HOME=/leak/codex "$VIX_BIN" codex out-codex)"
+    assert_line "$out" "ENV_CODEX_HOME=<unset>" "vix codex outside AUTO_DIR must unset CODEX_HOME"
+    assert_line "$out" "ARGS=add --attach . -t out-codex -c codex " "vix codex outside AUTO_DIR"
+done
+
+# 18c. Explicit --allow-default and VIX_ALLOW_DEFAULT_TOOLS opt-outs work cleanly (invalid env fails closed)
+out="$(cd "$HOME/auto/repo" && ANTIGRAVITY_DATA_DIR=/leak/agy "$VIX_BIN" agy --allow-default opt-agy)"
+assert_line "$out" "ENV_ANTIGRAVITY_DATA_DIR=<unset>" "vix agy --allow-default must scrub ANTIGRAVITY_DATA_DIR"
+assert_line "$out" "ARGS=add --attach . -t opt-agy -c antigravity " "vix agy --allow-default must not forward flag or auto-enable remote"
+out="$(cd "$HOME/auto/repo" && VIX_ALLOW_DEFAULT_TOOLS="agy,codex" "$VIX_BIN" agy env-opt-agy)"
+assert_line "$out" "ARGS=add --attach . -t env-opt-agy -c antigravity " "VIX_ALLOW_DEFAULT_TOOLS=agy permits default agy without auto remote"
+out="$(cd "$HOME/auto/repo" && VIX_ALLOW_DEFAULT_TOOLS="codex" CODEX_HOME=/leak/codex "$VIX_BIN" codex env-opt-codex)"
+assert_line "$out" "ENV_CODEX_HOME=<unset>" "vix codex with VIX_ALLOW_DEFAULT_TOOLS must scrub CODEX_HOME"
+assert_line "$out" "ARGS=add --attach . -t env-opt-codex -c codex " "VIX_ALLOW_DEFAULT_TOOLS=codex permits default codex"
+if err_out="$(cd "$HOME/auto/repo" && VIX_ALLOW_DEFAULT_TOOLS="bogus" "$VIX_BIN" agy bad-allow 2>&1)"; then
+    fail "invalid VIX_ALLOW_DEFAULT_TOOLS must fail closed: $err_out"
+fi
+
+# 18d. When [profiles.team.antigravity] and [profiles.team.codex] exist -> auto-route, scrub env, inject team memory, auto-enable remote for agy
+"$VIX_BIN" account add team agy codex >/dev/null
+out="$(cd "$WORK_MEM_REPO" && ANTIGRAVITY_DATA_DIR=/leak/agy "$VIX_BIN" agy auto-agy)"
+assert_line "$out" "ENV_ANTIGRAVITY_DATA_DIR=<unset>" "auto-routed vix agy must scrub ANTIGRAVITY_DATA_DIR"
+assert_line "$out" "ARGS=add --attach . -t auto-agy -c antigravity\\ --remote-control --account team --instructions-file ${team_proj_md} " \
+    "auto-routed vix agy inside AUTO_DIR must add --account team, auto remote-control, and team memory"
+out="$(cd "$WORK_MEM_REPO" && CODEX_HOME=/leak/codex "$VIX_BIN" codex --bg auto-codex)"
+assert_line "$out" "ENV_CODEX_HOME=<unset>" "auto-routed vix codex must scrub CODEX_HOME"
+assert_line "$out" "ARGS=launch . -t auto-codex -c codex --account team --instructions-file ${team_proj_md} " \
+    "auto-routed vix codex inside AUTO_DIR must add --account team and team memory"
+out="$(cd "$TMP/outside-auto-wt" && "$VIX_BIN" agy --bg wt-agy)"
+assert_line "$out" "ARGS=launch . -t wt-agy -c antigravity --account team --instructions-file ${team_proj_md} " \
+    "external worktree of AUTO_DIR repo must auto-route vix agy to --account team and team memory"
+
+# 18e. Malformed config.toml inside AUTO_DIR must fail closed (even with --allow-default)
+printf '[broken\n' > "$AD_CFG"
+if err_out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --allow-default broken-toml 2>&1)"; then
+    fail "malformed config.toml inside AUTO_DIR must fail closed: $err_out"
+fi
+rm -f "$AD_CFG"

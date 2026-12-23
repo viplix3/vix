@@ -25,9 +25,10 @@ Options:
   -t <title>             Session title
   -m <msg>               Task for the worker
   --message-file <file>  Read the task from a file
-  -p <profile>           Account profile (Claude in the auto-profile directory: defaults to its profile)
+  -p <profile>           Account profile (in $VIX_AUTO_PROFILE_DIR: auto-selects $VIX_AUTO_PROFILE if configured)
   -g <group>             Session group
-  --allow-personal       Permit `claude -p personal` inside the auto-profile directory
+  --allow-personal       Permit `-p personal` inside the auto-profile directory
+  --allow-default        Permit default login for agy/codex inside $VIX_AUTO_PROFILE_DIR when no slot is configured
   --no-parent            Do not nest the worker under the current session
   --step <id>            Track this vix-plan step
   --brief <text>         Brief recorded with --step
@@ -41,7 +42,7 @@ EOF
 die() { echo "Error: $*" >&2; exit 1; }
 
 tool="" branch="" title="" msg="" msg_file="" profile="" group="" brief="" step=""
-wait_done=0 poll=2 allow_personal=0 no_parent=0 dry_run=0
+wait_done=0 poll=2 allow_personal=0 allow_default=0 no_parent=0 dry_run=0
 
 case "${1:-}" in
     -h|--help) usage; exit 0 ;;
@@ -68,6 +69,7 @@ while [ "$#" -gt 0 ]; do
             ;;
         --wait) wait_done=1 ;;
         --allow-personal) allow_personal=1 ;;
+        --allow-default) allow_default=1 ;;
         --no-parent) no_parent=1 ;;
         --dry-run) dry_run=1 ;;
         -h|--help) usage; exit 0 ;;
@@ -100,17 +102,38 @@ case "$msg" in
     *) die "a non-empty message is required (-m <msg> or --message-file <file>)." ;;
 esac
 
-if [ "$tool" = claude ]; then
-    if vix_in_auto_dir "$AUTO_DIR"; then
-        auto="$(vix_resolved_auto_dir "$AUTO_DIR")"
-        if [ "$profile" = personal ] && [ "$allow_personal" -eq 0 ]; then
-            die "refusing the personal Claude profile inside $auto; use -p $AUTO_PROFILE, or --allow-personal to override."
+if vix_in_auto_dir "$AUTO_DIR"; then
+    auto="$(vix_resolved_auto_dir "$AUTO_DIR")"
+    if [ "$profile" = personal ] && [ "$allow_personal" -eq 0 ]; then
+        die "refusing the personal ${tool} profile inside $auto; use -p $AUTO_PROFILE, or --allow-personal to override."
+    fi
+    if [ -z "$profile" ]; then
+        if [ "$tool" = claude ]; then
+            profile="$AUTO_PROFILE"
+        else
+            norm_tool="$tool"
+            [ "$norm_tool" = agy ] && norm_tool="antigravity"
+            slot_rc=0
+            vix_profile_slot_dir "$AUTO_PROFILE" "$norm_tool" >/dev/null || slot_rc=$?
+            if [ "$slot_rc" -eq 0 ]; then
+                profile="$AUTO_PROFILE"
+            elif [ "$slot_rc" -eq 2 ]; then
+                die "cannot inspect [profiles.${AUTO_PROFILE}.${norm_tool}] in ${CFG_BASE}/agent-deck/config.toml (invalid or unsupported TOML)."
+            elif [ "$allow_default" -eq 0 ]; then
+                allow_rc=0
+                vix_tool_allows_default "$norm_tool" || allow_rc=$?
+                if [ "$allow_rc" -eq 2 ]; then
+                    exit 1
+                elif [ "$allow_rc" -ne 0 ]; then
+                    die "refusing default ${tool} profile inside $auto: [profiles.${AUTO_PROFILE}.${norm_tool}] is not configured (run 'vix account add ${AUTO_PROFILE} ${tool}', pass -p <profile>, or override with --allow-default / VIX_ALLOW_DEFAULT_TOOLS=${tool})."
+                fi
+            fi
         fi
-        profile="${profile:-$AUTO_PROFILE}"
     fi
 fi
 
 args=("$tool" --bg)
+[ "$allow_default" -eq 1 ] && args+=(--allow-default)
 [ -n "$profile" ] && args+=(-p "$profile")
 [ -n "$group" ] && args+=(-g "$group")
 if [ "$no_parent" -eq 1 ]; then

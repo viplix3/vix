@@ -8,6 +8,7 @@ REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # Isolate from caller environment overrides
 unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE VIX_BIN \
       AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
+      VIX_ALLOW_DEFAULT_TOOLS VIX_AGY_WORK_DATA_DIR \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
       AGENTDECK_INSTANCE_ID \
       GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
@@ -200,6 +201,50 @@ cd "$HOME/corp/repo"
 "$DISPATCH" claude -w b -t t -m hi >/dev/null
 has "$(cat "$LOG")" "<-p> <corp>" "config.env directory and profile"
 rm "$XDG_CONFIG_HOME/vix/config.env"
+
+# 5b. All-tool work-profile guardrails in vix-dispatch (agy, antigravity, codex)
+add_plan_stub
+cd "$HOME/dev/work/proj"
+for t in agy antigravity codex; do
+    : > "$LOG"
+    rejects "$t -p personal in work dir" "--allow-personal" "$DISPATCH" "$t" -w b -t t -m hi -p personal --step S1
+    [ ! -s "$LOG" ] || fail "$t -p personal block must not call vix or start plan step: $(cat "$LOG")"
+    rejects "unconfigured $t in work dir" "--allow-default" "$DISPATCH" "$t" -w b -t t -m hi --step S1
+    [ ! -s "$LOG" ] || fail "unconfigured $t block must not call vix or start plan step: $(cat "$LOG")"
+done
+# --allow-default and VIX_ALLOW_DEFAULT_TOOLS permit default login and forward --allow-default to vix
+: > "$LOG"
+"$DISPATCH" agy -w b -t t -m hi --allow-default >/dev/null
+has "$(cat "$LOG")" "VIX <agy> <--bg> <--allow-default>" "--allow-default must be forwarded to vix"
+lacks "$(cat "$LOG")" "<-p>" "--allow-default must not inject -p"
+: > "$LOG"
+VIX_ALLOW_DEFAULT_TOOLS=codex "$DISPATCH" codex -w b -t t -m hi >/dev/null
+has "$(cat "$LOG")" "VIX <codex> <--bg>" "VIX_ALLOW_DEFAULT_TOOLS=codex allows dispatch"
+lacks "$(cat "$LOG")" "<-p>" "VIX_ALLOW_DEFAULT_TOOLS must not inject -p"
+: > "$LOG"
+"$DISPATCH" agy -w b -t t -m hi -p personal --allow-personal >/dev/null
+has "$(cat "$LOG")" "<-p> <personal>" "--allow-personal override for agy"
+
+# When [profiles.work.<tool>] exists in config.toml -> auto-selects -p work
+mkdir -p "$XDG_CONFIG_HOME/agent-deck"
+cat > "$XDG_CONFIG_HOME/agent-deck/config.toml" <<'TOML'
+[profiles.work.antigravity]
+data_dir = "~/.gemini-work"
+
+[profiles.work.codex]
+config_dir = "~/.codex-work"
+TOML
+for t in agy antigravity codex; do
+    : > "$LOG"
+    "$DISPATCH" "$t" -w b -t t -m hi >/dev/null
+    has "$(cat "$LOG")" "<-p> <work>" "configured $t in work dir must auto-select -p work"
+done
+# Malformed config.toml fails closed before touching plan
+printf '[broken\n' > "$XDG_CONFIG_HOME/agent-deck/config.toml"
+: > "$LOG"
+rejects "malformed config.toml in dispatch" "config.toml" "$DISPATCH" agy -w b -t t -m hi --allow-default --step S1
+[ ! -s "$LOG" ] || fail "malformed config.toml must not launch or touch plan"
+rm -f "$XDG_CONFIG_HOME/agent-deck/config.toml" "$TMP/lib/vix-plan.sh"
 cd "$HOME/oss"
 
 # 6. --dry-run prints the command and launches nothing

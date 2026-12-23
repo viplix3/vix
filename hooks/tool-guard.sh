@@ -2,7 +2,8 @@
 # Claude Code PreToolUse hook for the Bash tool. Reads the tool call as JSON on
 # stdin; exit 2 blocks it and shows stderr to the agent. Blocks:
 #   1. `git push` naming main/master as a destination (VIX_ALLOW_MAIN_PUSH=1 allows)
-#   2. the personal Claude profile inside the auto-profile directory
+#   2. the personal profile (claude-personal, vix <tool> -p personal, or
+#      vix dispatch <tool> -p personal) inside the auto-profile directory
 #      (VIX_ALLOW_PERSONAL_IN_WORK=1 allows)
 #   3. `tmux kill-server` without an isolated non-default `-L`/`-S` socket
 #      (VIX_ALLOW_TMUX_KILL_SERVER=1 allows)
@@ -206,7 +207,7 @@ function check(words,   a, k, i, j, w, rest, remote, dest, has_s, sock_s, has_l,
         while (++i < k) if (a[i] ~ /^-[a-z]*c$/) { reparse(a[i + 1]); return }
     } else if (w == "claude-personal") {
         print "personal"
-    } else if (w == "vix" && a[i + 1] == "claude") {
+    } else if (w == "vix" && a[i + 1] ~ /^(claude|agy|antigravity|codex)$/) {
         for (i += 2; i <= k; i++) {
             if (a[i] ~ /^(-p|--profile|--account)=personal$/) {
                 print "personal"
@@ -214,6 +215,18 @@ function check(words,   a, k, i, j, w, rest, remote, dest, has_s, sock_s, has_l,
                 if (a[i + 1] == "personal") print "personal"
                 i++
             } else if (a[i] ~ /^(-t|--title|-g|--group|--parent|-w|--worktree|-c|--cmd|-m|--message|--message-file|--model|--effort|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--ssh|--extra-arg)$/) {
+                i++
+            }
+        }
+    } else if ((w == "vix" && a[i + 1] == "dispatch" && a[i + 2] ~ /^(claude|agy|antigravity|codex)$/) || (w == "vix-dispatch.sh" && a[i + 1] ~ /^(claude|agy|antigravity|codex)$/)) {
+        i += (w == "vix" ? 3 : 2)
+        for (; i <= k; i++) {
+            if (a[i] ~ /^(-p|--profile|--account)=personal$/) {
+                print "personal"
+            } else if (a[i] ~ /^(-p|--profile|--account)$/) {
+                if (a[i + 1] == "personal") print "personal"
+                i++
+            } else if (a[i] ~ /^(-w|-t|-m|--message-file|-g|--brief|--step|--poll)$/) {
                 i++
             }
         }
@@ -330,6 +343,6 @@ source "${_tg_hook_dir}/../lib/vix-common.sh"
 vix_load_config
 if vix_in_auto_dir "$AUTO_DIR"; then
     resolved_auto="$(vix_resolved_auto_dir "$AUTO_DIR")"
-    echo "Blocked by vix tool-guard: the personal Claude profile must not be used inside ${resolved_auto}. Use claude-work or 'vix claude' instead." >&2
+    echo "Blocked by vix tool-guard: the personal profile must not be used inside ${resolved_auto}. Use ${AUTO_PROFILE} (e.g. claude-work or 'vix <tool> -p ${AUTO_PROFILE}') instead." >&2
     exit 2
 fi

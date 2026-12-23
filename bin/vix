@@ -14,6 +14,7 @@ VIX_SELF_DIR="$(cd -P "$(dirname "$_vix_src")" && pwd)"
 # shellcheck source=../lib/vix-common.sh
 source "${VIX_SELF_DIR}/../lib/vix-common.sh"
 
+_vix_caller_hub_ssh="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:-}}}"
 vix_load_config
 
 usage() {
@@ -50,11 +51,13 @@ Options:
                                       (claude also accepts --remote=<name>)
       --no-remote, --no-remote-control  Disable native remote control for this session
       --no-memory                     Skip auto-injecting vix memory files
+      --allow-default                 Permit default login inside $VIX_AUTO_PROFILE_DIR when no profile slot is configured
   Other flags are forwarded to agent-deck.
 
 Settings (~/.config/vix/config.env):
-  VIX_AUTO_PROFILE_DIR       Directory where `vix claude` auto-selects a profile (default: ~/dev/work)
+  VIX_AUTO_PROFILE_DIR       Directory where tools auto-select $VIX_AUTO_PROFILE (default: ~/dev/work)
   VIX_AUTO_PROFILE           Profile selected there (default: work)
+  VIX_ALLOW_DEFAULT_TOOLS    Comma/space-separated tools (e.g. agy,codex) allowed to fall back to default login inside $VIX_AUTO_PROFILE_DIR
   VIX_REMOTE_CONTROL         Set to 1 to auto-enable native remote control on interactive agy/claude sessions
   VIX_AGY_REMOTE_CONTROL     Per-tool override (0 or 1) for `vix agy`
   VIX_CLAUDE_REMOTE_CONTROL  Per-tool override (0 or 1) for `vix claude`
@@ -676,7 +679,7 @@ EOF
             # shellcheck disable=SC1090,SC1091
             source "${CFG_BASE}/agent-ctl/hub.env"
         fi
-        hub_ssh="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:-}}}"
+        hub_ssh="${_vix_caller_hub_ssh:-${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:-}}}}"
         while [ "$#" -gt 0 ]; do
             case "$1" in
                 --hub) hub_ssh="${2:?--hub requires user@host}"; shift ;;
@@ -714,6 +717,7 @@ esac
 
 bg=0
 no_memory=0
+allow_default=0
 is_remote_ssh=0
 worktree_branch=""
 title=""
@@ -729,6 +733,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --bg) bg=1 ;;
         --no-memory) no_memory=1 ;;
+        --allow-default) allow_default=1 ;;
         --remote-control)
             if [ "$tool" = codex ]; then
                 echo "Error: --remote-control is only supported for claude and agy sessions." >&2
@@ -866,6 +871,39 @@ if vix_in_auto_dir "$AUTO_DIR"; then
     in_auto_dir=1
 fi
 
+auto_routed=0
+effective_profile=""
+if [ "$profile_set" -eq 1 ]; then
+    effective_profile="$profile_val"
+elif [ "$in_auto_dir" -eq 1 ]; then
+    if [ "$tool" = claude ]; then
+        auto_routed=1
+        effective_profile="$AUTO_PROFILE"
+    else
+        slot_rc=0
+        vix_profile_slot_dir "$AUTO_PROFILE" "$tool" >/dev/null || slot_rc=$?
+        if [ "$slot_rc" -eq 0 ]; then
+            auto_routed=1
+            effective_profile="$AUTO_PROFILE"
+        elif [ "$slot_rc" -eq 2 ]; then
+            echo "Error: cannot inspect [profiles.${AUTO_PROFILE}.${tool}] in ${CFG_BASE}/agent-deck/config.toml (invalid or unsupported TOML)." >&2
+            exit 1
+        elif [ "$allow_default" -eq 0 ]; then
+            allow_rc=0
+            vix_tool_allows_default "$tool" || allow_rc=$?
+            if [ "$allow_rc" -eq 2 ]; then
+                exit 1
+            elif [ "$allow_rc" -ne 0 ]; then
+                resolved_auto="$(vix_resolved_auto_dir "$AUTO_DIR")"
+                echo "Error: refusing default ${sub} login inside ${resolved_auto}: [profiles.${AUTO_PROFILE}.${tool}] is not configured in ${CFG_BASE}/agent-deck/config.toml." >&2
+                echo "Configure a slot with:   vix account add ${AUTO_PROFILE} ${sub}" >&2
+                echo "Or override explicitly:  -p <profile>, --allow-default, or VIX_ALLOW_DEFAULT_TOOLS=${sub}" >&2
+                exit 1
+            fi
+        fi
+    fi
+fi
+
 base_rc="$(parse_bool_env VIX_REMOTE_CONTROL "${VIX_REMOTE_CONTROL:-}")" || exit 1
 cfg_rc=0
 case "$tool" in
@@ -901,12 +939,8 @@ elif [ "$remote_cli" = "off" ]; then
 elif [ "$cfg_rc" -eq 1 ] && [ "$bg" -eq 0 ] && [ "$has_custom_cmd" -eq 0 ]; then
     # Outside AUTO_DIR, auto-enable for any profile. Inside AUTO_DIR, only
     # auto-enable when the effective profile is AUTO_PROFILE so a work-tree
-    # session is never silently bridged onto a personal or other account.
-    if [ "$in_auto_dir" -eq 0 ]; then
-        use_remote=1
-    elif [ "$tool" = claude ] && { [ "$profile_set" -eq 0 ] || [ "$profile_val" = "$AUTO_PROFILE" ]; }; then
-        use_remote=1
-    elif [ "$profile_set" -eq 1 ] && [ "$profile_val" = "$AUTO_PROFILE" ]; then
+    # session is never silently bridged onto a personal or default account.
+    if [ "$in_auto_dir" -eq 0 ] || [ "$effective_profile" = "$AUTO_PROFILE" ]; then
         use_remote=1
     fi
 fi
@@ -920,12 +954,18 @@ else
     args+=(-c "$tool")
 fi
 
+# Scrub inherited profile-dir env vars so they never override agent-deck's resolved profile.
+case "$tool" in
+    claude)      unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR ;;
+    antigravity) unset ANTIGRAVITY_DATA_DIR ;;
+    codex)       unset CODEX_HOME ;;
+esac
+
+if [ "$auto_routed" -eq 1 ]; then
+    args+=(--account "$AUTO_PROFILE")
+fi
+
 if [ "$tool" = claude ]; then
-    # An inherited config dir would override the profile agent-deck resolves.
-    unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
-    if [ "$profile_set" -eq 0 ] && [ "$in_auto_dir" -eq 1 ]; then
-        args+=(--account "$AUTO_PROFILE")
-    fi
     args+=(--auto-mode)
     if [ "$use_remote" -eq 1 ]; then
         if [ "$has_user_rc_extra" -eq 1 ]; then
@@ -942,14 +982,14 @@ fi
 
 [ "${#extra[@]}" -gt 0 ] && args+=("${extra[@]}")
 
-# Auto-inject 2-tier memory files unless disabled, remote (--ssh), or an unrouted non-Claude session inside AUTO_DIR.
+# Auto-inject 2-tier memory files unless disabled, remote (--ssh), or an unrouted (--allow-default) session inside AUTO_DIR.
 if [ "$no_memory" -eq 0 ] && [ "$is_remote_ssh" -eq 0 ] && [ "${VIX_MEMORY_AUTO_INJECT:-1}" != 0 ]; then
-    if [ "$tool" = claude ] || [ "$profile_set" -eq 1 ] || [ "$in_auto_dir" -eq 0 ]; then
+    if [ "$in_auto_dir" -eq 0 ] || [ -n "$effective_profile" ]; then
         self_dir="$(resolve_self_dir)"
         mem_helper="${self_dir}/../lib/vix-memory.sh"
         if [ -x "$mem_helper" ]; then
             mem_cmd=("$mem_helper" paths)
-            [ "$profile_set" -eq 1 ] && [ -n "$profile_val" ] && mem_cmd+=(-p "$profile_val")
+            [ -n "$effective_profile" ] && mem_cmd+=(-p "$effective_profile")
             [ -n "$worktree_branch" ] && mem_cmd+=(--branch "$worktree_branch")
             mem_paths="$("${mem_cmd[@]}" 2>/dev/null || true)"
             while IFS= read -r mpath; do

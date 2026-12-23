@@ -337,6 +337,15 @@ vix claude --account personal
 vix claude --account=personal
 vix claude -p "personal"
 vix claude -- -p personal
+vix agy -p personal
+vix agy --bg --profile personal task
+vix antigravity --account=personal task
+vix codex -p personal task
+vix dispatch claude -w feat/x -t w1 -m hi -p personal
+vix dispatch agy -w feat/x -t w1 -m hi -p personal
+vix dispatch antigravity -w feat/x -t w1 -m hi --profile=personal
+vix dispatch codex -w feat/x -t w1 -m hi -p personal
+/opt/vix/lib/vix-dispatch.sh agy -w feat/x -t w1 -m hi -p personal
 EOF
     blocked $'cat <<EOF\n$(claude-personal)\nEOF'
     blocked $'cat <<EOF\n$\\\n(claude-personal)\nEOF'
@@ -347,7 +356,11 @@ vix claude
 vix claude -m "use -p personal"
 vix claude -p work -m '--profile=personal'
 vix claude -p work -t --account=personal
-vix agy -p personal
+vix agy -p work
+vix agy -m "use -p personal"
+vix codex -p work
+vix dispatch agy -w feat/x -t w1 -m "use -p personal"
+vix dispatch codex -w feat/x -t w1 -m "do not use -p personal" -p work
 command -v claude-personal
 grep claude-personal README.md
 EOF

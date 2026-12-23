@@ -15,17 +15,22 @@ Usage: vix-review.sh [options]
 
   --by claude|agy   Verifier CLI (default: the opposite of the calling agent, else claude)
   --base <ref>      Compare against the merge base with <ref> (default: the main branch)
-  --work            Force the work Claude profile (automatic under $VIX_AUTO_PROFILE_DIR)
+  --work            Force work-profile isolation (automatic under $VIX_AUTO_PROFILE_DIR)
+  --allow-default   Allow agy default data dir in work repos when no work slot is configured
   --step <id>       Track the review as a vix-plan step
   --note <text>     Extra context for the verifier
   --dry-run         Print the resolved verifier without calling it
   -h, --help        Show this help
+
+Settings (~/.config/vix/config.env):
+  VIX_AGY_WORK_DATA_DIR    Override ANTIGRAVITY_DATA_DIR for work agy reviews
+  VIX_ALLOW_DEFAULT_TOOLS  Allow default login in work repos (e.g. agy)
 USAGE
 }
 
 die() { echo "Error: $*" >&2; exit 1; }
 
-by="" base="" step="" note="" work=0 dry_run=0
+by="" base="" step="" note="" work=0 allow_default=0 dry_run=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --by|--base|--step|--note)
@@ -39,6 +44,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --work) work=1 ;;
+        --allow-default) allow_default=1 ;;
         --dry-run) dry_run=1 ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1" ;;
@@ -80,6 +86,30 @@ case "$by" in
     agy)
         bin="${VIX_AGY_BIN:-agy}"
         flags=(--mode plan --output-format json)
+        # An inherited data dir could cross personal/work profile boundaries.
+        unset ANTIGRAVITY_DATA_DIR
+        if [ "$work" -eq 1 ]; then
+            if [ -n "${VIX_AGY_WORK_DATA_DIR:-}" ]; then
+                export ANTIGRAVITY_DATA_DIR
+                ANTIGRAVITY_DATA_DIR="$(vix_expand_tilde "$VIX_AGY_WORK_DATA_DIR")"
+            else
+                slot_rc=0
+                agy_work_dir="$(vix_profile_slot_dir "$AUTO_PROFILE" antigravity)" || slot_rc=$?
+                if [ "$slot_rc" -eq 0 ]; then
+                    export ANTIGRAVITY_DATA_DIR="$agy_work_dir"
+                elif [ "$slot_rc" -eq 2 ]; then
+                    die "cannot resolve [profiles.${AUTO_PROFILE}.antigravity].data_dir in ${CFG_BASE}/agent-deck/config.toml (invalid or unsupported TOML)"
+                elif [ "$allow_default" -eq 0 ]; then
+                    allow_rc=0
+                    vix_tool_allows_default agy || allow_rc=$?
+                    if [ "$allow_rc" -eq 2 ]; then
+                        exit 1
+                    elif [ "$allow_rc" -ne 0 ]; then
+                        die "refusing default agy profile for a work repo: neither VIX_AGY_WORK_DATA_DIR nor [profiles.${AUTO_PROFILE}.antigravity].data_dir is configured (run 'vix account add ${AUTO_PROFILE} agy', set VIX_AGY_WORK_DATA_DIR, or pass --allow-default / VIX_ALLOW_DEFAULT_TOOLS=agy)"
+                    fi
+                fi
+            fi
+        fi
         ;;
     *) die "--by must be claude or agy (got: $by)" ;;
 esac
@@ -110,6 +140,7 @@ fi
 if [ "$dry_run" -eq 1 ]; then
     echo "Verifier: ${by} (${bin})"
     echo "Flags: -p <prompt> ${flags[*]}"
+    if [ "$by" = agy ]; then echo "Data dir: ${ANTIGRAVITY_DATA_DIR:-default}"; fi
     if [ "$work" -eq 1 ]; then echo "Work repo: yes"; else echo "Work repo: no"; fi
     echo "Repo: ${root}"
     echo "Base: ${base:-none}${base_sha:+ (${base_sha})}"
