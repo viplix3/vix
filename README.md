@@ -53,7 +53,7 @@ VIX_AUTO_PROFILE_DIR="$HOME/dev/<dir>"   # default: ~/dev/work
 VIX_AUTO_PROFILE="<name>"                # default: work
 ```
 
-An explicit `-p` always wins; outside that directory `vix claude` uses your default Claude login.
+An explicit `-p` always wins; outside that directory `vix claude` uses your default Claude login. Non-empty environment variables override `~/.config/vix/config.env` consistently across all `vix` commands and hooks.
 
 #### Native remote sessions (Antigravity Web/Mobile & Claude Code app)
 

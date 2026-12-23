@@ -10,5 +10,6 @@ authorized_key.pub
 *credentials*
 *secret*
 !checks/rules/02-no-secrets.sh
+!checks/rules/05-single-secret-pattern.sh
 *.key
 *.pem

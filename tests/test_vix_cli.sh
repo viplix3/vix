@@ -508,15 +508,16 @@ git clone -q "$UPD_REMOTE" "$UPD_REPO"
 git -C "$UPD_REPO" config user.name t
 git -C "$UPD_REPO" config user.email t@example.com
 git -C "$UPD_REPO" checkout -q -b main
-mkdir -p "$UPD_REPO/bin"
+mkdir -p "$UPD_REPO/bin" "$UPD_REPO/lib"
 cp "$VIX_BIN" "$UPD_REPO/bin/vix"
+cp "$REPO_DIR/lib/vix-common.sh" "$UPD_REPO/lib/vix-common.sh"
 cat > "$UPD_REPO/install.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'INSTALL_ARGS=%s\n' "$*"
 EOF
 chmod +x "$UPD_REPO/bin/vix" "$UPD_REPO/install.sh"
-git -C "$UPD_REPO" add bin/vix install.sh
+git -C "$UPD_REPO" add bin/vix lib/vix-common.sh install.sh
 git -C "$UPD_REPO" commit -qm init
 git -C "$UPD_REPO" push -q -u origin main
 
@@ -599,8 +600,9 @@ fi
 
 # 14c. vix update on release install (no .git): passes --dir <repo_dir> to bootstrap.sh and fails on curl error
 REL_DIR="$TMP/custom-rel"
-mkdir -p "$REL_DIR/bin"
+mkdir -p "$REL_DIR/bin" "$REL_DIR/lib"
 cp "$VIX_BIN" "$REL_DIR/bin/vix"
+cp "$REPO_DIR/lib/vix-common.sh" "$REL_DIR/lib/vix-common.sh"
 chmod +x "$REL_DIR/bin/vix"
 cat > "$STUB_BIN/curl" <<'EOF'
 #!/usr/bin/env bash

@@ -6,7 +6,7 @@ set -euo pipefail
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'chmod -R u+rwx "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 fail() { echo "ASSERT FAILED: $*" >&2; exit 1; }
 
@@ -70,6 +70,23 @@ printf 'token=%s%s\n' "ghp_" "1234567890abcdef1234567890abcdef1234" > "$BAD_TOK/
 if "$RULE_SECRETS" "$BAD_TOK" >/dev/null 2>&1; then
     fail "02-no-secrets.sh failed to catch GitHub token"
 fi
+
+# Unified secret patterns: Tailscale, Google API, GitLab, OpenAI project, Slack
+for pair in \
+    "tskey-|auth-1234567890abcdef" \
+    "AIza|SyDummyApiKey1234567890123456789012" \
+    "glpat-|1234567890abcdef1234" \
+    "sk-proj-|1234567890abcdef1234567890" \
+    "xoxb-|1234567890-abcdefghij"; do
+    pfx="${pair%%|*}"
+    rest="${pair#*|}"
+    d="$TMP/bad-${pfx%-}"
+    mkdir -p "$d"
+    printf 'leak=%s%s\n' "$pfx" "$rest" > "$d/leak.txt"
+    if "$RULE_SECRETS" "$d" >/dev/null 2>&1; then
+        fail "02-no-secrets.sh failed to catch ${pfx}* secret"
+    fi
+done
 
 GOOD_SEC="$TMP/good-sec"
 mkdir -p "$GOOD_SEC"
@@ -312,4 +329,59 @@ if then fi
 EOF
 if "$HARNESS_FIX/checks/run.sh" --fast >/dev/null 2>&1; then
     fail "checks/run.sh failed to catch syntax error in extensionless hooks/pre-commit"
+fi
+
+# 7. 05-single-secret-pattern.sh rejects duplicate secret regexes outside lib/vix-common.sh
+RULE_SINGLE_SEC="$REPO_DIR/checks/rules/05-single-secret-pattern.sh"
+[ -x "$RULE_SINGLE_SEC" ] || fail "missing executable $RULE_SINGLE_SEC"
+
+GOOD_SS="$TMP/good-single-sec"
+mkdir -p "$GOOD_SS/lib" "$GOOD_SS/hooks" "$GOOD_SS/tests"
+cat > "$GOOD_SS/lib/vix-common.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+VIX_SECRET_PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}'
+EOF
+cat > "$GOOD_SS/hooks/pre-commit" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "uses VIX_SECRET_PATTERN"
+EOF
+cat > "$GOOD_SS/tests/fixture.sh" <<'EOF'
+#!/usr/bin/env bash
+# tests may reference pattern fragments freely
+PATTERN='gh[pousr]_[A-Za-z0-9]{20,}'
+EOF
+"$RULE_SINGLE_SEC" "$GOOD_SS" >/dev/null || fail "05-single-secret-pattern.sh rejected clean fixture"
+
+# Plain prose mentioning a private key header must NOT trigger rule 05 false positive
+printf 'Never commit a %s%s header.\n' 'BEGIN ' 'PRIVATE KEY' > "$GOOD_SS/README.md"
+"$RULE_SINGLE_SEC" "$GOOD_SS" >/dev/null || fail "05-single-secret-pattern.sh false-positived on plain prose"
+
+for frag in \
+    'BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}' \
+    'AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{16,}' \
+    'sk-(ant|proj)-[A-Za-z0-9_-]{20,}' \
+    'AIza[0-9A-Za-z_-]{35}'; do
+    BAD_SS="$TMP/bad-single-sec"
+    rm -rf "$BAD_SS"
+    cp -R "$GOOD_SS" "$BAD_SS"
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nSECRET_PATTERN='\''%s'\''\n' "$frag" > "$BAD_SS/hooks/pre-commit"
+    if "$RULE_SINGLE_SEC" "$BAD_SS" >/dev/null 2>&1; then
+        fail "05-single-secret-pattern.sh failed to catch duplicate secret fragment: $frag"
+    fi
+done
+
+# Unreadable subdirectory must fail closed (never silently pass when find errors)
+if [ "$(id -u)" -ne 0 ]; then
+    UNREAD_SS="$TMP/unread-single-sec"
+    cp -R "$GOOD_SS" "$UNREAD_SS"
+    mkdir -p "$UNREAD_SS/locked"
+    printf 'clean\n' > "$UNREAD_SS/locked/file.txt"
+    chmod 000 "$UNREAD_SS/locked"
+    if "$RULE_SINGLE_SEC" "$UNREAD_SS" >/dev/null 2>&1; then
+        chmod 700 "$UNREAD_SS/locked"
+        fail "05-single-secret-pattern.sh failed open on unreadable directory"
+    fi
+    chmod 700 "$UNREAD_SS/locked"
 fi
