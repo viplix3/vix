@@ -8,6 +8,12 @@ _ENV_VIX_MEM_PROFILES="${VIX_MEMORY_SYNC_PROFILES:-}"
 _ENV_VIX_MEM_DIR="${VIX_MEMORY_DIR:-}"
 _ENV_VIX_MEM_PEERS="${VIX_MEMORY_PEERS:-}"
 _ENV_VIX_HOST_ID="${VIX_HOST_ID:-}"
+_HAS_ENV_VIX_RC="${VIX_REMOTE_CONTROL+1}"
+_ENV_VIX_RC="${VIX_REMOTE_CONTROL:-}"
+_HAS_ENV_VIX_AGY_RC="${VIX_AGY_REMOTE_CONTROL+1}"
+_ENV_VIX_AGY_RC="${VIX_AGY_REMOTE_CONTROL:-}"
+_HAS_ENV_VIX_CLAUDE_RC="${VIX_CLAUDE_REMOTE_CONTROL+1}"
+_ENV_VIX_CLAUDE_RC="${VIX_CLAUDE_REMOTE_CONTROL:-}"
 # shellcheck disable=SC1090,SC1091
 [ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
 # shellcheck disable=SC1090,SC1091
@@ -16,6 +22,9 @@ _ENV_VIX_HOST_ID="${VIX_HOST_ID:-}"
 [ -n "$_ENV_VIX_MEM_DIR" ] && VIX_MEMORY_DIR="$_ENV_VIX_MEM_DIR"
 [ -n "$_ENV_VIX_MEM_PEERS" ] && VIX_MEMORY_PEERS="$_ENV_VIX_MEM_PEERS"
 [ -n "$_ENV_VIX_HOST_ID" ] && VIX_HOST_ID="$_ENV_VIX_HOST_ID"
+[ -n "$_HAS_ENV_VIX_RC" ] && VIX_REMOTE_CONTROL="$_ENV_VIX_RC"
+[ -n "$_HAS_ENV_VIX_AGY_RC" ] && VIX_AGY_REMOTE_CONTROL="$_ENV_VIX_AGY_RC"
+[ -n "$_HAS_ENV_VIX_CLAUDE_RC" ] && VIX_CLAUDE_REMOTE_CONTROL="$_ENV_VIX_CLAUDE_RC"
 
 # AGENT_CTL_WORK_* are the legacy names from pre-rename agent-ctl/config.env.
 AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
@@ -51,13 +60,46 @@ Options:
   -g, --group <group>                 Session group
       --parent <id>                   Parent session
       --bg                            Start without attaching
+      --remote, --remote-control      Expose agy or claude session in its native web/mobile app
+                                      (claude also accepts --remote=<name>)
+      --no-remote, --no-remote-control  Disable native remote control for this session
       --no-memory                     Skip auto-injecting vix memory files
   Other flags are forwarded to agent-deck.
 
 Settings (~/.config/vix/config.env):
-  VIX_AUTO_PROFILE_DIR  Directory where `vix claude` auto-selects a profile (default: ~/dev/work)
-  VIX_AUTO_PROFILE      Profile selected there (default: work)
+  VIX_AUTO_PROFILE_DIR       Directory where `vix claude` auto-selects a profile (default: ~/dev/work)
+  VIX_AUTO_PROFILE           Profile selected there (default: work)
+  VIX_REMOTE_CONTROL         Set to 1 to auto-enable native remote control on interactive agy/claude sessions
+  VIX_AGY_REMOTE_CONTROL     Per-tool override (0 or 1) for `vix agy`
+  VIX_CLAUDE_REMOTE_CONTROL  Per-tool override (0 or 1) for `vix claude`
 EOF
+}
+
+parse_bool_env() {
+    local name="$1" val="$2"
+    case "$val" in
+        ""|0|[fF][aA][lL][sS][eE]|[nN][oO]|[oO][fF][fF]) printf '0' ;;
+        1|[tT][rR][uU][eE]|[yY][eE][sS]|[oO][nN]) printf '1' ;;
+        *)
+            echo "Error: invalid boolean value '${val}' for ${name} (expected 0 or 1)." >&2
+            return 1
+            ;;
+    esac
+}
+
+validate_remote_name() {
+    local name="$1"
+    case "$name" in
+        ""|-*|*[[:cntrl:]]*)
+            echo "Error: invalid remote-control session name '${name}' (must be non-empty without leading '-' or control characters)." >&2
+            return 1
+            ;;
+        *[![:space:]]*) return 0 ;;
+        *)
+            echo "Error: remote-control session name cannot be blank." >&2
+            return 1
+            ;;
+    esac
 }
 
 # list_tool_sessions <tool label> <agent-deck tool name> [--json]
@@ -714,11 +756,63 @@ title=""
 profile_set=0
 profile_val=""
 has_title_flag=0
+remote_cli=""
+remote_name=""
+has_custom_cmd=0
+has_user_rc_extra=0
 extra=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --bg) bg=1 ;;
         --no-memory) no_memory=1 ;;
+        --remote-control)
+            if [ "$tool" = codex ]; then
+                echo "Error: --remote-control is only supported for claude and agy sessions." >&2
+                exit 1
+            fi
+            remote_cli="on"
+            remote_name=""
+            ;;
+        --remote-control=*)
+            if [ "$tool" = codex ]; then
+                echo "Error: --remote-control is only supported for claude and agy sessions." >&2
+                exit 1
+            fi
+            if [ "$tool" = antigravity ]; then
+                echo "Error: agy --remote-control does not take a name argument (use --remote-control without '=value')." >&2
+                exit 1
+            fi
+            rc_val="${1#*=}"
+            validate_remote_name "$rc_val" || exit 1
+            remote_cli="on"
+            remote_name="$rc_val"
+            ;;
+        --remote)
+            if [ "$tool" = codex ]; then
+                echo "Error: --remote/--remote-control is only supported for claude and agy sessions (for Codex remote app server, use -c \"codex --remote <ADDR>\")." >&2
+                exit 1
+            fi
+            remote_cli="on"
+            remote_name=""
+            ;;
+        --remote=*)
+            if [ "$tool" = codex ]; then
+                echo "Error: --remote/--remote-control is only supported for claude and agy sessions (for Codex remote app server, use -c \"codex --remote <ADDR>\")." >&2
+                exit 1
+            elif [ "$tool" = antigravity ]; then
+                echo "Error: agy --remote-control does not take a name argument (use --remote without '=value')." >&2
+                exit 1
+            else
+                rc_val="${1#*=}"
+                validate_remote_name "$rc_val" || exit 1
+                remote_cli="on"
+                remote_name="$rc_val"
+            fi
+            ;;
+        --no-remote|--no-remote-control)
+            remote_cli="off"
+            remote_name=""
+            ;;
         -w|--worktree)
             worktree_branch="${2:?$1 requires a value}"
             extra+=("$1" "$worktree_branch")
@@ -757,7 +851,31 @@ while [ "$#" -gt 0 ]; do
             profile_set=1
             extra+=(--account "${profile_val:?${1%%=*} requires a value}")
             ;;
-        -g|--group|--parent|-c|--cmd|-m|--message|--message-file|--model|--effort|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--extra-arg)
+        -c|--cmd)
+            has_custom_cmd=1
+            extra+=("$1" "${2:?$1 requires a value}")
+            shift
+            ;;
+        -c=*|--cmd=*)
+            has_custom_cmd=1
+            extra+=("$1")
+            ;;
+        --extra-arg)
+            ea_val="${2:?$1 requires a value}"
+            case "$ea_val" in
+                --remote-control|--remote-control=*) has_user_rc_extra=1 ;;
+            esac
+            extra+=("$1" "$ea_val")
+            shift
+            ;;
+        --extra-arg=*)
+            ea_val="${1#*=}"
+            case "$ea_val" in
+                --remote-control|--remote-control=*) has_user_rc_extra=1 ;;
+            esac
+            extra+=("$1")
+            ;;
+        -g|--group|--parent|-m|--message|--message-file|--model|--effort|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path)
             extra+=("$1" "${2:?$1 requires a value}")
             shift
             ;;
@@ -779,11 +897,6 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-args=(.)
-[ -n "$title" ] && args+=(-t "$title")
-
-args+=(-c "$tool")
-
 resolved_pwd="$(pwd -P)"
 resolved_root=""
 resolved_common=""
@@ -803,6 +916,60 @@ for check_path in "$resolved_pwd" "$resolved_root" "$resolved_common"; do
     esac
 done
 
+base_rc="$(parse_bool_env VIX_REMOTE_CONTROL "${VIX_REMOTE_CONTROL:-}")" || exit 1
+cfg_rc=0
+case "$tool" in
+    antigravity)
+        if [ -n "${VIX_AGY_REMOTE_CONTROL+1}" ]; then
+            cfg_rc="$(parse_bool_env VIX_AGY_REMOTE_CONTROL "$VIX_AGY_REMOTE_CONTROL")" || exit 1
+        else
+            cfg_rc="$base_rc"
+        fi
+        ;;
+    claude)
+        if [ -n "${VIX_CLAUDE_REMOTE_CONTROL+1}" ]; then
+            cfg_rc="$(parse_bool_env VIX_CLAUDE_REMOTE_CONTROL "$VIX_CLAUDE_REMOTE_CONTROL")" || exit 1
+        else
+            cfg_rc="$base_rc"
+        fi
+        ;;
+esac
+
+use_remote=0
+if [ "$remote_cli" = "on" ]; then
+    if [ "$has_custom_cmd" -eq 1 ]; then
+        echo "Error: cannot combine --remote-control with -c/--cmd on vix ${sub} (include --remote-control in your custom command)." >&2
+        exit 1
+    fi
+    use_remote=1
+elif [ "$remote_cli" = "off" ]; then
+    if [ "$has_user_rc_extra" -eq 1 ]; then
+        echo "Error: cannot combine --no-remote with an explicit --extra-arg --remote-control." >&2
+        exit 1
+    fi
+    use_remote=0
+elif [ "$cfg_rc" -eq 1 ] && [ "$bg" -eq 0 ] && [ "$has_custom_cmd" -eq 0 ]; then
+    # Outside AUTO_DIR, auto-enable for any profile. Inside AUTO_DIR, only
+    # auto-enable when the effective profile is AUTO_PROFILE so a work-tree
+    # session is never silently bridged onto a personal or other account.
+    if [ "$in_auto_dir" -eq 0 ]; then
+        use_remote=1
+    elif [ "$tool" = claude ] && { [ "$profile_set" -eq 0 ] || [ "$profile_val" = "$AUTO_PROFILE" ]; }; then
+        use_remote=1
+    elif [ "$profile_set" -eq 1 ] && [ "$profile_val" = "$AUTO_PROFILE" ]; then
+        use_remote=1
+    fi
+fi
+
+args=(.)
+[ -n "$title" ] && args+=(-t "$title")
+
+if [ "$tool" = antigravity ] && [ "$use_remote" -eq 1 ]; then
+    args+=(-c "antigravity --remote-control")
+else
+    args+=(-c "$tool")
+fi
+
 if [ "$tool" = claude ]; then
     # An inherited config dir would override the profile agent-deck resolves.
     unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
@@ -810,6 +977,17 @@ if [ "$tool" = claude ]; then
         args+=(--account "$AUTO_PROFILE")
     fi
     args+=(--auto-mode)
+    if [ "$use_remote" -eq 1 ]; then
+        if [ "$has_user_rc_extra" -eq 1 ]; then
+            if [ -n "$remote_name" ]; then
+                echo "Error: cannot combine --remote=<name> with an explicit --extra-arg --remote-control." >&2
+                exit 1
+            fi
+        else
+            args+=(--extra-arg --remote-control)
+            [ -n "$remote_name" ] && args+=(--extra-arg "$remote_name")
+        fi
+    fi
 fi
 
 [ "${#extra[@]}" -gt 0 ] && args+=("${extra[@]}")

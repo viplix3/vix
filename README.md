@@ -55,6 +55,22 @@ VIX_AUTO_PROFILE="<name>"                # default: work
 
 An explicit `-p` always wins; outside that directory `vix claude` uses your default Claude login.
 
+#### Native remote sessions (Antigravity Web/Mobile & Claude Code app)
+
+To make `vix agy` sessions appear in Antigravity Web/Mobile (`agy --remote-control`) and `vix claude` sessions appear in Claude Code Web/Mobile/Desktop (`claude --remote-control`), pass `--remote` (or `--remote-control`; Claude also accepts `--remote=<name>`) per session, or opt in by default in `~/.config/vix/config.env`:
+
+```bash
+VIX_REMOTE_CONTROL=1              # auto-enable on interactive `vix agy` and `vix claude` sessions
+# Optional per-tool overrides (0 or 1):
+# VIX_AGY_REMOTE_CONTROL=1
+# VIX_CLAUDE_REMOTE_CONTROL=1
+```
+
+Safety defaults:
+- Background sessions (`--bg`, including `vix dispatch` workers) do not auto-enable remote control unless `--remote` / `--remote-control` is passed explicitly.
+- Pass `--no-remote` / `--no-remote-control` to disable it for a single session.
+- Inside `$VIX_AUTO_PROFILE_DIR`, automatic remote control only activates when the session uses `$VIX_AUTO_PROFILE` (explicit `-p <other>` profiles or unrouted `vix agy` sessions require an explicit `--remote` flag).
+
 ### 2. Add another PC to an existing hub (Linux or macOS)
 
 1. Connect **Tailscale** on the new PC (same tailnet as your hub) and ensure an SSH server is running so the hub can SSH back in:
@@ -100,7 +116,9 @@ Open `https://<vm-name>.<your-tailnet>.ts.net/` on your phone (with Tailscale co
 ```bash
 vix                           # Open agent-deck TUI
 vix <tool> [-p <profile>] [-g <group>] [--bg] [title]   # <tool>: agy, claude, or codex
-vix agy my-task               # Launch & attach an Antigravity session (visible on phone)
+vix agy my-task               # Launch & attach an Antigravity session (visible on hub web UI)
+vix agy --remote my-task      # Also expose the session in Antigravity Web/Mobile (agy --remote-control)
+vix claude --remote my-task   # Also expose the session in Claude Code Web/Mobile/Desktop (--remote-control)
 vix claude -p <profile>       # Use a named profile (same flag for every tool)
 vix codex -g "project"        # Launch into a named project/feature group
 vix agy --bg my-task          # Launch in background without attaching
