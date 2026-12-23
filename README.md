@@ -69,7 +69,7 @@ VIX_REMOTE_CONTROL=1              # auto-enable on interactive `vix agy` and `vi
 Safety defaults:
 - Background sessions (`--bg`, including `vix dispatch` workers) do not auto-enable remote control unless `--remote` / `--remote-control` is passed explicitly.
 - Pass `--no-remote` / `--no-remote-control` to disable it for a single session.
-- Inside `$VIX_AUTO_PROFILE_DIR`, `vix claude` stays routed to `$VIX_AUTO_PROFILE` (never personal), and unrouted `vix agy` sessions require `-p <profile>` or an explicit `--remote` flag.
+- Inside `$VIX_AUTO_PROFILE_DIR`, automatic remote control only activates when the session uses `$VIX_AUTO_PROFILE` (explicit `-p <other>` profiles or unrouted `vix agy` sessions require an explicit `--remote` flag).
 
 ### 2. Add another PC to an existing hub (Linux or macOS)
 

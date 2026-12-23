@@ -804,8 +804,16 @@ assert_line "$out" "ARGS=add --attach . -t tool-on -c claude --auto-mode --extra
 out="$(cd "$HOME/auto/repo" && CLAUDE_CONFIG_DIR=/should/clear "$VIX_BIN" claude work-rc)"
 assert_line "$out" "ARGS=add --attach . -t work-rc -c claude --account team --auto-mode --extra-arg --remote-control " "vix claude inside AUTO_DIR keeps team account with remote-control"
 assert_env_cleared "$out" "vix claude inside AUTO_DIR clears CLAUDE_CONFIG_DIR with remote-control"
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" claude -p team explicit-team-rc)"
+assert_line "$out" "ARGS=add --attach . -t explicit-team-rc -c claude --auto-mode --extra-arg --remote-control --account team " "vix claude -p team inside AUTO_DIR auto-enables remote-control"
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" claude -p personal work-personal-no-auto-rc)"
+assert_line "$out" "ARGS=add --attach . -t work-personal-no-auto-rc -c claude --auto-mode --account personal " "vix claude -p personal inside AUTO_DIR must NOT auto-enable remote-control"
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" claude -p personal --remote work-personal-explicit-rc)"
+assert_line "$out" "ARGS=add --attach . -t work-personal-explicit-rc -c claude --auto-mode --extra-arg --remote-control --account personal " "explicit --remote with -p personal inside AUTO_DIR is honored"
 out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy unrouted-work-agy)"
 assert_line "$out" "ARGS=add --attach . -t unrouted-work-agy -c antigravity " "unrouted vix agy inside AUTO_DIR must not auto-enable remote-control from config"
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy -p personal other-prof-work-agy)"
+assert_line "$out" "ARGS=add --attach . -t other-prof-work-agy -c antigravity --account personal " "vix agy -p personal inside AUTO_DIR must not auto-enable remote-control"
 out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy -p team routed-work-agy)"
 assert_line "$out" "ARGS=add --attach . -t routed-work-agy -c antigravity\\ --remote-control --account team " "routed vix agy -p team inside AUTO_DIR auto-enables remote-control"
 out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --remote explicit-work-agy)"
@@ -837,6 +845,9 @@ assert_rc_fail "does not take a name argument" agy --remote-control=named
 assert_rc_fail "cannot combine --remote-control with -c/--cmd" agy --remote -c custom
 assert_rc_fail "cannot combine --remote-control with -c/--cmd" claude --remote --cmd custom
 assert_rc_fail "cannot combine --remote=<name> with an explicit --extra-arg --remote-control" claude --remote=myname --extra-arg --remote-control
+assert_rc_fail "cannot combine --no-remote with an explicit --extra-arg --remote-control" claude --no-remote --extra-arg --remote-control
+assert_rc_fail "cannot combine --no-remote with an explicit --extra-arg --remote-control" claude --no-remote-control --extra-arg=--remote-control
+assert_rc_fail "cannot combine --no-remote with an explicit --extra-arg --remote-control" agy --no-remote --extra-arg --remote-control
 assert_rc_fail "invalid remote-control session name" claude --remote=
 assert_rc_fail "invalid remote-control session name" claude --remote-control=
 assert_rc_fail "invalid remote-control session name" claude --remote=-badname

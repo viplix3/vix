@@ -943,11 +943,20 @@ if [ "$remote_cli" = "on" ]; then
     fi
     use_remote=1
 elif [ "$remote_cli" = "off" ]; then
+    if [ "$has_user_rc_extra" -eq 1 ]; then
+        echo "Error: cannot combine --no-remote with an explicit --extra-arg --remote-control." >&2
+        exit 1
+    fi
     use_remote=0
 elif [ "$cfg_rc" -eq 1 ] && [ "$bg" -eq 0 ] && [ "$has_custom_cmd" -eq 0 ]; then
-    # Mirror vix memory isolation: do not auto-enable native remote control on an
-    # unrouted non-Claude session inside AUTO_DIR unless the user passed -p or --remote.
-    if [ "$tool" = claude ] || [ "$profile_set" -eq 1 ] || [ "$in_auto_dir" -eq 0 ]; then
+    # Outside AUTO_DIR, auto-enable for any profile. Inside AUTO_DIR, only
+    # auto-enable when the effective profile is AUTO_PROFILE so a work-tree
+    # session is never silently bridged onto a personal or other account.
+    if [ "$in_auto_dir" -eq 0 ]; then
+        use_remote=1
+    elif [ "$tool" = claude ] && { [ "$profile_set" -eq 0 ] || [ "$profile_val" = "$AUTO_PROFILE" ]; }; then
+        use_remote=1
+    elif [ "$profile_set" -eq 1 ] && [ "$profile_val" = "$AUTO_PROFILE" ]; then
         use_remote=1
     fi
 fi
