@@ -1,3 +1,8 @@
+## [0.5.0] - 2026-12-23
+
+### Features
+
+- *(vixify)* /vixify prompt improver; rename vix skill to vix-workflow ([#25](https://github.com/viplix3/vix/pull/25))
 ## [0.4.0] - 2026-12-23
 
 ### Bug Fixes
