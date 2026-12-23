@@ -515,6 +515,9 @@ for p, t, d in rows:
                     fi
                     printf '[profiles.%s.%s]\n%s = "%s"\n' "$name" "$t" "$key" "$dir" >> "$_vix_tmp"
                     notes+=("  added:  [profiles.${name}.${t}] (${key} = ${dir})")
+                    if [ "$t" = antigravity ]; then
+                        notes+=("  note:   agy ignores data_dir and always uses ~/.gemini, so this slot does not isolate its login")
+                    fi
                     added=$((added + 1))
                 done
 

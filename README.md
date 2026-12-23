@@ -44,7 +44,7 @@ vix account add <name> claude agy         # or only selected tools
 vix account ls                            # list configured profile slots
 ```
 
-This writes `[profiles.<name>.<tool>]` entries into `~/.config/agent-deck/config.toml` (`data_dir` for Antigravity, `config_dir` for Claude and Codex) without overwriting existing slots. Select one with `-p <name>` (e.g. `vix claude -p <name>`) and sign in when the session first opens.
+This writes `[profiles.<name>.<tool>]` entries into `~/.config/agent-deck/config.toml` (`data_dir` for Antigravity, `config_dir` for Claude and Codex) without overwriting existing slots. Select one with `-p <name>` (e.g. `vix claude -p <name>`) and sign in when the session first opens. Note: agy (1.6.x) ignores `data_dir` and always uses `~/.gemini`, so an Antigravity slot does not isolate its login.
 
 To enforce automatic profile routing inside one directory tree (for work or proprietary repos), set both values in `~/.config/vix/config.env`:
 
@@ -55,7 +55,7 @@ VIX_AUTO_PROFILE="<name>"                # default: work
 
 Inside `$VIX_AUTO_PROFILE_DIR` (including symlinks and external linked worktrees of repos inside it):
 - `vix claude` automatically selects `--account $VIX_AUTO_PROFILE` and scrubs inherited `CLAUDE_CONFIG_DIR` / `CLAUDE_SECURESTORAGE_CONFIG_DIR`.
-- `vix codex` automatically selects `--account $VIX_AUTO_PROFILE` when `agent-deck accounts --harness codex` lists that slot (scrubbing inherited `CODEX_HOME`), and **fails closed** otherwise so work code never silently hits a personal default login. Configure a slot with `vix account add <name> codex`. If agent-deck cannot read its `config.toml`, every routed tool fails closed.
+- `vix codex` automatically selects `--account $VIX_AUTO_PROFILE` when `agent-deck accounts --harness codex` lists that slot (scrubbing inherited `CODEX_HOME`), and **fails closed** otherwise so work code never silently hits a personal default login. Configure a slot with `vix account add <name> codex`. If agent-deck cannot read its `config.toml`, `vix codex` fails closed.
 - `vix agy`, `vix dispatch agy`, and `vix review --by agy` (including auto-selected `agy` reviews from Claude Code) **always fail closed** there, even with `-p`: agy (1.6.x) ignores `ANTIGRAVITY_DATA_DIR`, the only knob an agent-deck profile slot sets, and always uses its default `~/.gemini` login, so it cannot be isolated to a work profile. With an opt-in it runs as the default login (no work memory, no auto remote control).
 - Opt into the default login (only if it is approved for work code) with `--allow-default` or `VIX_ALLOW_DEFAULT_TOOLS=agy,codex` in `~/.config/vix/config.env`.
 - For `claude` and `codex`, an explicit `-p <profile>` always wins on `vix <tool>`; outside `$VIX_AUTO_PROFILE_DIR` every tool uses its default login. Non-empty environment variables override `~/.config/vix/config.env` consistently across all `vix` commands and hooks.
@@ -167,7 +167,7 @@ Phone PWA / Browser
 
 ## What's included
 
-- **`bin/vix` & `lib/vix-*.sh`:** single short CLI for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix account add|ls`, `vix plan`, `vix dispatch`, `vix review`, `vix fleet`, `vix hooks`, `vix memory`, `vix update`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and legacy `~/.config/agent-ctl/` fallback.
+- **`bin/vix` & `lib/vix-*.sh`:** single short CLI for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix account add|ls`, `vix plan`, `vix dispatch`, `vix review`, `vix fleet`, `vix hooks`, `vix memory`, `vix update`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and Codex (agy requires an opt-in) and legacy `~/.config/agent-ctl/` fallback.
 - **`bin/claude-personal` & `bin/claude-work`:** `CLAUDE_CONFIG_DIR` wrappers kept for existing scripts and cross-agent handoffs.
 - **`rules/AGENTS.md`:** generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
 - **`skills/shared/vix` & `skills/shared/vix-verify`:** Orchestrator & read-only cross-model Verifier skills installed across `agy`, Claude Code, and Codex (`~/.agents/skills`).

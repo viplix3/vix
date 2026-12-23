@@ -317,7 +317,8 @@ rm -rf "$XDG_CONFIG_HOME/agent-deck"
 assert_eq "$("$VIX_BIN" account ls)" "(no profiles configured)" "vix account ls when config missing"
 
 # 13a. Default add writes claude, antigravity, and codex sections with 600 perms
-"$VIX_BIN" account add team >/dev/null
+add_out="$("$VIX_BIN" account add team)"
+grep -qF "agy ignores data_dir" <<<"$add_out" || fail "account add must warn that agy ignores its slot: $add_out"
 [ -f "$AD_CFG" ] || fail "vix account add did not create config.toml"
 case "$(ls -l "$AD_CFG")" in -rw-------*) ;; *) fail "new config.toml must be mode 600: $(ls -l "$AD_CFG")" ;; esac
 grep -qxF '[profiles.team.claude]' "$AD_CFG" || fail "missing [profiles.team.claude]"

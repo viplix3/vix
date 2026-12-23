@@ -121,7 +121,7 @@ vix_expand_tilde() {
 
 # vix_has_account_slot <profile> <harness>:
 #   Asks agent-deck, the parser that routes --account, whether
-#   [profiles.<profile>.<harness>] exists, so vix never re-implements TOML parsing.
+#   [profiles.<profile>.<harness>] exists, so routing never depends on a local TOML parser.
 #   Returns 0 if listed, 1 if not, or 2 if agent-deck cannot read its config.
 vix_has_account_slot() {
     local out
