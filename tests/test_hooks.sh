@@ -450,6 +450,9 @@ EOF
 
 export VIX_ALLOW_TMUX_KILL_SERVER=1; allowed "tmux kill-server"; unset VIX_ALLOW_TMUX_KILL_SERVER
 export VIX_SKIP_HOOKS=1; allowed "tmux kill-server"; unset VIX_SKIP_HOOKS
+# Every path must drain stdin first: exiting early made a slow writer hit EPIPE (flaked CI on main).
+slow_guard() { { sleep 0.3; jq -n --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}'; } | "$GUARD"; }
+export VIX_SKIP_HOOKS=1; run slow_guard "tmux kill-server"; expect 0 "VIX_SKIP_HOOKS path must read stdin before exiting"; unset VIX_SKIP_HOOKS
 )
 
 # --- lib/vix-hooks.sh ---------------------------------------------------------

@@ -15,12 +15,12 @@
 # `git push` on main pass; hooks/pre-push sees the real refs and covers pushes.
 set -euo pipefail
 
-[ "${VIX_SKIP_HOOKS:-}" != 1 ] || exit 0
-
 # Claude Code only blocks on exit 2: turn every unexpected failure into one.
 trap '[ "$?" -eq 0 ] || exit 2' EXIT
 
+# Drain stdin before any exit, or the writer can hit EPIPE.
 input="$(cat)"
+[ "${VIX_SKIP_HOOKS:-}" != 1 ] || exit 0
 [ -n "${input//[[:space:]]/}" ] || exit 0
 if ! cmd="$(printf '%s' "$input" | jq -r 'select(.tool_name == "Bash") | .tool_input.command // empty')"; then
     echo "Blocked by vix tool-guard: could not parse the tool call (invalid JSON, or jq is missing)." >&2
