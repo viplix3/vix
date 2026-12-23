@@ -4,6 +4,8 @@
 #   1. `git push` naming main/master as a destination (VIX_ALLOW_MAIN_PUSH=1 allows)
 #   2. the personal Claude profile inside the auto-profile directory
 #      (VIX_ALLOW_PERSONAL_IN_WORK=1 allows)
+#   3. `tmux kill-server` without an isolated non-default `-L`/`-S` socket
+#      (VIX_ALLOW_TMUX_KILL_SERVER=1 allows)
 # Overrides are read from this hook's own environment, so an agent cannot grant
 # itself one by prefixing its command. VIX_SKIP_HOOKS=1 disables the guard.
 #
@@ -25,12 +27,12 @@ if ! cmd="$(printf '%s' "$input" | jq -r 'select(.tool_name == "Bash") | .tool_i
 fi
 prefilter="${cmd//\\$'\n'/}"
 case "$prefilter" in
-    *push*|*personal*) ;;
+    *push*|*personal*|*kill-ser*) ;;
     *) exit 0 ;;
 esac
 
 # Split the command the way a shell would (quotes, substitutions, heredocs,
-# redirections) and print "push" / "personal" for each offending simple command.
+# redirections) and print "push" / "personal" / "tmux_kill" for each offending simple command.
 # \047 is a single quote. State is indexed by d, the nesting depth: C = finished
 # words, W = current word, H = have a word, K = skip next word (redirect target),
 # NQ/QD/QT = pending heredocs (count, delimiter, strip tabs).
@@ -177,7 +179,7 @@ function reparse(text,   s0, p0, n0) {
     s = s0; p = p0; n = n0
 }
 function base(w) { sub(/^.*\//, "", w); return w }
-function check(words,   a, k, i, j, w, rest, remote, dest) {
+function check(words,   a, k, i, j, w, rest, remote, dest, has_s, sock_s, has_l, sock_l, opt, ch, at_cmd, has_kill, safe, norm, tok, sep) {
     k = split(words, a, SEP) - 1
     # Skip assignments, shell keywords, and wrappers with their options.
     for (i = 1; i <= k; i++) {
@@ -230,6 +232,58 @@ function check(words,   a, k, i, j, w, rest, remote, dest) {
             sub(/^[+]/, "", dest); sub(/^.*:/, "", dest); sub(/^(refs\/)?heads\//, "", dest)
             if (dest == "main" || dest == "master" || dest ~ /\*/) print "push"
         }
+    } else if (w == "tmux") {
+        has_s = 0; sock_s = ""; has_l = 0; sock_l = ""
+        for (i++; i <= k && a[i] ~ /^-/; i++) {
+            if (a[i] == "--") { i++; break }
+            opt = a[i]
+            for (j = 2; j <= length(opt); j++) {
+                ch = substr(opt, j, 1)
+                if (ch == "S") {
+                    has_s = 1
+                    if (j < length(opt)) { sock_s = substr(opt, j + 1) }
+                    else if (i < k) { i++; sock_s = a[i] }
+                    else { sock_s = "" }
+                    break
+                } else if (ch == "L") {
+                    has_l = 1
+                    if (j < length(opt)) { sock_l = substr(opt, j + 1) }
+                    else if (i < k) { i++; sock_l = a[i] }
+                    else { sock_l = "" }
+                    break
+                } else if (ch == "f" || ch == "T" || ch == "c") {
+                    if (j == length(opt) && i < k) i++
+                    break
+                }
+            }
+        }
+        at_cmd = 1; has_kill = 0
+        for (; i <= k; i++) {
+            tok = a[i]
+            sep = (tok == ";" || (tok ~ /;$/ && tok !~ /\\;$/))
+            if (sep && tok != ";") sub(/;$/, "", tok)
+            if (at_cmd && tok ~ /^kill-ser(v(er?)?)?$/) { has_kill = 1; break }
+            at_cmd = sep
+        }
+        if (has_kill) {
+            safe = 0
+            # In tmux, -S always takes precedence over -L (any -L is ignored).
+            if (has_s) {
+                norm = sock_s
+                gsub(/\/+/, "/", norm)
+                while (gsub(/\/\.\//, "/", norm) > 0) {}
+                sub(/^(\.\/)+/, "", norm)
+                if (norm != "" && norm != "default" && norm !~ /^(\/private)?\/tmp\/tmux-[0-9]+\/default$/ && norm !~ /(^|\/)\.\.(\/|$)/) safe = 1
+            } else if (has_l) {
+                norm = sock_l
+                gsub(/\/+/, "/", norm)
+                while (gsub(/\/\.\//, "/", norm) > 0) {}
+                sub(/^(\.\/)+/, "", norm)
+                sub(/^\//, "", norm)
+                if (norm != "" && norm != "default" && norm !~ /(^|\/)\.\.(\/|$)/) safe = 1
+            }
+            if (!safe) print "tmux_kill"
+        }
     }
 }
 BEGIN { SEP = "\001" }
@@ -242,6 +296,15 @@ case "$found" in
     *push*)
         if [ "${VIX_ALLOW_MAIN_PUSH:-}" != 1 ]; then
             echo "Blocked by vix tool-guard: direct push to main/master. Push a feature branch and open a pull request." >&2
+            exit 2
+        fi
+        ;;
+esac
+
+case "$found" in
+    *tmux_kill*)
+        if [ "${VIX_ALLOW_TMUX_KILL_SERVER:-}" != 1 ]; then
+            echo "Blocked by vix tool-guard: 'tmux kill-server' without an isolated non-default -L/-S socket can kill the host tmux server (TMUX_TMPDIR is ignored when \$TMUX is set). Pass -S <isolated-socket> or -L <name>." >&2
             exit 2
         fi
         ;;

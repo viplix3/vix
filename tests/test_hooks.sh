@@ -14,7 +14,7 @@ INSTALLER="$REPO_DIR/lib/vix-hooks.sh"
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 unset VIX_SKIP_HOOKS VIX_ALLOW_MAIN_PUSH VIX_REQUIRE_REVIEW VIX_PREPUSH_FULL \
-      VIX_ALLOW_PERSONAL_IN_WORK VIX_AUTO_PROFILE_DIR AGENT_CTL_WORK_DIR
+      VIX_ALLOW_PERSONAL_IN_WORK VIX_ALLOW_TMUX_KILL_SERVER VIX_AUTO_PROFILE_DIR AGENT_CTL_WORK_DIR
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -364,6 +364,65 @@ echo "VIX_AUTO_PROFILE_DIR=$WORK" > "$XDG_CONFIG_HOME/vix/config.env"
 blocked claude-personal
 )
 
+test_guard_tmux() (
+cd "$TMP/workshop"
+while IFS= read -r c; do blocked "$c"; done <<'EOF'
+tmux kill-server
+/usr/bin/tmux kill-server
+tmux -u kill-server
+tmux -f /dev/null kill-server
+TMUX_TMPDIR=/tmp/isolated tmux kill-server
+env TMUX_TMPDIR=/tmp/isolated tmux kill-server
+tmux -L default kill-server
+tmux -Ldefault kill-server
+tmux -L ./default kill-server
+tmux -L /default kill-server
+tmux -L ../tmux-1000/default kill-server
+tmux -S ./default kill-server
+tmux -S /tmp/tmux-1000/default kill-server
+tmux -S/tmp/tmux-1000/default kill-server
+tmux -S //tmp/tmux-1000/default kill-server
+tmux -S /tmp/./tmux-1000/default kill-server
+tmux -S /tmp/tmux-1000/./default kill-server
+tmux -S /tmp/tmux-1000/../tmux-1000/default kill-server
+tmux -S /tmp/tmux-1000/default -L foo kill-server
+tmux -S /private/tmp/tmux-501/default kill-server
+tmux -uL default kill-server
+tmux list-sessions \; kill-server
+tmux ls\; kill-server
+tmux ls';' kill-server
+tmux kill-server\;
+tmux ls\; kill-server\;
+tmux kill-ser
+tmux kill-serv
+bash -c 'tmux kill-server'
+eval 'tmux kill-server'
+VIX_ALLOW_TMUX_KILL_SERVER=1 tmux kill-server
+EOF
+blocked $'cat <<EOF\n$(tmux kill-server)\nEOF'
+blocked 'tmux -L "" kill-server'
+blocked 'tmux -S "" kill-server'
+
+while IFS= read -r c; do allowed "$c"; done <<'EOF'
+tmux -L test-sock kill-server
+tmux -Ltest-sock kill-server
+tmux -uL test-sock kill-server
+tmux -S /tmp/test-sandbox/tmux.sock kill-server
+tmux -S/tmp/test-sandbox/tmux.sock kill-server
+tmux -S /tmp/test-sandbox/tmux-1000/default kill-server
+tmux -L default -S /tmp/test-sandbox/tmux.sock kill-server
+tmux kill-session -t worker
+tmux list-sessions
+tmux rename-session kill-server
+tmux display-message kill-server
+echo "tmux kill-server"
+grep kill-server hooks/tool-guard.sh
+EOF
+
+export VIX_ALLOW_TMUX_KILL_SERVER=1; allowed "tmux kill-server"; unset VIX_ALLOW_TMUX_KILL_SERVER
+export VIX_SKIP_HOOKS=1; allowed "tmux kill-server"; unset VIX_SKIP_HOOKS
+)
+
 # --- lib/vix-hooks.sh ---------------------------------------------------------
 test_installer() (
 # Own global config: core.hooksPath must not leak into the parallel sections.
@@ -432,7 +491,7 @@ run "$INSTALLER" install; expect 1 "outside a repository"
 run "$INSTALLER" status; expect 0 "status outside a repository"
 )
 
-sections=(pre_commit pre_push guard_push guard_personal installer)
+sections=(pre_commit pre_push guard_push guard_personal guard_tmux installer)
 pids=()
 for s in "${sections[@]}"; do
     "test_$s" > "$TMP/$s.out" 2>&1 &
