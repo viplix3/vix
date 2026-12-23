@@ -28,7 +28,7 @@ Options:
   -p <profile>           Account profile (in $VIX_AUTO_PROFILE_DIR: auto-selects $VIX_AUTO_PROFILE if configured)
   -g <group>             Session group
   --allow-personal       Permit `-p personal` inside the auto-profile directory
-  --allow-default        Permit default login for agy/codex inside $VIX_AUTO_PROFILE_DIR when no slot is configured
+  --allow-default        agy/codex: permit default login inside $VIX_AUTO_PROFILE_DIR (always needed for agy there)
   --no-parent            Do not nest the worker under the current session
   --step <id>            Track this vix-plan step
   --brief <text>         Brief recorded with --step
@@ -115,6 +115,8 @@ if vix_in_auto_dir "$AUTO_DIR"; then
             [ "$norm_tool" = agy ] && norm_tool="antigravity"
             slot_rc=0
             vix_profile_slot_dir "$AUTO_PROFILE" "$norm_tool" >/dev/null || slot_rc=$?
+            # agy ignores ANTIGRAVITY_DATA_DIR (the slot's only knob) and always uses ~/.gemini, so a slot cannot isolate it.
+            if [ "$norm_tool" = antigravity ] && [ "$slot_rc" -eq 0 ]; then slot_rc=1; fi
             if [ "$slot_rc" -eq 0 ]; then
                 profile="$AUTO_PROFILE"
             elif [ "$slot_rc" -eq 2 ]; then
@@ -124,6 +126,8 @@ if vix_in_auto_dir "$AUTO_DIR"; then
                 vix_tool_allows_default "$norm_tool" || allow_rc=$?
                 if [ "$allow_rc" -eq 2 ]; then
                     exit 1
+                elif [ "$allow_rc" -ne 0 ] && [ "$norm_tool" = antigravity ]; then
+                    die "refusing default ${tool} login inside $auto: agy ignores agent-deck profile slots and always uses its default (~/.gemini) login (if that login is approved for work code, pass --allow-default or set VIX_ALLOW_DEFAULT_TOOLS=${tool})."
                 elif [ "$allow_rc" -ne 0 ]; then
                     die "refusing default ${tool} profile inside $auto: [profiles.${AUTO_PROFILE}.${norm_tool}] is not configured (run 'vix account add ${AUTO_PROFILE} ${tool}', pass -p <profile>, or override with --allow-default / VIX_ALLOW_DEFAULT_TOOLS=${tool})."
                 fi

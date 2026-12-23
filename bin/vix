@@ -51,13 +51,13 @@ Options:
                                       (claude also accepts --remote=<name>)
       --no-remote, --no-remote-control  Disable native remote control for this session
       --no-memory                     Skip auto-injecting vix memory files
-      --allow-default                 Permit default login inside $VIX_AUTO_PROFILE_DIR when no profile slot is configured
+      --allow-default                 agy/codex: permit default login inside $VIX_AUTO_PROFILE_DIR (always needed for agy there)
   Other flags are forwarded to agent-deck.
 
 Settings (~/.config/vix/config.env):
   VIX_AUTO_PROFILE_DIR       Directory where tools auto-select $VIX_AUTO_PROFILE (default: ~/dev/work)
   VIX_AUTO_PROFILE           Profile selected there (default: work)
-  VIX_ALLOW_DEFAULT_TOOLS    Comma/space-separated tools (e.g. agy,codex) allowed to fall back to default login inside $VIX_AUTO_PROFILE_DIR
+  VIX_ALLOW_DEFAULT_TOOLS    Comma/space-separated agy/codex tools allowed to use their default login inside $VIX_AUTO_PROFILE_DIR
   VIX_REMOTE_CONTROL         Set to 1 to auto-enable native remote control on interactive agy/claude sessions
   VIX_AGY_REMOTE_CONTROL     Per-tool override (0 or 1) for `vix agy`
   VIX_CLAUDE_REMOTE_CONTROL  Per-tool override (0 or 1) for `vix claude`
@@ -882,6 +882,8 @@ elif [ "$in_auto_dir" -eq 1 ]; then
     else
         slot_rc=0
         vix_profile_slot_dir "$AUTO_PROFILE" "$tool" >/dev/null || slot_rc=$?
+        # agy ignores ANTIGRAVITY_DATA_DIR (the slot's only knob) and always uses ~/.gemini, so a slot cannot isolate it.
+        if [ "$tool" = antigravity ] && [ "$slot_rc" -eq 0 ]; then slot_rc=1; fi
         if [ "$slot_rc" -eq 0 ]; then
             auto_routed=1
             effective_profile="$AUTO_PROFILE"
@@ -895,9 +897,14 @@ elif [ "$in_auto_dir" -eq 1 ]; then
                 exit 1
             elif [ "$allow_rc" -ne 0 ]; then
                 resolved_auto="$(vix_resolved_auto_dir "$AUTO_DIR")"
-                echo "Error: refusing default ${sub} login inside ${resolved_auto}: [profiles.${AUTO_PROFILE}.${tool}] is not configured in ${CFG_BASE}/agent-deck/config.toml." >&2
-                echo "Configure a slot with:   vix account add ${AUTO_PROFILE} ${sub}" >&2
-                echo "Or override explicitly:  -p <profile>, --allow-default, or VIX_ALLOW_DEFAULT_TOOLS=${sub}" >&2
+                if [ "$tool" = antigravity ]; then
+                    echo "Error: refusing default ${sub} login inside ${resolved_auto}: agy ignores agent-deck profile slots and always uses its default (~/.gemini) login." >&2
+                    echo "If that login is approved for work code: --allow-default, or VIX_ALLOW_DEFAULT_TOOLS=${sub}" >&2
+                else
+                    echo "Error: refusing default ${sub} login inside ${resolved_auto}: [profiles.${AUTO_PROFILE}.${tool}] is not configured in ${CFG_BASE}/agent-deck/config.toml." >&2
+                    echo "Configure a slot with:   vix account add ${AUTO_PROFILE} ${sub}" >&2
+                    echo "Or override explicitly:  -p <profile>, --allow-default, or VIX_ALLOW_DEFAULT_TOOLS=${sub}" >&2
+                fi
                 exit 1
             fi
         fi
@@ -957,7 +964,7 @@ fi
 # Scrub inherited profile-dir env vars so they never override agent-deck's resolved profile.
 case "$tool" in
     claude)      unset CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR ;;
-    antigravity) unset ANTIGRAVITY_DATA_DIR ;;
+    antigravity) unset ANTIGRAVITY_DATA_DIR ANTIGRAVITY_APP_DATA_DIR ;;
     codex)       unset CODEX_HOME ;;
 esac
 

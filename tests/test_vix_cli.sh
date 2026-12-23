@@ -10,7 +10,7 @@ unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
       AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
       CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR \
-      ANTIGRAVITY_DATA_DIR CODEX_HOME VIX_ALLOW_DEFAULT_TOOLS VIX_AGY_WORK_DATA_DIR \
+      ANTIGRAVITY_DATA_DIR ANTIGRAVITY_APP_DATA_DIR CODEX_HOME VIX_ALLOW_DEFAULT_TOOLS \
       VIX_MEMORY_DIR VIX_MEMORY_AUTO_INJECT XDG_STATE_HOME \
       VIX_REMOTE_CONTROL VIX_AGY_REMOTE_CONTROL VIX_CLAUDE_REMOTE_CONTROL
 
@@ -38,6 +38,7 @@ fi
 printf 'ENV_CLAUDE_CONFIG_DIR=%s\n' "${CLAUDE_CONFIG_DIR-<unset>}"
 printf 'ENV_CLAUDE_SECURESTORAGE_CONFIG_DIR=%s\n' "${CLAUDE_SECURESTORAGE_CONFIG_DIR-<unset>}"
 printf 'ENV_ANTIGRAVITY_DATA_DIR=%s\n' "${ANTIGRAVITY_DATA_DIR-<unset>}"
+printf 'ENV_ANTIGRAVITY_APP_DATA_DIR=%s\n' "${ANTIGRAVITY_APP_DATA_DIR-<unset>}"
 printf 'ENV_CODEX_HOME=%s\n' "${CODEX_HOME-<unset>}"
 printf 'ARGS='
 printf '%q ' "$@"
@@ -885,7 +886,9 @@ for d in "$HOME/auto/repo" "$HOME/personal/auto-link" "$TMP/outside-auto-wt"; do
         if err_out="$(cd "$d" && "$VIX_BIN" "$t" fail-t 2>&1)"; then
             fail "vix $t inside $d without profile slot must fail closed: $err_out"
         fi
-        grep -qF "vix account add team" <<<"$err_out" || fail "missing actionable hint for vix $t: $err_out"
+        if [ "$t" = codex ]; then
+            grep -qF "vix account add team" <<<"$err_out" || fail "missing actionable hint for vix $t: $err_out"
+        fi
         grep -qF -- "--allow-default" <<<"$err_out" || fail "missing --allow-default hint for vix $t: $err_out"
     done
 done
@@ -913,19 +916,27 @@ if err_out="$(cd "$HOME/auto/repo" && VIX_ALLOW_DEFAULT_TOOLS="bogus" "$VIX_BIN"
     fail "invalid VIX_ALLOW_DEFAULT_TOOLS must fail closed: $err_out"
 fi
 
-# 18d. When [profiles.team.antigravity] and [profiles.team.codex] exist -> auto-route, scrub env, inject team memory, auto-enable remote for agy
+# 18d. [profiles.team.codex] auto-routes codex. agy ignores ANTIGRAVITY_DATA_DIR (it always uses ~/.gemini),
+#      so a [profiles.team.antigravity] slot cannot isolate it: vix agy still fails closed without an opt-in.
 "$VIX_BIN" account add team agy codex >/dev/null
-out="$(cd "$WORK_MEM_REPO" && ANTIGRAVITY_DATA_DIR=/leak/agy "$VIX_BIN" agy auto-agy)"
-assert_line "$out" "ENV_ANTIGRAVITY_DATA_DIR=<unset>" "auto-routed vix agy must scrub ANTIGRAVITY_DATA_DIR"
-assert_line "$out" "ARGS=add --attach . -t auto-agy -c antigravity\\ --remote-control --account team --instructions-file ${team_proj_md} " \
-    "auto-routed vix agy inside AUTO_DIR must add --account team, auto remote-control, and team memory"
+for t in agy antigravity; do
+    if err_out="$(cd "$WORK_MEM_REPO" && "$VIX_BIN" "$t" slot-agy 2>&1)"; then
+        fail "vix $t with an agy slot must still fail closed (agy cannot be isolated): $err_out"
+    fi
+    grep -qF -- "--allow-default" <<<"$err_out" || fail "missing --allow-default hint for slotted vix $t: $err_out"
+done
+out="$(cd "$WORK_MEM_REPO" && ANTIGRAVITY_DATA_DIR=/leak/agy ANTIGRAVITY_APP_DATA_DIR=/leak/app "$VIX_BIN" agy --allow-default slot-opt-agy)"
+assert_line "$out" "ENV_ANTIGRAVITY_DATA_DIR=<unset>" "vix agy must scrub ANTIGRAVITY_DATA_DIR"
+assert_line "$out" "ENV_ANTIGRAVITY_APP_DATA_DIR=<unset>" "vix agy must scrub ANTIGRAVITY_APP_DATA_DIR"
+assert_line "$out" "ARGS=add --attach . -t slot-opt-agy -c antigravity " \
+    "slotted vix agy --allow-default must not add --account, remote control, or work memory"
 out="$(cd "$WORK_MEM_REPO" && CODEX_HOME=/leak/codex "$VIX_BIN" codex --bg auto-codex)"
 assert_line "$out" "ENV_CODEX_HOME=<unset>" "auto-routed vix codex must scrub CODEX_HOME"
 assert_line "$out" "ARGS=launch . -t auto-codex -c codex --account team --instructions-file ${team_proj_md} " \
     "auto-routed vix codex inside AUTO_DIR must add --account team and team memory"
-out="$(cd "$TMP/outside-auto-wt" && "$VIX_BIN" agy --bg wt-agy)"
-assert_line "$out" "ARGS=launch . -t wt-agy -c antigravity --account team --instructions-file ${team_proj_md} " \
-    "external worktree of AUTO_DIR repo must auto-route vix agy to --account team and team memory"
+out="$(cd "$TMP/outside-auto-wt" && "$VIX_BIN" codex --bg wt-codex)"
+assert_line "$out" "ARGS=launch . -t wt-codex -c codex --account team --instructions-file ${team_proj_md} " \
+    "external worktree of AUTO_DIR repo must auto-route vix codex to --account team and team memory"
 
 # 18e. Malformed config.toml inside AUTO_DIR must fail closed (even with --allow-default)
 printf '[broken\n' > "$AD_CFG"

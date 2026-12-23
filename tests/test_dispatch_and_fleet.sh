@@ -8,7 +8,7 @@ REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # Isolate from caller environment overrides
 unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE VIX_BIN \
       AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
-      VIX_ALLOW_DEFAULT_TOOLS VIX_AGY_WORK_DATA_DIR \
+      VIX_ALLOW_DEFAULT_TOOLS \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
       AGENTDECK_INSTANCE_ID \
       GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
@@ -234,11 +234,19 @@ data_dir = "~/.gemini-work"
 [profiles.work.codex]
 config_dir = "~/.codex-work"
 TOML
-for t in agy antigravity codex; do
+: > "$LOG"
+"$DISPATCH" codex -w b -t t -m hi >/dev/null
+has "$(cat "$LOG")" "<-p> <work>" "configured codex in work dir must auto-select -p work"
+# agy ignores ANTIGRAVITY_DATA_DIR, so an agy slot cannot isolate it: still fail closed without an opt-in
+add_plan_stub
+for t in agy antigravity; do
     : > "$LOG"
-    "$DISPATCH" "$t" -w b -t t -m hi >/dev/null
-    has "$(cat "$LOG")" "<-p> <work>" "configured $t in work dir must auto-select -p work"
+    rejects "slotted $t in work dir" "--allow-default" "$DISPATCH" "$t" -w b -t t -m hi --step S1
+    [ ! -s "$LOG" ] || fail "slotted $t must not launch or touch plan"
 done
+: > "$LOG"
+rejects "invalid VIX_ALLOW_DEFAULT_TOOLS in dispatch" "VIX_ALLOW_DEFAULT_TOOLS" env VIX_ALLOW_DEFAULT_TOOLS=bogus "$DISPATCH" agy -w b -t t -m hi --step S1
+[ ! -s "$LOG" ] || fail "invalid VIX_ALLOW_DEFAULT_TOOLS must not launch or touch plan"
 # Malformed config.toml fails closed before touching plan
 printf '[broken\n' > "$XDG_CONFIG_HOME/agent-deck/config.toml"
 : > "$LOG"

@@ -11,8 +11,8 @@ REVIEW="$REPO_DIR/lib/vix-review.sh"
 unset VIX_PLAN_FILE VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       CLAUDECODE ANTIGRAVITY_AGENT \
       VIX_CLAUDE_WORK_BIN VIX_CLAUDE_PERSONAL_BIN VIX_AGY_BIN \
-      VIX_AGY_WORK_DATA_DIR VIX_ALLOW_DEFAULT_TOOLS \
-      CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR ANTIGRAVITY_DATA_DIR GIT_DIR GIT_WORK_TREE
+      VIX_ALLOW_DEFAULT_TOOLS \
+      CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR ANTIGRAVITY_DATA_DIR ANTIGRAVITY_APP_DATA_DIR GIT_DIR GIT_WORK_TREE
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -84,6 +84,7 @@ set -euo pipefail
     echo "BIN=$(basename "$0")"
     echo "CFG=${CLAUDE_CONFIG_DIR-unset}"
     echo "AGY_DATA=${ANTIGRAVITY_DATA_DIR-unset}"
+    echo "AGY_APP_DATA=${ANTIGRAVITY_APP_DATA_DIR-unset}"
     printf 'ARG=%s\n' "$@"
 } > "$STUB_LOG"
 if [ -n "${FAKE_HOOK:-}" ]; then eval "$FAKE_HOOK"; fi
@@ -390,35 +391,22 @@ FAKE_OUT='{"response":"VERDICT: PASS","conversation_id":"conv-oss"}' ANTIGRAVITY
 assert_has "$(cat "$STUB_LOG")" "AGY_DATA=unset" "oss agy review must scrub inherited ANTIGRAVITY_DATA_DIR"
 
 # --allow-default and VIX_ALLOW_DEFAULT_TOOLS=agy permit default in work dir (while still scrubbing inherited ANTIGRAVITY_DATA_DIR)
-out="$(cd "$W" && "$REVIEW" --by agy --allow-default --dry-run)"
-assert_has "$out" "Data dir: default" "dry-run --allow-default shows default data dir"
+(cd "$W" && "$REVIEW" --by agy --allow-default --dry-run >/dev/null) || fail "--allow-default must allow work agy dry-run"
 (cd "$W" && FAKE_OUT='{"response":"VERDICT: PASS","conversation_id":"conv-def"}' ANTIGRAVITY_DATA_DIR=/leak/dir "$REVIEW" --by agy --allow-default >/dev/null 2>&1) || fail "work agy --allow-default"
 assert_has "$(cat "$STUB_LOG")" "AGY_DATA=unset" "work agy --allow-default must scrub inherited ANTIGRAVITY_DATA_DIR"
 (cd "$W" && VIX_ALLOW_DEFAULT_TOOLS=agy "$REVIEW" --by agy --dry-run >/dev/null) || fail "VIX_ALLOW_DEFAULT_TOOLS=agy must allow dry-run"
 assert_rejects "invalid VIX_ALLOW_DEFAULT_TOOLS must fail closed" bash -c 'cd "$1" && VIX_ALLOW_DEFAULT_TOOLS=bogus "$2" --by agy --dry-run' _ "$W" "$REVIEW"
 
-# [profiles.work.antigravity].data_dir in config.toml exports ANTIGRAVITY_DATA_DIR (tilde-expanded)
+# agy ignores ANTIGRAVITY_DATA_DIR (it always uses ~/.gemini), so an agy slot must not unlock work reviews
 mkdir -p "$XDG_CONFIG_HOME/agent-deck"
 cat > "$XDG_CONFIG_HOME/agent-deck/config.toml" <<'TOML'
 [profiles.work.antigravity]
 data_dir = "~/.gemini-work"
 TOML
-for d in "$W" "$HOME/link" "$HOME/outside-wt"; do
-    out="$(cd "$d" && "$REVIEW" --by agy --dry-run)"
-    assert_has "$out" "Data dir: $HOME/.gemini-work" "dry-run resolves config.toml work agy data_dir in $d"
-done
-(cd "$W" && FAKE_OUT='{"response":"VERDICT: PASS","conversation_id":"conv-work"}' ANTIGRAVITY_DATA_DIR=/leak/dir "$REVIEW" --by agy >/dev/null 2>&1) || fail "work agy with config.toml"
-assert_has "$(cat "$STUB_LOG")" "AGY_DATA=$HOME/.gemini-work" "real work agy review must export ANTIGRAVITY_DATA_DIR from config.toml"
-
-# VIX_AGY_WORK_DATA_DIR takes precedence over config.toml
-# shellcheck disable=SC2088
-(cd "$W" && FAKE_OUT='{"response":"VERDICT: PASS","conversation_id":"conv-env"}' VIX_AGY_WORK_DATA_DIR="~/gemini-override" "$REVIEW" --by agy >/dev/null 2>&1) || fail "work agy with VIX_AGY_WORK_DATA_DIR"
-assert_has "$(cat "$STUB_LOG")" "AGY_DATA=$HOME/gemini-override" "VIX_AGY_WORK_DATA_DIR must override config.toml and expand tilde"
-
-# Malformed config.toml fails closed even with --allow-default
-printf '[broken\n' > "$XDG_CONFIG_HOME/agent-deck/config.toml"
-assert_rejects "malformed config.toml must fail closed for work agy" bash -c 'cd "$1" && "$2" --by agy --allow-default --dry-run' _ "$W" "$REVIEW"
+assert_rejects "agy slot must not unlock a work agy review" bash -c 'cd "$1" && "$2" --by agy --dry-run' _ "$W" "$REVIEW"
 rm -f "$XDG_CONFIG_HOME/agent-deck/config.toml"
+(cd "$W" && FAKE_OUT='{"response":"VERDICT: PASS","conversation_id":"conv-app"}' ANTIGRAVITY_APP_DATA_DIR=/leak/app "$REVIEW" --by agy --allow-default >/dev/null 2>&1) || fail "work agy --allow-default with app dir"
+assert_has "$(cat "$STUB_LOG")" "AGY_APP_DATA=unset" "agy review must scrub inherited ANTIGRAVITY_APP_DATA_DIR"
 
 # 18. --step drives the plan board
 "$PLAN" init "Review" >/dev/null
