@@ -10,7 +10,8 @@ unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
       AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
       CLAUDE_WORK_CONFIG_DIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR \
-      VIX_MEMORY_DIR VIX_MEMORY_AUTO_INJECT XDG_STATE_HOME
+      VIX_MEMORY_DIR VIX_MEMORY_AUTO_INJECT XDG_STATE_HOME \
+      VIX_REMOTE_CONTROL VIX_AGY_REMOTE_CONTROL VIX_CLAUDE_REMOTE_CONTROL
 
 TMP="$(cd -P "$(mktemp -d)" && pwd)"
 trap 'rm -rf "$TMP"' EXIT
@@ -734,4 +735,106 @@ assert_line "$got" "ARGS=launch . -t agy-work -c antigravity --account team --in
 printf 'VIX_MEMORY_SYNC_PROFILES="default,team"\n' >> "$XDG_CONFIG_HOME/vix/config.env"
 if VIX_MEMORY_SYNC_PROFILES="default,*" "$VIX_BIN" memory sync --peer "user@pc-b.tailnet.ts.net" --dry-run >/dev/null 2>&1; then
     fail "bin/vix let config.env overwrite caller VIX_MEMORY_SYNC_PROFILES"
+fi
+
+# 17. Native remote-control bridging (--remote / --remote-control / --no-remote & VIX_REMOTE_CONTROL)
+RC_PROJ="$TMP/rc-proj"
+mkdir -p "$RC_PROJ"
+cat > "$XDG_CONFIG_HOME/vix/config.env" <<EOF
+VIX_AUTO_PROFILE_DIR="$HOME/auto"
+VIX_AUTO_PROFILE="team"
+EOF
+
+# 17a. Explicit CLI flags for agy and claude (interactive and --bg)
+for flag in --remote --remote-control; do
+    out="$(cd "$RC_PROJ" && "$VIX_BIN" agy "$flag" my-agy)"
+    assert_line "$out" "ARGS=add --attach . -t my-agy -c antigravity\\ --remote-control " "vix agy $flag"
+    out="$(cd "$RC_PROJ" && "$VIX_BIN" agy --bg "$flag" my-agy)"
+    assert_line "$out" "ARGS=launch . -t my-agy -c antigravity\\ --remote-control " "vix agy --bg $flag"
+    out="$(cd "$RC_PROJ" && "$VIX_BIN" claude "$flag" my-claude)"
+    assert_line "$out" "ARGS=add --attach . -t my-claude -c claude --auto-mode --extra-arg --remote-control " "vix claude $flag"
+    out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --bg "$flag" my-claude)"
+    assert_line "$out" "ARGS=launch . -t my-claude -c claude --auto-mode --extra-arg --remote-control " "vix claude --bg $flag"
+done
+
+# 17b. Named remote-control sessions on claude (including names with spaces)
+out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --remote=custom-name my-claude)"
+assert_line "$out" "ARGS=add --attach . -t my-claude -c claude --auto-mode --extra-arg --remote-control --extra-arg custom-name " "vix claude --remote=custom-name"
+out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --remote-control="my remote session" my-claude)"
+assert_line "$out" "ARGS=add --attach . -t my-claude -c claude --auto-mode --extra-arg --remote-control --extra-arg my\\ remote\\ session " "vix claude --remote-control with spaces"
+
+# 17c. Config opt-in VIX_REMOTE_CONTROL=1: interactive agy & claude ON, codex untouched, --bg OFF, CLI flags & caller env win
+printf 'VIX_REMOTE_CONTROL=1\n' >> "$XDG_CONFIG_HOME/vix/config.env"
+out="$(cd "$RC_PROJ" && "$VIX_BIN" agy cfg-agy)"
+assert_line "$out" "ARGS=add --attach . -t cfg-agy -c antigravity\\ --remote-control " "VIX_REMOTE_CONTROL=1 enables interactive agy"
+out="$(cd "$RC_PROJ" && "$VIX_BIN" claude cfg-claude)"
+assert_line "$out" "ARGS=add --attach . -t cfg-claude -c claude --auto-mode --extra-arg --remote-control " "VIX_REMOTE_CONTROL=1 enables interactive claude"
+out="$(cd "$RC_PROJ" && "$VIX_BIN" codex cfg-codex)"
+assert_line "$out" "ARGS=add --attach . -t cfg-codex -c codex " "VIX_REMOTE_CONTROL=1 leaves codex untouched"
+out="$(cd "$RC_PROJ" && "$VIX_BIN" agy --bg bg-agy)"
+assert_line "$out" "ARGS=launch . -t bg-agy -c antigravity " "VIX_REMOTE_CONTROL=1 must not auto-enable on --bg agy"
+out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --bg bg-claude)"
+assert_line "$out" "ARGS=launch . -t bg-claude -c claude --auto-mode " "VIX_REMOTE_CONTROL=1 must not auto-enable on --bg claude"
+
+# --no-remote / --no-remote-control override config; last CLI flag wins
+for off in --no-remote --no-remote-control; do
+    out="$(cd "$RC_PROJ" && "$VIX_BIN" agy "$off" off-agy)"
+    assert_line "$out" "ARGS=add --attach . -t off-agy -c antigravity " "vix agy $off overrides VIX_REMOTE_CONTROL=1"
+    out="$(cd "$RC_PROJ" && "$VIX_BIN" claude "$off" off-claude)"
+    assert_line "$out" "ARGS=add --attach . -t off-claude -c claude --auto-mode " "vix claude $off overrides VIX_REMOTE_CONTROL=1"
+    out="$(cd "$RC_PROJ" && "$VIX_BIN" codex "$off" off-codex)"
+    assert_line "$out" "ARGS=add --attach . -t off-codex -c codex " "vix codex $off is a clean no-op"
+done
+out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --remote --no-remote last-off)"
+assert_line "$out" "ARGS=add --attach . -t last-off -c claude --auto-mode " "last CLI flag --no-remote wins"
+out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --no-remote --remote last-on)"
+assert_line "$out" "ARGS=add --attach . -t last-on -c claude --auto-mode --extra-arg --remote-control " "last CLI flag --remote wins"
+
+# Caller env VIX_REMOTE_CONTROL=0 and tool-specific overrides win over config.env
+out="$(cd "$RC_PROJ" && VIX_REMOTE_CONTROL=0 "$VIX_BIN" agy env-off)"
+assert_line "$out" "ARGS=add --attach . -t env-off -c antigravity " "caller VIX_REMOTE_CONTROL=0 overrides config.env"
+out="$(cd "$RC_PROJ" && VIX_AGY_REMOTE_CONTROL=0 "$VIX_BIN" agy tool-off)"
+assert_line "$out" "ARGS=add --attach . -t tool-off -c antigravity " "VIX_AGY_REMOTE_CONTROL=0 overrides VIX_REMOTE_CONTROL=1"
+out="$(cd "$RC_PROJ" && VIX_REMOTE_CONTROL=0 VIX_CLAUDE_REMOTE_CONTROL=1 "$VIX_BIN" claude tool-on)"
+assert_line "$out" "ARGS=add --attach . -t tool-on -c claude --auto-mode --extra-arg --remote-control " "VIX_CLAUDE_REMOTE_CONTROL=1 overrides VIX_REMOTE_CONTROL=0"
+
+# 17d. Work-directory guardrail inside VIX_AUTO_PROFILE_DIR
+out="$(cd "$HOME/auto/repo" && CLAUDE_CONFIG_DIR=/should/clear "$VIX_BIN" claude work-rc)"
+assert_line "$out" "ARGS=add --attach . -t work-rc -c claude --account team --auto-mode --extra-arg --remote-control " "vix claude inside AUTO_DIR keeps team account with remote-control"
+assert_env_cleared "$out" "vix claude inside AUTO_DIR clears CLAUDE_CONFIG_DIR with remote-control"
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy unrouted-work-agy)"
+assert_line "$out" "ARGS=add --attach . -t unrouted-work-agy -c antigravity " "unrouted vix agy inside AUTO_DIR must not auto-enable remote-control from config"
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy -p team routed-work-agy)"
+assert_line "$out" "ARGS=add --attach . -t routed-work-agy -c antigravity\\ --remote-control --account team " "routed vix agy -p team inside AUTO_DIR auto-enables remote-control"
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --remote explicit-work-agy)"
+assert_line "$out" "ARGS=add --attach . -t explicit-work-agy -c antigravity\\ --remote-control " "explicit vix agy --remote inside AUTO_DIR is honored"
+
+# 17e. Deduplication, custom -c/--cmd handling, and fail-closed validation
+out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --remote --extra-arg --remote-control dedup-rc)"
+assert_line "$out" "ARGS=add --attach . -t dedup-rc -c claude --auto-mode --extra-arg --remote-control " "must not duplicate user-supplied --extra-arg --remote-control"
+out="$(cd "$RC_PROJ" && "$VIX_BIN" agy -c custom-agy custom-cmd-cfg)"
+assert_line "$out" "ARGS=add --attach . -t custom-cmd-cfg -c antigravity -c custom-agy " "VIX_REMOTE_CONTROL=1 skips auto-injection when user passes custom -c"
+out="$(cd "$RC_PROJ" && "$VIX_BIN" codex --remote ws://127.0.0.1:9000)"
+assert_line "$out" "ARGS=add --attach . -c codex --remote ws://127.0.0.1:9000 " "vix codex must pass --remote <ADDR> through untouched"
+
+for bad_cmd in \
+    "codex --remote-control" \
+    "codex --remote-control=foo" \
+    "agy --remote=named" \
+    "agy --remote-control=named" \
+    "agy --remote -c custom" \
+    "claude --remote --cmd custom" \
+    "claude --remote=" \
+    "claude --remote-control=" \
+    "claude --remote=-badname"; do
+    # shellcheck disable=SC2086
+    if out="$(cd "$RC_PROJ" && "$VIX_BIN" $bad_cmd 2>&1)"; then
+        fail "vix $bad_cmd must fail closed: $out"
+    fi
+done
+if out="$(cd "$RC_PROJ" && "$VIX_BIN" claude --remote=$'bad\nname' 2>&1)"; then
+    fail "vix claude --remote with control char must fail closed: $out"
+fi
+if out="$(cd "$RC_PROJ" && VIX_REMOTE_CONTROL=bogus "$VIX_BIN" agy bad-env 2>&1)"; then
+    fail "invalid VIX_REMOTE_CONTROL value must fail closed: $out"
 fi
