@@ -1,3 +1,8 @@
+## [0.3.0] - 2026-12-23
+
+### Features
+
+- *(cli)* Native remote-control bridging for agy and claude sessions ([#18](https://github.com/viplix3/vix/pull/18))
 ## [0.2.0] - 2026-12-23
 
 ### Bug Fixes
