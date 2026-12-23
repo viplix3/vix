@@ -377,9 +377,18 @@ tmux -L default kill-server
 tmux -Ldefault kill-server
 tmux -S /tmp/tmux-1000/default kill-server
 tmux -S/tmp/tmux-1000/default kill-server
+tmux -S //tmp/tmux-1000/default kill-server
+tmux -S /tmp/./tmux-1000/default kill-server
+tmux -S /tmp/tmux-1000/./default kill-server
+tmux -S /tmp/tmux-1000/../tmux-1000/default kill-server
+tmux -S /tmp/tmux-1000/default -L foo kill-server
 tmux -S /private/tmp/tmux-501/default kill-server
 tmux -uL default kill-server
 tmux list-sessions \; kill-server
+tmux ls\; kill-server
+tmux ls';' kill-server
+tmux kill-ser
+tmux kill-serv
 bash -c 'tmux kill-server'
 eval 'tmux kill-server'
 VIX_ALLOW_TMUX_KILL_SERVER=1 tmux kill-server
@@ -395,9 +404,10 @@ tmux -uL test-sock kill-server
 tmux -S /tmp/test-sandbox/tmux.sock kill-server
 tmux -S/tmp/test-sandbox/tmux.sock kill-server
 tmux -S /tmp/test-sandbox/tmux-1000/default kill-server
+tmux -L default -S /tmp/test-sandbox/tmux.sock kill-server
 tmux kill-session -t worker
 tmux list-sessions
-tmux send-keys -t s "tmux kill-server" Enter
+tmux rename-session kill-server
 tmux display-message kill-server
 echo "tmux kill-server"
 grep kill-server hooks/tool-guard.sh

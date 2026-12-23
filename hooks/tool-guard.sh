@@ -27,12 +27,12 @@ if ! cmd="$(printf '%s' "$input" | jq -r 'select(.tool_name == "Bash") | .tool_i
 fi
 prefilter="${cmd//\\$'\n'/}"
 case "$prefilter" in
-    *push*|*personal*|*kill-server*) ;;
+    *push*|*personal*|*kill-ser*) ;;
     *) exit 0 ;;
 esac
 
 # Split the command the way a shell would (quotes, substitutions, heredocs,
-# redirections) and print "push" / "personal" for each offending simple command.
+# redirections) and print "push" / "personal" / "tmux_kill" for each offending simple command.
 # \047 is a single quote. State is indexed by d, the nesting depth: C = finished
 # words, W = current word, H = have a word, K = skip next word (redirect target),
 # NQ/QD/QT = pending heredocs (count, delimiter, strip tabs).
@@ -179,7 +179,7 @@ function reparse(text,   s0, p0, n0) {
     s = s0; p = p0; n = n0
 }
 function base(w) { sub(/^.*\//, "", w); return w }
-function check(words,   a, k, i, j, w, rest, remote, dest, sock, sock_type, opt, ch, at_cmd, has_kill, safe) {
+function check(words,   a, k, i, j, w, rest, remote, dest, has_s, sock_s, has_l, sock_l, opt, ch, at_cmd, has_kill, safe, norm) {
     k = split(words, a, SEP) - 1
     # Skip assignments, shell keywords, and wrappers with their options.
     for (i = 1; i <= k; i++) {
@@ -233,16 +233,23 @@ function check(words,   a, k, i, j, w, rest, remote, dest, sock, sock_type, opt,
             if (dest == "main" || dest == "master" || dest ~ /\*/) print "push"
         }
     } else if (w == "tmux") {
-        sock = ""; sock_type = ""
+        has_s = 0; sock_s = ""; has_l = 0; sock_l = ""
         for (i++; i <= k && a[i] ~ /^-/; i++) {
             if (a[i] == "--") { i++; break }
             opt = a[i]
             for (j = 2; j <= length(opt); j++) {
                 ch = substr(opt, j, 1)
-                if (ch == "L" || ch == "S") {
-                    sock_type = ch
-                    if (j < length(opt)) { sock = substr(opt, j + 1) }
-                    else if (i < k) { i++; sock = a[i] }
+                if (ch == "S") {
+                    has_s = 1
+                    if (j < length(opt)) { sock_s = substr(opt, j + 1) }
+                    else if (i < k) { i++; sock_s = a[i] }
+                    else { sock_s = "" }
+                    break
+                } else if (ch == "L") {
+                    has_l = 1
+                    if (j < length(opt)) { sock_l = substr(opt, j + 1) }
+                    else if (i < k) { i++; sock_l = a[i] }
+                    else { sock_l = "" }
                     break
                 } else if (ch == "f" || ch == "T" || ch == "c") {
                     if (j == length(opt) && i < k) i++
@@ -252,13 +259,20 @@ function check(words,   a, k, i, j, w, rest, remote, dest, sock, sock_type, opt,
         }
         at_cmd = 1; has_kill = 0
         for (; i <= k; i++) {
-            if (at_cmd && a[i] == "kill-server") { has_kill = 1; break }
-            at_cmd = (a[i] == ";")
+            if (at_cmd && a[i] ~ /^kill-ser(v(er?)?)?$/) { has_kill = 1; break }
+            at_cmd = (a[i] == ";" || (a[i] ~ /;$/ && a[i] !~ /\\;$/))
         }
         if (has_kill) {
             safe = 0
-            if (sock_type == "L" && sock != "" && sock != "default") safe = 1
-            if (sock_type == "S" && sock != "" && sock != "default" && sock !~ /^(\/private)?\/tmp\/+tmux-[0-9]+\/+(\.\/)*default$/ && sock !~ /\/\.\.\//) safe = 1
+            # In tmux, -S always takes precedence over -L (any -L is ignored).
+            if (has_s) {
+                norm = sock_s
+                gsub(/\/+/, "/", norm)
+                while (gsub(/\/\.\//, "/", norm) > 0) {}
+                if (norm != "" && norm != "default" && norm !~ /^(\/private)?\/tmp\/tmux-[0-9]+\/default$/ && norm !~ /(^|\/)\.\.(\/|$)/) safe = 1
+            } else if (has_l) {
+                if (sock_l != "" && sock_l != "default") safe = 1
+            }
             if (!safe) print "tmux_kill"
         }
     }
