@@ -15,17 +15,21 @@ Usage: vix-review.sh [options]
 
   --by claude|agy   Verifier CLI (default: the opposite of the calling agent, else claude)
   --base <ref>      Compare against the merge base with <ref> (default: the main branch)
-  --work            Force the work Claude profile (automatic under $VIX_AUTO_PROFILE_DIR)
+  --work            Force work-profile isolation (automatic under $VIX_AUTO_PROFILE_DIR)
+  --allow-default   Allow agy (default login) to review work repos
   --step <id>       Track the review as a vix-plan step
   --note <text>     Extra context for the verifier
   --dry-run         Print the resolved verifier without calling it
   -h, --help        Show this help
+
+Settings (~/.config/vix/config.env):
+  VIX_ALLOW_DEFAULT_TOOLS  Allow default login in work repos (e.g. agy)
 USAGE
 }
 
 die() { echo "Error: $*" >&2; exit 1; }
 
-by="" base="" step="" note="" work=0 dry_run=0
+by="" base="" step="" note="" work=0 allow_default=0 dry_run=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --by|--base|--step|--note)
@@ -39,6 +43,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --work) work=1 ;;
+        --allow-default) allow_default=1 ;;
         --dry-run) dry_run=1 ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1" ;;
@@ -80,6 +85,12 @@ case "$by" in
     agy)
         bin="${VIX_AGY_BIN:-agy}"
         flags=(--mode plan --output-format json)
+        unset ANTIGRAVITY_DATA_DIR ANTIGRAVITY_APP_DATA_DIR
+        # agy always uses its default (~/.gemini) login, so a work review needs an explicit opt-in.
+        if [ "$work" -eq 1 ]; then
+            vix_require_default_optin agy "$allow_default" \
+                "Error: refusing agy for a work repo: agy ignores agent-deck profile slots and always uses its default ~/.gemini login (if that login is approved for work code, pass --allow-default or set VIX_ALLOW_DEFAULT_TOOLS=agy)" || exit 1
+        fi
         ;;
     *) die "--by must be claude or agy (got: $by)" ;;
 esac

@@ -31,7 +31,7 @@ Coordinate work deterministically with `vix plan`, `vix dispatch`, `vix review`,
 ## 2. Dispatch Nested Worktree Workers (`vix dispatch`)
 
 `vix dispatch` deterministically enforces:
-- `$VIX_AUTO_PROFILE_DIR` routing (refuses `-p personal` for Claude inside work repos; defaults to `$VIX_AUTO_PROFILE`).
+- `$VIX_AUTO_PROFILE_DIR` routing (refuses `-p personal` inside work repos for all tools; defaults `claude` to `$VIX_AUTO_PROFILE`, auto-routes `codex` when `agent-deck accounts` lists `[profiles.<name>.codex]`, and fails closed otherwise (always for `agy`, even with `-p`, since it ignores profile slots) unless `--allow-default` / `VIX_ALLOW_DEFAULT_TOOLS`).
 - Automatic parent linking (`AGENTDECK_INSTANCE_ID` -> `--parent`, nesting workers under this session in `agent-deck`).
 - Anti-recursion worker contract header (TDD Red -> Green -> Refactor + mandatory Empirical Proof Block).
 - Optional live plan tracking (`--step <id>`) and fail-closed waiting (`--wait`).

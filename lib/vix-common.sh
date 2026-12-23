@@ -4,10 +4,9 @@
 # hub discovery, portable locking, and the single canonical secret regex.
 set -euo pipefail
 
-if [ -n "${_VIX_COMMON_LOADED:-}" ]; then
+if declare -F vix_load_config >/dev/null 2>&1; then
     return 0
 fi
-_VIX_COMMON_LOADED=1
 
 # Single source of truth for secret/credential scanning across checks, hooks,
 # CI, and vix memory. Enforced unique by checks/rules/05-single-secret-pattern.sh.
@@ -36,7 +35,6 @@ vix_load_config() {
     local _h_agy_rc="${VIX_AGY_REMOTE_CONTROL+1}" _v_agy_rc="${VIX_AGY_REMOTE_CONTROL:-}"
     local _h_claude_rc="${VIX_CLAUDE_REMOTE_CONTROL+1}" _v_claude_rc="${VIX_CLAUDE_REMOTE_CONTROL:-}"
     local _h_allow_def="${VIX_ALLOW_DEFAULT_TOOLS+1}" _v_allow_def="${VIX_ALLOW_DEFAULT_TOOLS:-}"
-    local _v_agy_wdir="${VIX_AGY_WORK_DATA_DIR:-}"
     local _v_hub_ssh="${VIX_HUB_SSH:-}"
     local _v_hub_user="${VIX_HUB_USER:-}"
     local _v_leg_hub="${AGENT_CTL_HUB_SSH:-}"
@@ -64,7 +62,6 @@ vix_load_config() {
     [ -n "$_h_agy_rc" ] && VIX_AGY_REMOTE_CONTROL="$_v_agy_rc"
     [ -n "$_h_claude_rc" ] && VIX_CLAUDE_REMOTE_CONTROL="$_v_claude_rc"
     [ -n "$_h_allow_def" ] && VIX_ALLOW_DEFAULT_TOOLS="$_v_allow_def"
-    [ -n "$_v_agy_wdir" ] && VIX_AGY_WORK_DATA_DIR="$_v_agy_wdir"
     [ -n "$_v_hub_ssh" ] && VIX_HUB_SSH="$_v_hub_ssh"
     [ -n "$_v_hub_user" ] && VIX_HUB_USER="$_v_hub_user"
     [ -n "$_v_leg_hub" ] && AGENT_CTL_HUB_SSH="$_v_leg_hub"
@@ -122,162 +119,31 @@ vix_expand_tilde() {
     esac
 }
 
-# vix_profile_slot_dir <profile> <tool>:
-#   Looks up [profiles.<profile>.<tool>] (data_dir for antigravity, config_dir
-#   for claude/codex) in ${XDG_CONFIG_HOME:-$HOME/.config}/agent-deck/config.toml.
-#   Prints the tilde-expanded directory and returns 0 if found, 1 if absent,
-#   or 2 if config.toml cannot be parsed cleanly (fail closed).
-vix_profile_slot_dir() {
-    local profile="$1" tool="$2" key cfg val="" rc=0
-    case "$tool" in
-        agy|antigravity) tool="antigravity"; key="data_dir" ;;
-        claude|codex)    key="config_dir" ;;
-        *) echo "Error: unknown tool '${tool}' in vix_profile_slot_dir." >&2; return 2 ;;
+# vix_has_account_slot <profile> <harness>:
+#   Asks agent-deck, the parser that routes --account, whether
+#   [profiles.<profile>.<harness>] exists, so routing never depends on a local TOML parser.
+#   Returns 0 if listed, 1 if not, or 2 if agent-deck cannot read its config.
+vix_has_account_slot() {
+    local out
+    out="$(agent-deck accounts --harness "$2" --json)" || return 2
+    case "$out" in
+        *"\"name\":\"$1\""*) return 0 ;;
+        *) return 1 ;;
     esac
-    cfg="${CFG_BASE:-${XDG_CONFIG_HOME:-$HOME/.config}}/agent-deck/config.toml"
-    [ -f "$cfg" ] || return 1
+}
 
-    if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
-        val="$(python3 -I -c '
-import sys, tomllib
-path, profile, tool, key = sys.argv[1:5]
-try:
-    with open(path, "rb") as fh:
-        data = tomllib.load(fh)
-except Exception as exc:
-    print(f"Error: invalid TOML in {path}: {exc}", file=sys.stderr)
-    sys.exit(2)
-profiles = data.get("profiles")
-if not isinstance(profiles, dict):
-    sys.exit(1)
-entry = profiles.get(profile)
-if not isinstance(entry, dict):
-    sys.exit(1)
-slot = entry.get(tool)
-if not isinstance(slot, dict):
-    sys.exit(1)
-val = slot.get(key)
-if isinstance(val, str) and val.strip():
-    print(val.strip())
-    sys.exit(0)
-sys.exit(1)
-' "$cfg" "$profile" "$tool" "$key")" || rc=$?
-        [ "$rc" -eq 0 ] || return "$rc"
-        vix_expand_tilde "$val"
-        return 0
-    fi
-
-    val="$(awk -v tp="$profile" -v tt="$tool" -v tk="$key" '
-        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
-        function unquote(s) {
-            s = trim(s)
-            if ((s ~ /^".*"$/) || (s ~ /^\047.*\047$/)) {
-                return substr(s, 2, length(s) - 2)
-            }
-            return s
-        }
-        function split_keys(s, out,    i, c, q, tok, n) {
-            n = 0; q = ""; tok = ""
-            for (i = 1; i <= length(s); i++) {
-                c = substr(s, i, 1)
-                if (q != "") {
-                    tok = tok c
-                    if (c == q) q = ""
-                } else if (c == "\"" || c == "\047") {
-                    q = c; tok = tok c
-                } else if (c == ".") {
-                    out[++n] = unquote(tok); tok = ""
-                } else {
-                    tok = tok c
-                }
-            }
-            if (trim(tok) != "") out[++n] = unquote(tok)
-            return n
-        }
-        function scan_value(text,    i, L, c, q) {
-            i = 1; L = length(text); q = ""
-            while (i <= L) {
-                if (ml_quote != "") {
-                    if (ml_quote == "\"\"\"" && substr(text, i, 1) == "\\") { i += 2; continue }
-                    if (substr(text, i, 3) == ml_quote) { ml_quote = ""; i += 3; continue }
-                    i++; continue
-                }
-                if (q != "") {
-                    c = substr(text, i, 1)
-                    if (q == "\"" && c == "\\") { i += 2; continue }
-                    if (c == q) q = ""
-                    i++; continue
-                }
-                c = substr(text, i, 1)
-                if (c == "#") break
-                if (substr(text, i, 3) == "\"\"\"") { ml_quote = "\"\"\""; i += 3; continue }
-                if (substr(text, i, 3) == "\047\047\047") { ml_quote = "\047\047\047"; i += 3; continue }
-                if (c == "\"" || c == "\047") { q = c; i++; continue }
-                if (c == "[") { arr_depth++ }
-                else if (c == "]") {
-                    arr_depth--
-                    if (arr_depth < 0) { bad = 1; return }
-                }
-                i++
-            }
-            if (q != "") bad = 1
-        }
-        BEGIN { in_slot = 0; found = ""; bad = 0; arr_depth = 0; ml_quote = "" }
-        {
-            if (ml_quote != "" || arr_depth > 0) {
-                scan_value($0)
-                if (bad) exit 2
-                next
-            }
-            line = trim($0)
-            if (line == "" || line ~ /^#/) next
-            if (line ~ /^\[/) {
-                if (line ~ /^\[\[[^][]+\]\][[:space:]]*(#.*)?$/) {
-                    in_slot = 0
-                    next
-                }
-                if (line ~ /^\[[^][]+\][[:space:]]*(#.*)?$/) {
-                    in_slot = 0
-                    sub(/\][[:space:]]*(#.*)?$/, "", line)
-                    sub(/^\[/, "", line)
-                    n = split_keys(line, segs)
-                    if (n == 3 && segs[1] == "profiles" && segs[2] == tp && segs[3] == tt) {
-                        in_slot = 1
-                    }
-                    next
-                }
-                bad = 1
-                exit 2
-            }
-            eq = index(line, "=")
-            if (eq <= 1) {
-                bad = 1
-                exit 2
-            }
-            rhs = trim(substr(line, eq + 1))
-            scan_value(rhs)
-            if (bad) exit 2
-            if (in_slot) {
-                lhs = trim(substr(line, 1, eq - 1))
-                if (unquote(lhs) == tk) {
-                    if (rhs ~ /^"/) { sub(/^"/, "", rhs); sub(/".*$/, "", rhs) }
-                    else if (rhs ~ /^\047/) { sub(/^\047/, "", rhs); sub(/\047.*$/, "", rhs) }
-                    else { sub(/[[:space:]]*(#.*)?$/, "", rhs) }
-                    found = trim(rhs)
-                }
-            }
-        }
-        END {
-            if (bad || arr_depth != 0 || ml_quote != "") {
-                print "Error: invalid TOML in " FILENAME > "/dev/stderr"
-                exit 2
-            }
-            if (found != "") { print found; exit 0 }
-            exit 1
-        }
-    ' "$cfg")" || rc=$?
-    [ "$rc" -eq 0 ] || return "$rc"
-    vix_expand_tilde "$val"
+# vix_require_default_optin <tool> <allow_default 0|1> <error line>...:
+#   Returns 0 if the tool may use its default login (--allow-default or
+#   VIX_ALLOW_DEFAULT_TOOLS); otherwise prints the error lines and returns 1.
+vix_require_default_optin() {
+    local tool="$1" allow="$2" rc=0
+    shift 2
+    [ "$allow" = 1 ] && return 0
+    vix_tool_allows_default "$tool" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    # rc 2: vix_tool_allows_default already explained the invalid allowlist.
+    [ "$rc" -eq 2 ] || printf '%s\n' "$@" >&2
+    return 1
 }
 
 # vix_tool_allows_default <tool>:

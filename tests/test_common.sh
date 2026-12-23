@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TDD tests for lib/vix-common.sh (shared config loading, AUTO_DIR detection,
-# profile slot lookup, allowlist validation, hub discovery, and portable locks).
+# account slot lookup via agent-deck, allowlist validation, hub discovery, and portable locks).
 set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -11,7 +11,7 @@ unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
       AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
       VIX_MEMORY_DIR VIX_MEMORY_PEERS VIX_MEMORY_SYNC_PROFILES VIX_HOST_ID \
       VIX_REMOTE_CONTROL VIX_AGY_REMOTE_CONTROL VIX_CLAUDE_REMOTE_CONTROL \
-      VIX_ALLOW_DEFAULT_TOOLS VIX_AGY_WORK_DATA_DIR \
+      VIX_ALLOW_DEFAULT_TOOLS \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
       GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
@@ -69,6 +69,12 @@ got="$(
 )"
 assert_eq "$got" "$HOME/cfg-work|corp" "empty VIX_AUTO_PROFILE_DIR/PROFILE must not override config.env"
 
+# 1b. Exported _VIX_COMMON_LOADED must NOT skip loading lib/vix-common.sh
+got="$(
+    _VIX_COMMON_LOADED=1 bash -c 'source "$1"; printf "%s" "${VIX_SECRET_PATTERN:+loaded}"' _ "$COMMON"
+)"
+assert_eq "$got" "loaded" "exported _VIX_COMMON_LOADED must not prevent sourcing lib/vix-common.sh"
+
 # 2. vix_in_auto_dir: direct dir, subdir, symlink, external linked worktree, and sibling rejection
 mkdir -p "$HOME/cfg-work/repo/sub" "$HOME/cfg-workshop" "$HOME/oss"
 git -C "$HOME/cfg-work/repo" init -q
@@ -89,77 +95,41 @@ done
 (cd "$HOME/oss" && vix_in_auto_dir "/") || fail "AUTO_DIR=/ must match any directory"
 assert_eq "$(vix_resolved_auto_dir "/")" "/" "vix_resolved_auto_dir must preserve /"
 
-# 3. vix_profile_slot_dir: tomllib and awk fallback, ~ expansion, missing slot, invalid TOML
-AD_CFG="$XDG_CONFIG_HOME/agent-deck/config.toml"
-cat > "$AD_CFG" <<'TOML'
-[profiles.corp.claude]
-config_dir = "~/.claude-corp"
+# 3. vix_has_account_slot asks agent-deck (the parser that routes --account), never parses config.toml itself
+AD_STUB="$TMP/ad-stub"
+mkdir -p "$AD_STUB"
+cat > "$AD_STUB/agent-deck" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$*" = "accounts --harness codex --json" ] || { echo "unexpected: $*" >&2; exit 9; }
+[ -z "${FAKE_ACCOUNTS_RC:-}" ] || { echo "Error: load config: parse error" >&2; exit "$FAKE_ACCOUNTS_RC"; }
+printf '%s\n' "${FAKE_CODEX_ACCOUNTS:-[]}"
+EOF
+chmod +x "$AD_STUB/agent-deck"
+slot_rc() { local rc=0; PATH="$AD_STUB:$PATH" vix_has_account_slot "$@" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
+export FAKE_CODEX_ACCOUNTS='[{"name":"corp","config_dir":"/h/.codex-corp","exists":true},{"name":"work-old","config_dir":"/h/x","exists":false}]'
+assert_eq "$(slot_rc corp codex)" "0" "listed codex slot must return 0"
+assert_eq "$(slot_rc work codex)" "1" "unlisted slot (even with a name prefix match) must return 1"
+assert_eq "$(FAKE_CODEX_ACCOUNTS='[{"name":"x","config_dir":"/h/\"name\":\"corp\"","exists":true}]' slot_rc corp codex)" "1" "escaped name inside another field must not match"
+assert_eq "$(FAKE_CODEX_ACCOUNTS='[]' slot_rc corp codex)" "1" "empty account list must return 1"
+assert_eq "$(FAKE_ACCOUNTS_RC=1 slot_rc corp codex)" "2" "agent-deck config errors must fail closed (2)"
+# Source of truth is agent-deck: a config.toml slot that agent-deck does not list is not a slot
+mkdir -p "$XDG_CONFIG_HOME/agent-deck"
+printf '[profiles.corp.codex]\nconfig_dir = "~/.codex-corp"\n' > "$XDG_CONFIG_HOME/agent-deck/config.toml"
+assert_eq "$(FAKE_CODEX_ACCOUNTS='[]' slot_rc corp codex)" "1" "config.toml alone must not count as a slot"
+rm -f "$XDG_CONFIG_HOME/agent-deck/config.toml"
+unset FAKE_CODEX_ACCOUNTS
+! declare -F vix_profile_slot_dir >/dev/null || fail "the local TOML slot parser must stay deleted (agent-deck is the parser)"
 
-[profiles.corp.antigravity]
-data_dir = "~/.gemini-corp"
-
-[profiles.'sq'.codex]
-config_dir = '/opt/codex-sq'
-TOML
-
-NO_PY_BIN="$TMP/no-py"
-mkdir -p "$NO_PY_BIN"
-printf '#!/usr/bin/env bash\nexit 1\n' > "$NO_PY_BIN/python3"
-chmod +x "$NO_PY_BIN/python3"
-
-for p in "$PATH" "$NO_PY_BIN:$PATH"; do
-    got="$(PATH="$p" bash -c 'source "$1"; vix_profile_slot_dir corp claude' _ "$COMMON")"
-    assert_eq "$got" "$HOME/.claude-corp" "claude slot dir (PATH=$p)"
-    got="$(PATH="$p" bash -c 'source "$1"; vix_profile_slot_dir corp antigravity' _ "$COMMON")"
-    assert_eq "$got" "$HOME/.gemini-corp" "antigravity slot dir (PATH=$p)"
-    got="$(PATH="$p" bash -c 'source "$1"; vix_profile_slot_dir corp agy' _ "$COMMON")"
-    assert_eq "$got" "$HOME/.gemini-corp" "agy alias slot dir (PATH=$p)"
-    got="$(PATH="$p" bash -c 'source "$1"; vix_profile_slot_dir sq codex' _ "$COMMON")"
-    assert_eq "$got" "/opt/codex-sq" "single-quoted codex slot dir (PATH=$p)"
-    rc=0
-    PATH="$p" bash -c 'source "$1"; vix_profile_slot_dir corp codex' _ "$COMMON" >/dev/null 2>&1 || rc=$?
-    assert_eq "$rc" "1" "missing slot must return 1 (PATH=$p)"
-done
-
-if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
-    printf '[broken\n' > "$AD_CFG"
-    rc=0
-    vix_profile_slot_dir corp claude >/dev/null 2>&1 || rc=$?
-    assert_eq "$rc" "2" "invalid TOML must return 2 (fail closed)"
-fi
-
-# Both tomllib and awk fallback: multiline arrays stay valid; malformed TOML after a valid slot returns 2
-cat > "$AD_CFG" <<'TOML'
-[other]
-items = [
-    "one",
-    ["two", "three"],
-]
-
-[profiles.corp.claude]
-config_dir = "~/.claude-corp"
-TOML
-for p in "$PATH" "$NO_PY_BIN:$PATH"; do
-    got="$(PATH="$p" bash -c 'source "$1"; vix_profile_slot_dir corp claude' _ "$COMMON")"
-    assert_eq "$got" "$HOME/.claude-corp" "multiline array TOML must stay valid (PATH=$p)"
-done
-
-cat > "$AD_CFG" <<'TOML'
-[profiles.corp.claude]
-config_dir = "~/.claude-corp"
-
-[broken
-TOML
-for p in "$PATH" "$NO_PY_BIN:$PATH"; do
-    rc=0
-    PATH="$p" bash -c 'source "$1"; vix_profile_slot_dir corp claude' _ "$COMMON" >/dev/null 2>&1 || rc=$?
-    assert_eq "$rc" "2" "malformed TOML after matching slot must return 2 (PATH=$p)"
-done
-
-rm -f "$AD_CFG"
-rc=0
-vix_profile_slot_dir corp claude >/dev/null 2>&1 || rc=$?
-assert_eq "$rc" "1" "missing config.toml must return 1"
+# 3b. vix_require_default_optin: flag or VIX_ALLOW_DEFAULT_TOOLS permits; otherwise prints the reason and returns 1
+vix_require_default_optin agy 1 "unused" 2>/dev/null || fail "--allow-default must permit"
+VIX_ALLOW_DEFAULT_TOOLS=agy vix_require_default_optin antigravity 0 "unused" 2>/dev/null || fail "VIX_ALLOW_DEFAULT_TOOLS=agy must permit antigravity"
+rc=0; err="$(VIX_ALLOW_DEFAULT_TOOLS=codex vix_require_default_optin agy 0 "Error: line one" "line two" 2>&1)" || rc=$?
+assert_eq "$rc" "1" "unlisted tool must be refused"
+assert_eq "$err" $'Error: line one\nline two' "refusal must print the caller's lines"
+rc=0; err="$(VIX_ALLOW_DEFAULT_TOOLS=bogus vix_require_default_optin agy 0 "Error: unused" 2>&1)" || rc=$?
+assert_eq "$rc" "1" "invalid VIX_ALLOW_DEFAULT_TOOLS must be refused"
+grep -qF "VIX_ALLOW_DEFAULT_TOOLS" <<<"$err" || fail "invalid allowlist must explain itself: $err"
 
 # 4. vix_tool_allows_default: normalization, multiline values, and fail-closed validation
 VIX_ALLOW_DEFAULT_TOOLS="agy, codex" vix_tool_allows_default antigravity || fail "agy must allow antigravity"
@@ -226,6 +196,16 @@ done
 wait
 assert_eq "$(cat "$COUNTER")" "4" "no-flock vix_with_lock lost updates"
 [ ! -e "$LOCK_DIR/.nf.lock.pid" ] || fail "no-flock vix_with_lock left lock file behind"
+
+# Failing command under no-flock must propagate non-zero status and clean up lock file
+rc=0
+PATH="$NOFLOCK_BIN" bash -c '
+    source "$1"
+    fail_cmd() { return 7; }
+    vix_with_lock "$2" 20 0.05 fail_cmd
+' _ "$COMMON" "$LOCK_DIR/.nf-fail" || rc=$?
+assert_eq "$rc" "7" "no-flock vix_with_lock must propagate failing command exit status"
+[ ! -e "$LOCK_DIR/.nf-fail.lock.pid" ] || fail "no-flock vix_with_lock left lock file behind after command failure"
 
 # 6. vix_discover_hub_host: unique same-user hub only
 STUB_TS="$TMP/ts-bin"

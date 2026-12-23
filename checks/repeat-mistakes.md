@@ -14,6 +14,7 @@
 | `03-repo-hygiene.sh` | Diverging `CLAUDE.md`/`AGENTS.md`, malformed `SKILL.md` frontmatter, or non-executable rules | `checks/rules/03-repo-hygiene.sh` |
 | `04-no-em-dash.sh` | Unicode em-dashes (U+2014) in repo docs, comments, or code | `checks/rules/04-no-em-dash.sh` |
 | `05-single-secret-pattern.sh` | Copy-pasted secret regexes drifting across hooks, checks, CI, and scripts | `checks/rules/05-single-secret-pattern.sh` |
+| (removed at root for routing) | Local awk/`tomllib` re-implementation of agent-deck's `config.toml` slot parsing drifting from agent-deck (4 review rounds in PR #21/#22). Remaining exposure: `vix account add|ls` still parse locally (display/write only, not routing) | Routing parser deleted: slot lookup goes through `vix_has_account_slot` (`agent-deck accounts --json`); `tests/test_common.sh` fails if `vix_profile_slot_dir` returns and proves a `config.toml` slot agent-deck does not list is ignored |
 
 ## Strike-1 Watchlist
 

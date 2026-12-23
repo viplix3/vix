@@ -9,16 +9,35 @@ ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 ROOT="$(cd -P "$ROOT" && pwd)"
 
 list="$(mktemp)"
-trap 'rm -f "$list"' EXIT
-if ! find "$ROOT" \( -path "$ROOT/.git" -o -path "$ROOT/.worktrees" \) -prune -o -type f -print0 > "$list"; then
-    echo "05-single-secret-pattern: find failed while scanning ${ROOT}" >&2
-    exit 1
+errs="$(mktemp)"
+trap 'rm -f "$list" "$errs"' EXIT
+use_git=0
+if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    use_git=1
+    # git ls-files only warns (exit 0) on unreadable directories, so any stderr fails closed.
+    if ! git -C "$ROOT" ls-files -z --cached --others --exclude-standard > "$list" 2> "$errs" || [ -s "$errs" ]; then
+        echo "05-single-secret-pattern: git ls-files failed while scanning ${ROOT}" >&2
+        cat "$errs" >&2
+        exit 1
+    fi
+else
+    if ! find "$ROOT" \( -path "$ROOT/.git" -o -path "$ROOT/.worktrees" \) -prune -o -type f -print0 > "$list"; then
+        echo "05-single-secret-pattern: find failed while scanning ${ROOT}" >&2
+        exit 1
+    fi
 fi
 
 violations=()
 
-while IFS= read -r -d '' f; do
-    rel="${f#"$ROOT/"}"
+while IFS= read -r -d '' entry; do
+    if [ "$use_git" -eq 1 ]; then
+        rel="$entry"
+        f="${ROOT}/${rel}"
+        [ ! -L "$f" ] && [ -f "$f" ] || continue
+    else
+        f="$entry"
+        rel="${f#"$ROOT/"}"
+    fi
     case "$rel" in
         lib/vix-common.sh|checks/rules/05-single-secret-pattern.sh|checks/repeat-mistakes.md|tests/*)
             continue

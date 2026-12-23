@@ -21,7 +21,7 @@ vix review --by claude --base main  # explicit verifier and diff base
 vix review --work --step 3          # force work profile and track in vix plan
 ```
 
-`vix review` enforces read-only plan mode, refuses `claude-personal` inside `$VIX_AUTO_PROFILE_DIR`, parses `VERDICT: PASS` vs `CHANGES_REQUIRED` fail-closed (exit `0` only on `PASS`), and records `.git/vix-reviewed-sha` on `PASS`.
+`vix review` enforces read-only plan mode, enforces work isolation inside `$VIX_AUTO_PROFILE_DIR` (refuses `claude-personal`; refuses `agy` in work repos unless `--allow-default` / `VIX_ALLOW_DEFAULT_TOOLS=agy`, since agy ignores profile slots), parses `VERDICT: PASS` vs `CHANGES_REQUIRED` fail-closed (exit `0` only on `PASS`), and records `.git/vix-reviewed-sha` on `PASS`.
 
 Always report back: verifier/profile used, `VERDICT`, findings summary, `permission_denials`, and `session_id` / `conversation_id`.
 

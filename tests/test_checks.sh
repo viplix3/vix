@@ -385,3 +385,37 @@ if [ "$(id -u)" -ne 0 ]; then
     fi
     chmod 700 "$UNREAD_SS/locked"
 fi
+
+# Inside a git repo, rule 05 skips gitignored files (e.g. .handoff/) while catching tracked and untracked files
+GIT_SS="$TMP/git-single-sec"
+mkdir -p "$GIT_SS/lib" "$GIT_SS/.handoff"
+git -C "$GIT_SS" init -q
+printf '.handoff/\n' > "$GIT_SS/.gitignore"
+printf '#!/usr/bin/env bash\nset -euo pipefail\nVIX_SECRET_PATTERN='\''gh[pousr]_[A-Za-z0-9]{20,}'\''\n' > "$GIT_SS/lib/vix-common.sh"
+printf 'handoff quoting gh[pousr]_\n' > "$GIT_SS/.handoff/current.md"
+git -C "$GIT_SS" add .gitignore lib/vix-common.sh
+"$RULE_SINGLE_SEC" "$GIT_SS" >/dev/null || fail "05-single-secret-pattern.sh should skip gitignored files like .handoff/"
+printf 'PATTERN='\''gh[pousr]_'\''\n' > "$GIT_SS/untracked.sh"
+if "$RULE_SINGLE_SEC" "$GIT_SS" >/dev/null 2>&1; then
+    fail "05-single-secret-pattern.sh missed unignored untracked duplicate regex in git repo"
+fi
+rm -f "$GIT_SS/untracked.sh"
+
+# In a git repo, unreadable tracked or untracked directories must fail closed (git ls-files only warns)
+if [ "$(id -u)" -ne 0 ]; then
+    "$RULE_SINGLE_SEC" "$GIT_SS" >/dev/null || fail "05-single-secret-pattern.sh rejected clean git fixture"
+    for kind in tracked untracked; do
+        mkdir -p "$GIT_SS/$kind"
+        printf 'clean\n' > "$GIT_SS/$kind/file.txt"
+        [ "$kind" = tracked ] && git -C "$GIT_SS" add "$kind/file.txt"
+        chmod 000 "$GIT_SS/$kind"
+        if "$RULE_SINGLE_SEC" "$GIT_SS" >/dev/null 2>&1; then
+            chmod 700 "$GIT_SS/$kind"
+            fail "05-single-secret-pattern.sh failed open on unreadable $kind directory in git repo"
+        fi
+        chmod 700 "$GIT_SS/$kind"
+        git -C "$GIT_SS" rm -rq --cached --ignore-unmatch "$kind"
+        rm -rf "${GIT_SS:?}/$kind"
+    done
+fi
+

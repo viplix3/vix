@@ -8,6 +8,7 @@ REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # Isolate from caller environment overrides
 unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE VIX_BIN \
       AGENT_CTL_WORK_DIR AGENT_CTL_WORK_ACCOUNT \
+      VIX_ALLOW_DEFAULT_TOOLS \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
       AGENTDECK_INSTANCE_ID \
       GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
@@ -60,6 +61,9 @@ cat > "$TMP/bin/agent-deck" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$*" in
+    "accounts --harness codex --json")
+        [ -z "${FAKE_ACCOUNTS_RC:-}" ] || { echo "Error: load config: parse error" >&2; exit "$FAKE_ACCOUNTS_RC"; }
+        printf '%s\n' "${FAKE_CODEX_ACCOUNTS:-[]}" ;;
     "session show --json") [ -n "${FAKE_SELF:-}" ] || exit 2; printf '{"id":"%s"}\n' "$FAKE_SELF" ;;
     "session show "*)
         printf 'AD_SHOW %s\n' "$3" >> "$LOG"
@@ -200,6 +204,57 @@ cd "$HOME/corp/repo"
 "$DISPATCH" claude -w b -t t -m hi >/dev/null
 has "$(cat "$LOG")" "<-p> <corp>" "config.env directory and profile"
 rm "$XDG_CONFIG_HOME/vix/config.env"
+
+# 5b. All-tool work-profile guardrails in vix-dispatch (agy, antigravity, codex)
+add_plan_stub
+cd "$HOME/dev/work/proj"
+for t in agy antigravity codex; do
+    : > "$LOG"
+    rejects "$t -p personal in work dir" "--allow-personal" "$DISPATCH" "$t" -w b -t t -m hi -p personal --step S1
+    [ ! -s "$LOG" ] || fail "$t -p personal block must not call vix or start plan step: $(cat "$LOG")"
+    rejects "unconfigured $t in work dir" "--allow-default" "$DISPATCH" "$t" -w b -t t -m hi --step S1
+    [ ! -s "$LOG" ] || fail "unconfigured $t block must not call vix or start plan step: $(cat "$LOG")"
+done
+# --allow-default and VIX_ALLOW_DEFAULT_TOOLS permit default login and forward --allow-default to vix
+: > "$LOG"
+"$DISPATCH" agy -w b -t t -m hi --allow-default >/dev/null
+has "$(cat "$LOG")" "VIX <agy> <--bg> <--allow-default>" "--allow-default must be forwarded to vix"
+lacks "$(cat "$LOG")" "<-p>" "--allow-default must not inject -p"
+: > "$LOG"
+VIX_ALLOW_DEFAULT_TOOLS=codex "$DISPATCH" codex -w b -t t -m hi >/dev/null
+has "$(cat "$LOG")" "VIX <codex> <--bg>" "VIX_ALLOW_DEFAULT_TOOLS=codex allows dispatch"
+lacks "$(cat "$LOG")" "<-p>" "VIX_ALLOW_DEFAULT_TOOLS must not inject -p"
+: > "$LOG"
+"$DISPATCH" codex -w b -t t -m hi -p personal --allow-personal >/dev/null
+has "$(cat "$LOG")" "<-p> <personal>" "--allow-personal override for codex"
+
+# When agent-deck lists [profiles.work.codex] -> auto-selects -p work (agent-deck is the parser, not vix)
+export FAKE_CODEX_ACCOUNTS='[{"name":"work","config_dir":"/x/.codex-work","exists":true}]'
+: > "$LOG"
+"$DISPATCH" codex -w b -t t -m hi >/dev/null
+has "$(cat "$LOG")" "<-p> <work>" "codex slot listed by agent-deck must auto-select -p work"
+# agy ignores ANTIGRAVITY_DATA_DIR, so no profile (auto or explicit -p) isolates it: fail closed without an opt-in
+add_plan_stub
+for t in agy antigravity; do
+    for pargs in "" "-p work" "-p personal --allow-personal"; do
+        : > "$LOG"
+        # shellcheck disable=SC2086
+        rejects "$t ${pargs:-(no -p)} in work dir" "--allow-default" "$DISPATCH" "$t" -w b -t t -m hi $pargs --step S1
+        [ ! -s "$LOG" ] || fail "$t ${pargs} must not launch or touch plan"
+    done
+done
+: > "$LOG"
+"$DISPATCH" agy -w b -t t -m hi -p work --allow-default >/dev/null
+has "$(cat "$LOG")" "<--allow-default> <-p> <work>" "agy -p work --allow-default forwards both"
+unset FAKE_CODEX_ACCOUNTS
+: > "$LOG"
+rejects "invalid VIX_ALLOW_DEFAULT_TOOLS in dispatch" "VIX_ALLOW_DEFAULT_TOOLS" env VIX_ALLOW_DEFAULT_TOOLS=bogus "$DISPATCH" agy -w b -t t -m hi --step S1
+[ ! -s "$LOG" ] || fail "invalid VIX_ALLOW_DEFAULT_TOOLS must not launch or touch plan"
+# agent-deck unable to read its config fails closed before touching plan (even with --allow-default)
+: > "$LOG"
+rejects "agent-deck config error in dispatch" "agent-deck accounts" env FAKE_ACCOUNTS_RC=1 "$DISPATCH" codex -w b -t t -m hi --allow-default --step S1
+[ ! -s "$LOG" ] || fail "agent-deck config error must not launch or touch plan"
+rm -f "$TMP/lib/vix-plan.sh"
 cd "$HOME/oss"
 
 # 6. --dry-run prints the command and launches nothing
