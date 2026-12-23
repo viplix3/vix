@@ -9,6 +9,9 @@ phone_view = true
 [ui]
 show_only_installed_tools = true
 
+[instances]
+allow_multiple = true
+
 [profiles.personal.claude]
 config_dir = "~/.claude"
 

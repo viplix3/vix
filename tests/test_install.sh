@@ -82,9 +82,10 @@ assert_link "$HOME/.gemini/config/skills/handoff-claude" "$REPO_DIR/skills/agy/h
 assert_link "$HOME/.claude/skills/handoff-agy" "$REPO_DIR/skills/claude/handoff-agy"
 assert_link "$WORK_DIR/skills/handoff-agy" "$REPO_DIR/skills/claude/handoff-agy"
 
-# 5. agent-deck config.toml installed as machine-local copy (never a symlink).
+# 5. agent-deck config.toml installed as machine-local copy (never a symlink) with multi-TUI enabled.
 [ -f "$XDG_CONFIG_HOME/agent-deck/config.toml" ] || fail "missing agent-deck/config.toml"
 [ ! -L "$XDG_CONFIG_HOME/agent-deck/config.toml" ] || fail "agent-deck/config.toml must not be a symlink"
+grep -qxF 'allow_multiple = true' "$XDG_CONFIG_HOME/agent-deck/config.toml" || fail "agent-deck/config.toml missing allow_multiple = true"
 
 # 6. Legacy hub.env migrated into ~/.config/vix/hub.env without destroying legacy file.
 [ -f "$XDG_CONFIG_HOME/vix/hub.env" ] || fail "expected hub.env migrated to ~/.config/vix/hub.env"

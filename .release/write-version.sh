@@ -3,7 +3,7 @@
 set -euo pipefail
 
 VERSION="${1:?usage: write-version.sh <X.Y.Z>}"
-if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "invalid semver version: '${VERSION}'" >&2
     exit 1
 fi

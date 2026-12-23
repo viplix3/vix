@@ -4,6 +4,8 @@
 #   1. `git push` naming main/master as a destination (VIX_ALLOW_MAIN_PUSH=1 allows)
 #   2. the personal Claude profile inside the auto-profile directory
 #      (VIX_ALLOW_PERSONAL_IN_WORK=1 allows)
+#   3. `tmux kill-server` without an isolated non-default `-L`/`-S` socket
+#      (VIX_ALLOW_TMUX_KILL_SERVER=1 allows)
 # Overrides are read from this hook's own environment, so an agent cannot grant
 # itself one by prefixing its command. VIX_SKIP_HOOKS=1 disables the guard.
 #
@@ -25,7 +27,7 @@ if ! cmd="$(printf '%s' "$input" | jq -r 'select(.tool_name == "Bash") | .tool_i
 fi
 prefilter="${cmd//\\$'\n'/}"
 case "$prefilter" in
-    *push*|*personal*) ;;
+    *push*|*personal*|*kill-server*) ;;
     *) exit 0 ;;
 esac
 
@@ -177,7 +179,7 @@ function reparse(text,   s0, p0, n0) {
     s = s0; p = p0; n = n0
 }
 function base(w) { sub(/^.*\//, "", w); return w }
-function check(words,   a, k, i, j, w, rest, remote, dest) {
+function check(words,   a, k, i, j, w, rest, remote, dest, sock, sock_type, opt, ch, at_cmd, has_kill, safe) {
     k = split(words, a, SEP) - 1
     # Skip assignments, shell keywords, and wrappers with their options.
     for (i = 1; i <= k; i++) {
@@ -230,6 +232,35 @@ function check(words,   a, k, i, j, w, rest, remote, dest) {
             sub(/^[+]/, "", dest); sub(/^.*:/, "", dest); sub(/^(refs\/)?heads\//, "", dest)
             if (dest == "main" || dest == "master" || dest ~ /\*/) print "push"
         }
+    } else if (w == "tmux") {
+        sock = ""; sock_type = ""
+        for (i++; i <= k && a[i] ~ /^-/; i++) {
+            if (a[i] == "--") { i++; break }
+            opt = a[i]
+            for (j = 2; j <= length(opt); j++) {
+                ch = substr(opt, j, 1)
+                if (ch == "L" || ch == "S") {
+                    sock_type = ch
+                    if (j < length(opt)) { sock = substr(opt, j + 1) }
+                    else if (i < k) { i++; sock = a[i] }
+                    break
+                } else if (ch == "f" || ch == "T" || ch == "c") {
+                    if (j == length(opt) && i < k) i++
+                    break
+                }
+            }
+        }
+        at_cmd = 1; has_kill = 0
+        for (; i <= k; i++) {
+            if (at_cmd && a[i] == "kill-server") { has_kill = 1; break }
+            at_cmd = (a[i] == ";")
+        }
+        if (has_kill) {
+            safe = 0
+            if (sock_type == "L" && sock != "" && sock != "default") safe = 1
+            if (sock_type == "S" && sock != "" && sock != "default" && sock !~ /^(\/private)?\/tmp\/+tmux-[0-9]+\/+(\.\/)*default$/ && sock !~ /\/\.\.\//) safe = 1
+            if (!safe) print "tmux_kill"
+        }
     }
 }
 BEGIN { SEP = "\001" }
@@ -242,6 +273,15 @@ case "$found" in
     *push*)
         if [ "${VIX_ALLOW_MAIN_PUSH:-}" != 1 ]; then
             echo "Blocked by vix tool-guard: direct push to main/master. Push a feature branch and open a pull request." >&2
+            exit 2
+        fi
+        ;;
+esac
+
+case "$found" in
+    *tmux_kill*)
+        if [ "${VIX_ALLOW_TMUX_KILL_SERVER:-}" != 1 ]; then
+            echo "Blocked by vix tool-guard: 'tmux kill-server' without an isolated non-default -L/-S socket can kill the host tmux server (TMUX_TMPDIR is ignored when \$TMUX is set). Pass -S <isolated-socket> or -L <name>." >&2
             exit 2
         fi
         ;;

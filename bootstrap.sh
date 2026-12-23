@@ -57,7 +57,7 @@ else
     TAG="v${VERSION#v}"
 fi
 
-if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "Error: resolved release tag '${TAG}' is not a valid vX.Y.Z version." >&2
     exit 1
 fi
