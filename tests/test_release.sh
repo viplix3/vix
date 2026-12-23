@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# TDD tests for .release/check-ci.sh (release-prepare green-main CI gate).
+# TDD tests for .release/check-ci.sh and .release/check-base.sh.
 set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -89,3 +89,75 @@ assert_fails_with "concluded 'failure'" \
 
 # 11. gh API error -> FAIL closed
 assert_fails_with "failed to query check runs" '{}' 1
+
+# 12. .release/check-base.sh handles GitHub squash-merges where Co-authored-by sits in a second paragraph
+CHECK_BASE="$REPO_DIR/.release/check-base.sh"
+[ -x "$CHECK_BASE" ] || fail ".release/check-base.sh must exist and be executable"
+
+REL_REPO="$TMP/rel-repo"
+mkdir -p "$REL_REPO"
+git -C "$REL_REPO" init -q -b main
+git -C "$REL_REPO" config user.name tester
+git -C "$REL_REPO" config user.email tester@example.invalid
+printf '0.1.0\n' > "$REL_REPO/VERSION"
+printf '## [0.1.0] - 2026-12-22\n\n- init\n' > "$REL_REPO/CHANGELOG.md"
+git -C "$REL_REPO" add VERSION CHANGELOG.md
+git -C "$REL_REPO" commit -qm "chore: init"
+BASE_SHA="$(git -C "$REL_REPO" rev-parse HEAD)"
+
+# 12a. GitHub squash-merge with blank line before Co-authored-by trailer -> PASS
+printf '0.2.0\n' > "$REL_REPO/VERSION"
+printf '## [0.2.0] - 2026-12-23\n\n- feat\n' > "$REL_REPO/CHANGELOG.md"
+git -C "$REL_REPO" add VERSION CHANGELOG.md
+git -C "$REL_REPO" commit -q -m "chore(release): v0.2.0 (#15)" \
+    -m "Prepared-from: ${BASE_SHA}" \
+    -m "Co-authored-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+(cd "$REL_REPO" && "$CHECK_BASE") || fail "check-base.sh failed on squash-merge with blank-line Co-authored-by"
+
+# 12b. Stale Prepared-from SHA (main moved) -> FAIL
+git -C "$REL_REPO" reset -q --hard "$BASE_SHA"
+printf '0.2.0\n' > "$REL_REPO/VERSION"
+git -C "$REL_REPO" add VERSION
+git -C "$REL_REPO" commit -q -m "chore(release): v0.2.0" \
+    -m "Prepared-from: 0000000000000000000000000000000000000000" \
+    -m "Co-authored-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+if err="$(cd "$REL_REPO" && "$CHECK_BASE" 2>&1)"; then
+    fail "check-base.sh must fail when Prepared-from does not match HEAD^1"
+fi
+[[ "$err" == *"main has moved from 0000000000000000000000000000000000000000 to ${BASE_SHA}"* ]] \
+    || fail "unexpected stderr on stale Prepared-from: ${err}"
+
+# 12c. Extra file beyond VERSION and CHANGELOG.md -> FAIL
+git -C "$REL_REPO" reset -q --hard "$BASE_SHA"
+printf '0.2.0\n' > "$REL_REPO/VERSION"
+printf 'sneaky\n' > "$REL_REPO/extra.txt"
+git -C "$REL_REPO" add VERSION extra.txt
+git -C "$REL_REPO" commit -q -m "chore(release): v0.2.0" \
+    -m "Prepared-from: ${BASE_SHA}"
+if err="$(cd "$REL_REPO" && "$CHECK_BASE" 2>&1)"; then
+    fail "check-base.sh must fail when release PR modifies files outside VERSION and CHANGELOG.md"
+fi
+[[ "$err" == *"may only change VERSION and CHANGELOG.md"* ]] \
+    || fail "unexpected stderr on extra file: ${err}"
+
+# 12d. Missing Prepared-from trailer -> FAIL
+git -C "$REL_REPO" reset -q --hard "$BASE_SHA"
+printf '0.2.0\n' > "$REL_REPO/VERSION"
+git -C "$REL_REPO" add VERSION
+git -C "$REL_REPO" commit -q -m "chore(release): v0.2.0"
+if err="$(cd "$REL_REPO" && "$CHECK_BASE" 2>&1)"; then
+    fail "check-base.sh must fail when Prepared-from trailer is missing"
+fi
+[[ "$err" == *"no Prepared-from trailer"* ]] \
+    || fail "unexpected stderr on missing Prepared-from: ${err}"
+
+# 12e. Standard --no-ff merge commit (single trailer paragraph on release branch) -> PASS
+git -C "$REL_REPO" reset -q --hard "$BASE_SHA"
+git -C "$REL_REPO" checkout -q -b chore/release-v0.2.0
+printf '0.2.0\n' > "$REL_REPO/VERSION"
+printf '## [0.2.0] - 2026-12-23\n\n- feat\n' > "$REL_REPO/CHANGELOG.md"
+git -C "$REL_REPO" add VERSION CHANGELOG.md
+git -C "$REL_REPO" commit -q -m "chore(release): v0.2.0" -m "Prepared-from: ${BASE_SHA}"
+git -C "$REL_REPO" checkout -q main
+git -C "$REL_REPO" merge -q --no-ff chore/release-v0.2.0 -m "Merge pull request #15 from viplix3/chore/release-v0.2.0"
+(cd "$REL_REPO" && "$CHECK_BASE") || fail "check-base.sh failed on --no-ff merge commit"
