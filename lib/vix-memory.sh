@@ -64,6 +64,36 @@ sanitize_slug() {
     esac
 }
 
+short_hash() {
+    local h=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        h="$(printf '%s' "$1" | sha256sum | awk '{print $1}')" || return 1
+    elif command -v shasum >/dev/null 2>&1; then
+        h="$(printf '%s' "$1" | shasum -a 256 | awk '{print $1}')" || return 1
+    elif command -v openssl >/dev/null 2>&1; then
+        h="$(printf '%s' "$1" | openssl dgst -sha256 | awk '{print $NF}')" || return 1
+    elif command -v python3 >/dev/null 2>&1; then
+        h="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:8])' "$1")" || return 1
+    else
+        echo "Error: sha256sum, shasum, openssl, or python3 is required for memory slug hashing." >&2
+        return 1
+    fi
+    [ -n "$h" ] || return 1
+    printf '%s' "${h:0:8}" | tr '[:upper:]' '[:lower:]'
+}
+
+bound_slug_prefix() {
+    local s="$1"
+    if [ "${#s}" -gt 200 ]; then
+        s="${s:0:200}"
+        s="$(printf '%s' "$s" | sed -E 's/-+$//')"
+    fi
+    case "$s" in
+        .|..|"") printf '' ;;
+        *) printf '%s' "$s" ;;
+    esac
+}
+
 host_id() {
     if [ -n "${VIX_HOST_ID:-}" ]; then
         local clean
@@ -72,23 +102,37 @@ host_id() {
         return 0
     fi
     local id_file="${CFG_BASE}/vix/host-id"
+    local saved=""
     if [ -s "$id_file" ]; then
-        local saved
-        saved="$(tr -d '[:space:]' < "$id_file")"
+        saved="$(tr -d '[:space:]' 2>/dev/null < "$id_file" || true)"
         if [[ "$saved" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$saved" != "." ] && [ "$saved" != ".." ]; then
             printf '%s' "$saved"
             return 0
         fi
     fi
-    mkdir -p "${CFG_BASE}/vix"
-    chmod 700 "${CFG_BASE}/vix"
-    local base suffix generated
-    base="$(sanitize_slug "$(hostname -s 2>/dev/null || hostname)")"
-    suffix="$(od -An -tx1 -N4 /dev/urandom | tr -d ' \n')"
-    generated="${base:-host}-${suffix}"
-    printf '%s\n' "$generated" > "$id_file"
-    chmod 600 "$id_file"
-    printf '%s' "$generated"
+    mkdir -p "${CFG_BASE}/vix" || return 1
+    chmod 700 "${CFG_BASE}/vix" || return 1
+    _init_host_id() {
+        local cur="" base suffix generated tmp
+        if [ -s "$id_file" ]; then
+            cur="$(tr -d '[:space:]' 2>/dev/null < "$id_file" || true)"
+            if [[ "$cur" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$cur" != "." ] && [ "$cur" != ".." ]; then
+                printf '%s' "$cur"
+                return 0
+            fi
+        fi
+        base="$(sanitize_slug "$(hostname -s 2>/dev/null || hostname)")"
+        suffix="$(od -An -tx1 -N4 /dev/urandom | tr -d ' \n')" || return 1
+        generated="${base:-host}-${suffix}"
+        tmp="${id_file}.tmp.$$"
+        : > "$tmp" || return 1
+        chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+        printf '%s\n' "$generated" > "$tmp" || { rm -f "$tmp"; return 1; }
+        mv -f "$tmp" "$id_file" || { rm -f "$tmp"; return 1; }
+        chmod 600 "$id_file" 2>/dev/null || true
+        printf '%s' "$generated"
+    }
+    with_tier_lock "${CFG_BASE}/vix" _init_host_id
 }
 
 resolve_profile() {
@@ -128,7 +172,8 @@ resolve_project_slug() {
     fi
     if [ -n "$url" ]; then
         # Strip protocol, credentials through the last '@' before '/', trailing slashes, then '.git'.
-        local cleaned slug
+        # Lowercase only the hostname so case-sensitive repository paths remain distinct.
+        local cleaned host_part canonical slug hash
         cleaned="$(printf '%s' "$url" | sed -E '
             s|^[a-zA-Z0-9+.-]+://||;
             s|^[^/]*@||;
@@ -136,12 +181,56 @@ resolve_project_slug() {
             s|\.git$||;
             s|:[0-9]+/|/|;
             s|:|/|
-        ')"
+        ')" || return 1
+        if [[ "$cleaned" == */* ]]; then
+            host_part="$(printf '%s' "${cleaned%%/*}" | tr '[:upper:]' '[:lower:]')" || return 1
+            canonical="${host_part}/${cleaned#*/}"
+        else
+            canonical="$cleaned"
+        fi
         slug="$(sanitize_slug "$cleaned")"
         if [ -n "$slug" ]; then
-            printf '%s' "$slug"
+            slug="$(bound_slug_prefix "$slug")"
+            hash="$(short_hash "$canonical")" || return 1
+            printf '%s-%s' "${slug:-repo}" "$hash"
             return 0
         fi
+    fi
+    local base_dir="" common_dir=""
+    if [ -n "$top" ]; then
+        common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+        if [ "$(basename "$common_dir")" = ".git" ]; then
+            base_dir="$(dirname "$common_dir")"
+        else
+            base_dir="$common_dir"
+        fi
+    else
+        base_dir="$(pwd -P)"
+    fi
+    local base hash
+    base="$(bound_slug_prefix "$(sanitize_slug "$(basename "$base_dir")")")"
+    hash="$(short_hash "$base_dir")" || return 1
+    printf '%s-%s' "${base:-repo}" "$hash"
+}
+
+resolve_legacy_project_slug() {
+    local top="" url=""
+    top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -n "$top" ]; then
+        url="$(git -C "$top" remote get-url origin 2>/dev/null || true)"
+    fi
+    if [ -n "$url" ]; then
+        local cleaned
+        cleaned="$(printf '%s' "$url" | sed -E '
+            s|^[a-zA-Z0-9+.-]+://||;
+            s|^[^/]*@||;
+            s|/+$||;
+            s|\.git$||;
+            s|:[0-9]+/|/|;
+            s|:|/|
+        ')" || return 1
+        sanitize_slug "$cleaned"
+        return 0
     fi
     local base_dir="" common_dir=""
     if [ -n "$top" ]; then
@@ -160,48 +249,86 @@ resolve_project_slug() {
     printf '%s-%s' "${base:-repo}" "$hash"
 }
 
-resolve_feature_slug() {
-    local explicit="${1:-}"
+resolve_legacy_feature_slug() {
+    local explicit="${1:-}" raw=""
     if [ -n "$explicit" ]; then
-        sanitize_slug "$explicit"
-        return 0
+        raw="$explicit"
+    else
+        local br=""
+        br="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        case "$br" in
+            ""|HEAD|main|master) printf ''; return 0 ;;
+            *) raw="$br" ;;
+        esac
     fi
-    local br=""
-    br="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-    case "$br" in
-        ""|HEAD|main|master) printf '' ;;
-        *) sanitize_slug "$br" ;;
-    esac
+    sanitize_slug "$raw"
+}
+
+resolve_feature_slug() {
+    local explicit="${1:-}" raw=""
+    if [ -n "$explicit" ]; then
+        raw="$explicit"
+    else
+        local br=""
+        br="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        case "$br" in
+            ""|HEAD|main|master) printf ''; return 0 ;;
+            *) raw="$br" ;;
+        esac
+    fi
+    local slug hash
+    slug="$(sanitize_slug "$raw")"
+    [ -n "$slug" ] || { printf ''; return 0; }
+    slug="$(bound_slug_prefix "$slug")"
+    hash="$(short_hash "$raw")" || return 1
+    printf '%s-%s' "${slug:-feat}" "$hash"
 }
 
 with_tier_lock() {
     local tier_dir="$1"
     shift
     if command -v flock >/dev/null 2>&1; then
-        (flock 9; "$@") 9>"${tier_dir}/.mem.lock"
+        (flock 9 || exit 1; "$@") 9>"${tier_dir}/.mem.lock"
         return $?
     fi
-    local lock_dir="${tier_dir}/.mem.lock.d"
-    local attempts=0 holder_pid=""
-    while ! mkdir "$lock_dir" 2>/dev/null; do
-        if [ -f "${lock_dir}/pid" ]; then
-            holder_pid="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
-            if [[ "$holder_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$holder_pid" 2>/dev/null; then
-                rm -rf "$lock_dir" 2>/dev/null || true
-                continue
+    local lock_file="${tier_dir}/.mem.lock.pid"
+    local reclaim="${tier_dir}/.mem.reclaim.pid"
+    local my_pid="${BASHPID:-$$}"
+    local attempts=0 holder_pid="" holder_pid2="" rpid="" rpid2="" reclaimed=0
+    while ! (umask 077; set -C; printf '%s\n' "$my_pid" > "$lock_file") 2>/dev/null; do
+        reclaimed=0
+        if [ -f "$lock_file" ]; then
+            if (umask 077; set -C; printf '%s\n' "$my_pid" > "$reclaim") 2>/dev/null; then
+                holder_pid="$(tr -d '[:space:]' 2>/dev/null < "$lock_file" || true)"
+                if [[ "$holder_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$holder_pid" 2>/dev/null; then
+                    holder_pid2="$(tr -d '[:space:]' 2>/dev/null < "$lock_file" || true)"
+                    if [ "$holder_pid2" = "$holder_pid" ] && rm -f "$lock_file" 2>/dev/null; then
+                        reclaimed=1
+                    fi
+                fi
+                rm -f "$reclaim" 2>/dev/null || true
+            elif [ -f "$reclaim" ]; then
+                # shortcut: stale-reclaim cleanup is best-effort check-then-rm (only reachable if a waiter crashes mid-reclaim without flock).
+                rpid="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
+                if [[ "$rpid" =~ ^[0-9]+$ ]] && ! kill -0 "$rpid" 2>/dev/null; then
+                    rpid2="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
+                    [ "$rpid2" = "$rpid" ] && rm -f "$reclaim" 2>/dev/null || true
+                fi
             fi
+        fi
+        if [ "$reclaimed" -eq 1 ]; then
+            continue
         fi
         attempts=$((attempts + 1))
         if [ "$attempts" -ge 50 ]; then
-            echo "Error: timed out waiting for memory lock ${lock_dir} (remove it if no vix process is running)" >&2
+            echo "Error: timed out waiting for memory lock ${lock_file} (remove ${lock_file} and ${reclaim} if no vix process is running)" >&2
             return 1
         fi
         sleep 0.1
     done
-    printf '%s\n' "$$" > "${lock_dir}/pid" 2>/dev/null || true
     local rc=0
     "$@" || rc=$?
-    rm -rf "$lock_dir" 2>/dev/null || true
+    rm -f "$lock_file" 2>/dev/null || true
     return "$rc"
 }
 
@@ -250,7 +377,7 @@ rebuild_all() {
         else
             compile_tier "$parent" "PROJECT.md" "Project: $(basename "$parent")"
         fi
-    done < <(find "${MEM_ROOT%/}/" -type d -name hosts -print0)
+    done < <(find "${MEM_ROOT%/}/" \( -name '.vix-push-stage.*' -prune \) -o \( -type d -name hosts -print0 \))
 }
 
 find_tailscale() {
@@ -506,7 +633,7 @@ cmd_add() {
 
     if [ "$use_feature" -eq 1 ]; then
         local fslug
-        fslug="$(resolve_feature_slug "$feature_arg")"
+        fslug="$(resolve_feature_slug "$feature_arg")" || return 1
         if [ -z "$fslug" ]; then
             if [ -n "$feature_arg" ]; then
                 echo "Error: invalid feature name '${feature_arg}'." >&2
@@ -538,6 +665,25 @@ cmd_add() {
     }
     with_tier_lock "$tier_dir" _append_note
     echo "Saved note to ${tier_dir}/${out_name} (host: ${hid})"
+    local legacy_slug="" legacy_fslug="" legacy_check=""
+    legacy_slug="$(resolve_legacy_project_slug)" || true
+    if [ "$use_feature" -eq 1 ]; then
+        legacy_fslug="$(resolve_legacy_feature_slug "$feature_arg")" || true
+        if [ -n "$legacy_fslug" ] && [ "$legacy_fslug" != "$fslug" ]; then
+            if [ -s "${MEM_ROOT}/${profile}/${slug}/features/${legacy_fslug}/FEATURE.md" ]; then
+                legacy_check="${MEM_ROOT}/${profile}/${slug}/features/${legacy_fslug}/FEATURE.md"
+            elif [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ] \
+                && [ -s "${MEM_ROOT}/${profile}/${legacy_slug}/features/${legacy_fslug}/FEATURE.md" ]; then
+                legacy_check="${MEM_ROOT}/${profile}/${legacy_slug}/features/${legacy_fslug}/FEATURE.md"
+            fi
+        fi
+    elif [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ] \
+        && [ -s "${MEM_ROOT}/${profile}/${legacy_slug}/PROJECT.md" ]; then
+        legacy_check="${MEM_ROOT}/${profile}/${legacy_slug}/PROJECT.md"
+    fi
+    if [ -n "$legacy_check" ]; then
+        echo "warn: legacy unhashed memory still exists at ${legacy_check}; it stays readable alongside ${tier_dir}/${out_name}. Re-save needed notes with 'vix memory add' and remove the legacy dir on every synced PC to finish migrating" >&2
+    fi
 }
 
 cmd_paths() {
@@ -570,26 +716,59 @@ cmd_paths() {
         esac
         shift
     done
-    local profile slug proj_file fslug="" feat_file
+    local profile slug legacy_slug="" proj_file legacy_proj fslug="" legacy_fslug="" feat_file legacy_feat
     profile="$(resolve_profile "$profile_arg")" || return 1
     slug="$(resolve_project_slug)" || return 1
     proj_file="${MEM_ROOT}/${profile}/${slug}/PROJECT.md"
-    if [ "$feature_only" -eq 0 ] && [ -s "$proj_file" ]; then
-        printf '%s\n' "$proj_file"
+    if [ "$feature_only" -eq 0 ]; then
+        legacy_slug="$(resolve_legacy_project_slug)" || return 1
+        if [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ]; then
+            legacy_proj="${MEM_ROOT}/${profile}/${legacy_slug}/PROJECT.md"
+            if [ -s "$legacy_proj" ]; then
+                echo "warn: reading legacy unhashed memory at ${legacy_proj}; re-save needed notes with 'vix memory add' and remove the legacy dir on every synced PC to finish migrating" >&2
+                printf '%s\n' "$legacy_proj"
+            fi
+        fi
+        if [ -s "$proj_file" ]; then
+            printf '%s\n' "$proj_file"
+        fi
     fi
     if [ -n "$feature_arg" ]; then
-        fslug="$(resolve_feature_slug "$feature_arg")"
+        fslug="$(resolve_feature_slug "$feature_arg")" || return 1
+        legacy_fslug="$(resolve_legacy_feature_slug "$feature_arg")" || return 1
     elif [ "$branch_set" -eq 1 ]; then
         case "$branch_arg" in
-            ""|HEAD|main|master) fslug="" ;;
-            *) fslug="$(sanitize_slug "$branch_arg")" ;;
+            ""|HEAD|main|master) fslug=""; legacy_fslug="" ;;
+            *)
+                fslug="$(resolve_feature_slug "$branch_arg")" || return 1
+                legacy_fslug="$(resolve_legacy_feature_slug "$branch_arg")" || return 1
+                ;;
         esac
     else
-        fslug="$(resolve_feature_slug "")"
+        fslug="$(resolve_feature_slug "")" || return 1
+        legacy_fslug="$(resolve_legacy_feature_slug "")" || return 1
     fi
     if [ -n "$fslug" ]; then
         feat_file="${MEM_ROOT}/${profile}/${slug}/features/${fslug}/FEATURE.md"
-        [ -s "$feat_file" ] && printf '%s\n' "$feat_file"
+        if [ -n "$legacy_fslug" ] && [ "$legacy_fslug" != "$fslug" ]; then
+            legacy_feat=""
+            if [ -s "${MEM_ROOT}/${profile}/${slug}/features/${legacy_fslug}/FEATURE.md" ]; then
+                legacy_feat="${MEM_ROOT}/${profile}/${slug}/features/${legacy_fslug}/FEATURE.md"
+            else
+                [ -n "$legacy_slug" ] || legacy_slug="$(resolve_legacy_project_slug)" || return 1
+                if [ -n "$legacy_slug" ] && [ "$legacy_slug" != "$slug" ] \
+                    && [ -s "${MEM_ROOT}/${profile}/${legacy_slug}/features/${legacy_fslug}/FEATURE.md" ]; then
+                    legacy_feat="${MEM_ROOT}/${profile}/${legacy_slug}/features/${legacy_fslug}/FEATURE.md"
+                fi
+            fi
+            if [ -n "$legacy_feat" ]; then
+                echo "warn: reading legacy unhashed feature memory at ${legacy_feat}; re-save needed notes with 'vix memory add --feature' and remove the legacy dir on every synced PC to finish migrating" >&2
+                printf '%s\n' "$legacy_feat"
+            fi
+        fi
+        if [ -s "$feat_file" ]; then
+            printf '%s\n' "$feat_file"
+        fi
     fi
     return 0
 }
@@ -679,7 +858,11 @@ cmd_sync() {
     done
 
     local hid
-    hid="$(host_id)"
+    hid="$(host_id)" || return 1
+    if [[ ! "$hid" =~ ^[A-Za-z0-9._-]+$ ]] || [ "$hid" = "." ] || [ "$hid" = ".." ]; then
+        echo "Error: invalid host-id '${hid}'." >&2
+        return 1
+    fi
     mkdir -p "$MEM_ROOT"
     chmod 700 "$MEM_ROOT"
 
@@ -688,6 +871,7 @@ cmd_sync() {
         local short_f="$1" long_f="$2" ptmp="$3"
         local sb lb
         sb="$(wc -c < "$short_f" | tr -d '[:space:]')" || return 1
+        [ "$sb" -eq 0 ] && return 0
         lb="$(wc -c < "$long_f" | tr -d '[:space:]')" || return 1
         [ "$sb" -le "$lb" ] || return 1
         head -c "$sb" "$long_f" > "$ptmp" || return 1
@@ -706,10 +890,17 @@ cmd_sync() {
             continue
         fi
         # Resolve remote absolute memory path AND peer's effective VIX_MEMORY_SYNC_PROFILES over SSH.
-        # Uses POSIX '.' (dash-safe) and reads config files in the same order as local commands.
+        # Invokes 'sh -s' with script on stdin so remote fish/csh login shells never parse POSIX syntax.
         local probe_out remote_mem remote_profs_raw
-        if ! probe_out="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" \
-            'cfg="${XDG_CONFIG_HOME:-$HOME/.config}"; [ -f "$cfg/agent-ctl/config.env" ] && . "$cfg/agent-ctl/config.env"; [ -f "$cfg/vix/config.env" ] && . "$cfg/vix/config.env"; [ -f "$cfg/vix/memory.env" ] && . "$cfg/vix/memory.env"; d="${VIX_MEMORY_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/vix/memory}"; mkdir -p -m 700 "$d" && p="$(cd -P "$d" && pwd)" && printf "%s\t%s\n" "$p" "${VIX_MEMORY_SYNC_PROFILES:-default}"' 2>/dev/null)"; then
+        if ! probe_out="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" 'sh -s' 2>/dev/null <<'EOF'
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
+[ -f "$cfg/agent-ctl/config.env" ] && . "$cfg/agent-ctl/config.env"
+[ -f "$cfg/vix/config.env" ] && . "$cfg/vix/config.env"
+[ -f "$cfg/vix/memory.env" ] && . "$cfg/vix/memory.env"
+d="${VIX_MEMORY_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/vix/memory}"
+mkdir -p "$d" && chmod 700 "$d" && p="$(cd -P "$d" && pwd)" && printf '%s\t%s\n' "$p" "${VIX_MEMORY_SYNC_PROFILES:-default}"
+EOF
+        )"; then
             echo "warn: could not reach peer ${peer}; skipping" >&2
             failed=$((failed + 1))
             continue
@@ -831,8 +1022,233 @@ cmd_sync() {
             continue
         fi
 
-        if ! rsync "${push_args[@]}" "${MEM_ROOT}/" "${peer}:${remote_mem}/"; then
+        # Push into a private remote staging dir, then install under receiver tier locks with
+        # byte-prefix monotonicity verification and immediate remote PROJECT.md/FEATURE.md compile.
+        local remote_stage=""
+        if ! remote_stage="$({
+            printf "remote_mem='%s'\n" "$remote_mem"
+            cat <<'EOF'
+set -eu
+umask 077
+find "$remote_mem" -maxdepth 1 -type d -name '.vix-push-stage.*' -mtime +0 -exec rm -rf -- {} + 2>/dev/null || true
+d="$(mktemp -d "${remote_mem}/.vix-push-stage.XXXXXX")"
+chmod 700 "$d"
+printf '%s\n' "$d"
+EOF
+        } | ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" 'sh -s' 2>/dev/null)"; then
+            echo "warn: failed to create remote push staging dir on ${peer}" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+        remote_stage="${remote_stage%/}"
+        local stage_suffix="${remote_stage#"${remote_mem}/.vix-push-stage."}"
+        if [[ ! "$remote_stage" =~ ^/[A-Za-z0-9._/@+-]+$ ]] \
+            || [[ "$remote_stage" != "${remote_mem}/.vix-push-stage."* ]] \
+            || [[ ! "$stage_suffix" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "warn: peer ${peer} returned unsafe remote staging path; skipping" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+
+        if ! rsync "${push_args[@]}" "${MEM_ROOT}/" "${peer}:${remote_stage}/"; then
+            {
+                printf "remote_stage='%s'\n" "$remote_stage"
+                cat <<'EOF'
+rm -rf -- "$remote_stage"
+EOF
+            } | ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" 'sh -s' 2>/dev/null || true
             echo "warn: push to ${peer} failed" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+
+        local push_rc=0
+        {
+            printf "remote_mem='%s'\nremote_stage='%s'\nhid='%s'\n" "$remote_mem" "$remote_stage" "$hid"
+            cat <<'EOF'
+set -eu
+umask 077
+trap 'rm -rf -- "$remote_stage"' EXIT
+
+file_is_prefix() {
+    _fip_short="$1"
+    _fip_long="$2"
+    _fip_tmp="$3"
+    _fip_sb="$(wc -c < "$_fip_short")" || return 1
+    _fip_sb="$(printf '%s' "$_fip_sb" | tr -d '[:space:]')"
+    case "$_fip_sb" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_fip_sb" -eq 0 ] && return 0
+    _fip_lb="$(wc -c < "$_fip_long")" || return 1
+    _fip_lb="$(printf '%s' "$_fip_lb" | tr -d '[:space:]')"
+    case "$_fip_lb" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_fip_sb" -le "$_fip_lb" ] || return 1
+    head -c "$_fip_sb" "$_fip_long" > "$_fip_tmp" || return 1
+    cmp -s "$_fip_short" "$_fip_tmp"
+}
+
+atomic_install() {
+    _ai_src="$1"
+    _ai_dst="$2"
+    _ai_dir="$(dirname "$_ai_dst")"
+    mkdir -p "$_ai_dir" || return 1
+    chmod 700 "$_ai_dir" || return 1
+    _ai_tmp="${_ai_dst}.tmp.$$"
+    cp "$_ai_src" "$_ai_tmp" || { rm -f "$_ai_tmp"; return 1; }
+    chmod 600 "$_ai_tmp" || { rm -f "$_ai_tmp"; return 1; }
+    mv -f "$_ai_tmp" "$_ai_dst" || { rm -f "$_ai_tmp"; return 1; }
+}
+
+compile_tier_unlocked() {
+    _ct_dir="$1"
+    _ct_out="$2"
+    _ct_label="$3"
+    _ct_hdir="${_ct_dir}/hosts"
+    [ -d "$_ct_hdir" ] || return 0
+    _ct_any=0
+    for _ct_f in "$_ct_hdir"/*.md; do
+        if [ -f "$_ct_f" ] && [ ! -L "$_ct_f" ] && [ -s "$_ct_f" ]; then
+            _ct_any=1
+            break
+        fi
+    done
+    [ "$_ct_any" -eq 1 ] || return 0
+    _ct_tmp="${_ct_dir}/.${_ct_out}.tmp.$$"
+    : > "$_ct_tmp" || return 1
+    chmod 600 "$_ct_tmp" || { rm -f "$_ct_tmp"; return 1; }
+    printf '# vix Memory (%s)\n' "$_ct_label" >> "$_ct_tmp" || { rm -f "$_ct_tmp"; return 1; }
+    for _ct_f in "$_ct_hdir"/*.md; do
+        [ -f "$_ct_f" ] && [ ! -L "$_ct_f" ] && [ -s "$_ct_f" ] || continue
+        _ct_hname="$(basename "$_ct_f" .md)"
+        printf '\n## Host: %s\n\n' "$_ct_hname" >> "$_ct_tmp" || { rm -f "$_ct_tmp"; return 1; }
+        cat "$_ct_f" >> "$_ct_tmp" || { rm -f "$_ct_tmp"; return 1; }
+    done
+    mv -f "$_ct_tmp" "${_ct_dir}/${_ct_out}" || { rm -f "$_ct_tmp"; return 1; }
+    chmod 600 "${_ct_dir}/${_ct_out}" || return 1
+}
+
+with_tier_lock() {
+    _wtl_dir="$1"
+    shift
+    if command -v flock >/dev/null 2>&1; then
+        (flock 9 || exit 1; "$@") 9>"${_wtl_dir}/.mem.lock"
+        return $?
+    fi
+    _wtl_lock="${_wtl_dir}/.mem.lock.pid"
+    _wtl_reclaim="${_wtl_dir}/.mem.reclaim.pid"
+    _wtl_attempts=0
+    while ! (umask 077; set -C; printf '%s\n' "$$" > "$_wtl_lock") 2>/dev/null; do
+        _wtl_reclaimed=0
+        if [ -f "$_wtl_lock" ]; then
+            if (umask 077; set -C; printf '%s\n' "$$" > "$_wtl_reclaim") 2>/dev/null; then
+                _wtl_pid="$(tr -d '[:space:]' 2>/dev/null < "$_wtl_lock" || true)"
+                case "$_wtl_pid" in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        if ! kill -0 "$_wtl_pid" 2>/dev/null; then
+                            _wtl_pid2="$(tr -d '[:space:]' 2>/dev/null < "$_wtl_lock" || true)"
+                            if [ "$_wtl_pid2" = "$_wtl_pid" ] && rm -f "$_wtl_lock" 2>/dev/null; then
+                                _wtl_reclaimed=1
+                            fi
+                        fi
+                        ;;
+                esac
+                rm -f "$_wtl_reclaim" 2>/dev/null || true
+            elif [ -f "$_wtl_reclaim" ]; then
+                # shortcut: stale-reclaim cleanup is best-effort check-then-rm (only reachable if a waiter crashes mid-reclaim without flock).
+                _wtl_rpid="$(tr -d '[:space:]' 2>/dev/null < "$_wtl_reclaim" || true)"
+                case "$_wtl_rpid" in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        if ! kill -0 "$_wtl_rpid" 2>/dev/null; then
+                            _wtl_rpid2="$(tr -d '[:space:]' 2>/dev/null < "$_wtl_reclaim" || true)"
+                            [ "$_wtl_rpid2" = "$_wtl_rpid" ] && rm -f "$_wtl_reclaim" 2>/dev/null || true
+                        fi
+                        ;;
+                esac
+            fi
+        fi
+        if [ "$_wtl_reclaimed" -eq 1 ]; then
+            continue
+        fi
+        _wtl_attempts=$((_wtl_attempts + 1))
+        if [ "$_wtl_attempts" -ge 50 ]; then
+            echo "Error: timed out waiting for remote memory lock ${_wtl_lock} (remove ${_wtl_lock} and ${_wtl_reclaim} if no vix process is running)" >&2
+            return 1
+        fi
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    _wtl_rc=0
+    "$@" || _wtl_rc=$?
+    rm -f "$_wtl_lock" 2>/dev/null || true
+    return "$_wtl_rc"
+}
+
+apply_pushed_file() {
+    if [ -L "$lf" ]; then
+        echo "warn: refusing to overwrite symlink ${rel} on receiver." >&2
+        return 1
+    fi
+    if [ ! -f "$lf" ] || cmp -s "$rf" "$lf" || file_is_prefix "$lf" "$rf" "$ptmp"; then
+        atomic_install "$rf" "$lf" || return 1
+        compile_tier_unlocked "$tier_dir" "$out_name" "$label" || return 1
+        return 0
+    elif file_is_prefix "$rf" "$lf" "$ptmp"; then
+        compile_tier_unlocked "$tier_dir" "$out_name" "$label" || return 1
+        return 0
+    else
+        echo "warn: remote history divergence for ${rel}; keeping receiver copy untouched." >&2
+        return 2
+    fi
+}
+
+list_file="${remote_stage}/.push-files"
+find "$remote_stage" -type f -path "*/hosts/${hid}.md" > "$list_file"
+div_conflicts=0
+errs=0
+ptmp="${remote_stage}/.prefix"
+while IFS= read -r rf; do
+    [ -n "$rf" ] || continue
+    [ -f "$rf" ] && [ ! -L "$rf" ] || continue
+    rel="${rf#${remote_stage}/}"
+    case "$rel" in
+        /*|*../*|*/..|..) continue ;;
+    esac
+    lf="${remote_mem}/${rel}"
+    tier_dir="$(dirname "$(dirname "$lf")")"
+    case "$rel" in
+        */*/features/*/hosts/*)
+            out_name="FEATURE.md"
+            label="Feature: $(basename "$tier_dir")"
+            ;;
+        */*/hosts/*)
+            out_name="PROJECT.md"
+            label="Project: $(basename "$tier_dir")"
+            ;;
+        *)
+            continue
+            ;;
+    esac
+    mkdir -p "$tier_dir" || { errs=1; continue; }
+    chmod 700 "$tier_dir" || { errs=1; continue; }
+    apply_rc=0
+    with_tier_lock "$tier_dir" apply_pushed_file || apply_rc=$?
+    if [ "$apply_rc" -eq 2 ]; then
+        div_conflicts=1
+    elif [ "$apply_rc" -ne 0 ]; then
+        errs=1
+    fi
+done < "$list_file"
+if [ "$div_conflicts" -ne 0 ]; then
+    exit 2
+fi
+[ "$errs" -eq 0 ]
+EOF
+        } | ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" 'sh -s' || push_rc=$?
+        if [ "$push_rc" -ne 0 ]; then
+            echo "warn: push install to ${peer} failed" >&2
+            if [ "$push_rc" -eq 2 ]; then
+                conflicts=$((conflicts + 1))
+            fi
             failed=$((failed + 1))
             continue
         fi
@@ -917,7 +1333,7 @@ cmd_timer() {
     if [ "$mode" = "enable" ]; then
         check_unpersisted_timer_env || return 1
         if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-            local udir="$HOME/.config/systemd/user"
+            local udir="${CFG_BASE}/systemd/user"
             mkdir -p "$udir"
             cat > "$udir/vix-memory-sync.service" <<EOF
 [Unit]
@@ -942,8 +1358,19 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
-            systemctl --user daemon-reload
-            systemctl --user enable --now vix-memory-sync.timer
+            local mgr_xdg="" mgr_udir=""
+            mgr_xdg="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^XDG_CONFIG_HOME=//p' | head -n 1 || true)"
+            local legacy_udir="$HOME/.config/systemd/user"
+            mgr_udir="${mgr_xdg:-$HOME/.config}/systemd/user"
+            if [ ! "$udir" -ef "$legacy_udir" ] && { [ -e "${legacy_udir}/vix-memory-sync.timer" ] || [ -L "${legacy_udir}/vix-memory-sync.timer" ] || [ -e "${legacy_udir}/vix-memory-sync.service" ] || [ -L "${legacy_udir}/vix-memory-sync.service" ]; }; then
+                systemctl --user disable --now vix-memory-sync.timer vix-memory-sync.service 2>/dev/null || true
+                rm -f "${legacy_udir}/vix-memory-sync.timer" "${legacy_udir}/vix-memory-sync.service"
+            fi
+            if [ ! "$udir" -ef "$mgr_udir" ]; then
+                systemctl --user link "${udir}/vix-memory-sync.service" "${udir}/vix-memory-sync.timer" || return 1
+            fi
+            systemctl --user daemon-reload || return 1
+            systemctl --user enable --now vix-memory-sync.timer || return 1
             echo "Enabled systemd user timer: vix-memory-sync.timer (pure P2P, every 5m)"
         elif command -v crontab >/dev/null 2>&1; then
             local marker="# vix-memory-sync"
@@ -965,9 +1392,13 @@ EOF
         fi
     else
         if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-            systemctl --user disable --now vix-memory-sync.timer 2>/dev/null || true
-            rm -f "$HOME/.config/systemd/user/vix-memory-sync.timer" \
-                  "$HOME/.config/systemd/user/vix-memory-sync.service"
+            local udir="${CFG_BASE}/systemd/user"
+            local legacy_udir="$HOME/.config/systemd/user"
+            systemctl --user disable --now vix-memory-sync.timer vix-memory-sync.service 2>/dev/null || true
+            rm -f "${udir}/vix-memory-sync.timer" \
+                  "${udir}/vix-memory-sync.service" \
+                  "${legacy_udir}/vix-memory-sync.timer" \
+                  "${legacy_udir}/vix-memory-sync.service"
             systemctl --user daemon-reload 2>/dev/null || true
         fi
         if command -v crontab >/dev/null 2>&1; then

@@ -39,15 +39,59 @@ default_plan_file() {
 PLAN_FILE="${VIX_PLAN_FILE:-$(default_plan_file)}"
 PLAN_DIR="$(dirname "$PLAN_FILE")"
 TMP_FILE=""
-trap '[ -z "$TMP_FILE" ] || rm -f "$TMP_FILE"' EXIT
+LOCK_FILE=""
+RECLAIM_FILE=""
+cleanup_plan() {
+    [ -z "$TMP_FILE" ] || rm -f "$TMP_FILE"
+    [ -z "$RECLAIM_FILE" ] || rm -f "$RECLAIM_FILE" 2>/dev/null || true
+    [ -z "$LOCK_FILE" ] || rm -f "$LOCK_FILE" 2>/dev/null || true
+}
+trap cleanup_plan EXIT
 
 lock_plan() {
     (umask 077 && mkdir -p "$PLAN_DIR")
-    # shortcut: without flock (stock macOS) concurrent writers are last-write-wins, add a mkdir lock if that bites
     if command -v flock >/dev/null 2>&1; then
         exec 9>"${PLAN_DIR}/.plan.lock"
         flock 9
+        return 0
     fi
+    local lfile="${PLAN_DIR}/.plan.lock.pid"
+    local reclaim="${PLAN_DIR}/.plan.reclaim.pid"
+    local my_pid="${BASHPID:-$$}"
+    local attempts=0 holder="" holder2="" rholder="" rholder2="" reclaimed=0
+    # Use shell builtin noclobber (O_CREAT|O_EXCL) rather than external mkdir, which
+    # avoids the Ubuntu 26.04 uutils mkdir race and writes the holder PID atomically.
+    while ! (umask 077; set -C; printf '%s\n' "$my_pid" > "$lfile") 2>/dev/null; do
+        if [ -f "$lfile" ]; then
+            if (umask 077; set -C; printf '%s\n' "$my_pid" > "$reclaim") 2>/dev/null; then
+                RECLAIM_FILE="$reclaim"
+                reclaimed=0
+                holder="$(tr -d '[:space:]' 2>/dev/null < "$lfile" || true)"
+                if [[ "$holder" =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
+                    holder2="$(tr -d '[:space:]' 2>/dev/null < "$lfile" || true)"
+                    if [ "$holder2" = "$holder" ] && rm -f "$lfile" 2>/dev/null; then
+                        reclaimed=1
+                    fi
+                fi
+                rm -f "$reclaim" 2>/dev/null || true
+                RECLAIM_FILE=""
+                [ "$reclaimed" -eq 0 ] || continue
+            elif [ -f "$reclaim" ]; then
+                # shortcut: stale-reclaim cleanup is best-effort check-then-rm (only reachable if a waiter crashes mid-reclaim without flock).
+                rholder="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
+                if [[ "$rholder" =~ ^[0-9]+$ ]] && ! kill -0 "$rholder" 2>/dev/null; then
+                    rholder2="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
+                    [ "$rholder2" = "$rholder" ] && rm -f "$reclaim" 2>/dev/null || true
+                fi
+            fi
+        fi
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 100 ]; then
+            die "timed out waiting for plan lock ${lfile} (remove ${lfile} and ${reclaim} if no vix plan process is running)"
+        fi
+        sleep 0.05
+    done
+    LOCK_FILE="$lfile"
 }
 
 # write_plan <jq args...>: atomically replace the plan with jq's output (-e rejects empty output).

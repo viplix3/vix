@@ -370,8 +370,38 @@ cat > "$EXEC_STUB/systemctl" <<'EOF'
 set -euo pipefail
 echo "SYSTEMCTL $*" >> "$SC_LOG"
 case "$*" in
-    *"is-active agent-deck-autoupdate.timer"*) exit 3 ;;
-    *"is-active agent-deck-web.service"*) exit "${FAKE_WEB_ACTIVE_RC:-0}" ;;
+    *"disable --now agent-deck-autoupdate.timer"*|*"stop agent-deck-autoupdate.service"*)
+        if [ -f "${FAKE_VM_HOME:-}/.local/bin/agent-deck" ]; then
+            bin_sig="$(tr '\n' ' ' < "$FAKE_VM_HOME/.local/bin/agent-deck")"
+            echo "BIN_DURING_STOP $bin_sig" >> "$SC_LOG"
+        fi
+        ;;
+esac
+case "$*" in
+    *"is-enabled agent-deck-autoupdate.timer"*) exit "${FAKE_TIMER_ENABLED_RC:-1}" ;;
+    *"is-active agent-deck-autoupdate.timer"*) exit "${FAKE_TIMER_ACTIVE_RC:-3}" ;;
+    *"is-active agent-deck-web.service"*)
+        rc="${FAKE_WEB_ACTIVE_RC:-0}"
+        if [ "$rc" -eq 0 ]; then
+            echo "active"
+        else
+            echo "inactive"
+        fi
+        exit "$rc"
+        ;;
+    *"restart agent-deck-web.service"*)
+        if [ -n "${FAIL_RESTART_ONCE_FILE:-}" ] && [ -f "$FAIL_RESTART_ONCE_FILE" ]; then
+            rm -f "$FAIL_RESTART_ONCE_FILE"
+            exit 1
+        fi
+        exit 0
+        ;;
+    *"enable agent-deck-autoupdate.timer"*|*"disable agent-deck-autoupdate.timer"*|*"start agent-deck-autoupdate.timer"*|*"stop agent-deck-autoupdate.timer"*)
+        if [ "${FAKE_TIMER_RESTORE_FAIL:-0}" = "1" ]; then
+            exit 1
+        fi
+        exit 0
+        ;;
     *) exit 0 ;;
 esac
 EOF
@@ -389,6 +419,7 @@ set -euo pipefail
 if [ "$1" = "compute" ] && [ "$2" = "scp" ]; then
     src="$3"
     dst="${4#*:}"
+    echo "SCP_DST $dst" >> "$SC_LOG"
     if grep -qF 'corrupt-body' "$src"; then
         printf '#!/usr/bin/env bash\nexit 1\n' > "$FAKE_VM_HOME/$dst"
     else
@@ -411,24 +442,63 @@ EOF
 chmod +x "$EXEC_STUB/systemctl" "$EXEC_STUB/sudo" "$EXEC_STUB/tailscale" "$EXEC_STUB/gcloud"
 SC_LOG="$TMP/systemctl.log"
 
-# (i) Corrupt x86-64 ELF failing --version smoke check must fail and leave existing binary untouched!
+assert_no_staging_left() {
+    local leftovers
+    leftovers="$(find "$FAKE_VM_HOME/.local/bin" -maxdepth 1 -name '.agent-deck.new*' 2>/dev/null || true)"
+    [ -z "$leftovers" ] || fail "leftover staging binary files found: $leftovers"
+}
+
+# (i) Corrupt x86-64 ELF failing --version smoke check must fail, leave existing binary untouched,
+# and clean up its unique staging file!
 : > "$SC_LOG"
 if FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
     PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$BAD_SMOKE_ELF" >/dev/null 2>&1; then
     fail "deploy-gcp.sh --update-binary must abort when uploaded binary fails --version smoke check"
 fi
 grep -qF 'existing-good-binary' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "failed smoke check clobbered existing binary"
+grep -qE '^SCP_DST \.local/bin/\.agent-deck\.new\.[0-9]+\.[0-9]+$' "$SC_LOG" \
+    || fail "upload did not use unique staging path (.agent-deck.new.<pid>.<rand>): $(cat "$SC_LOG")"
+assert_no_staging_left
+
+# Also verify deploy --binary cleans up its unique staging file on smoke-check failure without mutating anything
+: > "$SC_LOG"
+if FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$BAD_SMOKE_ELF" >/dev/null 2>&1; then
+    fail "deploy-gcp.sh --binary must abort when uploaded binary fails --version smoke check"
+fi
+grep -qF 'existing-good-binary' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "deploy --binary failed smoke check clobbered existing binary"
+assert_no_staging_left
 
 # (ii) Valid --update-binary runs idempotently on spaced [ web ] header with nested ["a.example"] array,
-# updates TOML without corrupting the array, disables timer, restarts web service
+# stops autoupdate timer AND service BEFORE swapping binary, uses flock lock, runs a single is-active check,
+# cleans up staging file, and produces valid TOML without corrupting the array
 : > "$SC_LOG"
-for _ in 1 2; do
-    FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
-        PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null
-done
+FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null
+grep -qF "SYSTEMCTL --user disable --now agent-deck-autoupdate.timer" "$SC_LOG" || fail "autoupdate timer was not disabled"
+grep -qF "SYSTEMCTL --user stop agent-deck-autoupdate.service" "$SC_LOG" || fail "autoupdate service was not stopped"
+# Verify BOTH timer disable and service stop happened while the OLD binary was still in place (BEFORE swap!)
+[ "$(grep -c 'BIN_DURING_STOP .*existing-good-binary' "$SC_LOG")" -eq 2 ] \
+    || fail "autoupdate timer/service were not stopped BEFORE binary swap: $(cat "$SC_LOG")"
+# Verify single is-active check on agent-deck-web.service (no duplicate post-cleanup check)
+[ "$(grep -c '^SYSTEMCTL --user is-active agent-deck-web\.service$' "$SC_LOG")" -eq 1 ] \
+    || fail "expected single is-active check for agent-deck-web.service: $(cat "$SC_LOG")"
+[ -f "$FAKE_VM_HOME/.config/agent-deck/.deploy.lock" ] || fail "per-VM flock lock file was not created"
+assert_no_staging_left
+# Run a second time to prove idempotency
+FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null
 [ -x "$FAKE_VM_HOME/.local/bin/agent-deck" ] || fail "remote binary not installed executable"
 grep -qF 'NEW_FORK_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "new fork binary not installed"
 cfg_vm="$FAKE_VM_HOME/.config/agent-deck/config.toml"
+python3 -I -c '
+import sys, tomllib
+data = tomllib.loads(open(sys.argv[1], encoding="utf-8").read())
+assert data["web"]["remote_control"] is True, data
+assert data["web"]["trusted_domains"] == [["a.example"]], data
+assert data["updates"]["auto_install"] is False, data
+assert data["profiles"]["work"]["claude"]["config_dir"] == "~/.claude-work", data
+' "$cfg_vm" || fail "hub config.toml failed TOML validation: $(cat "$cfg_vm")"
 [ "$(grep -c '^remote_control = true$' "$cfg_vm")" -eq 1 ] || fail "expected exactly one remote_control = true: $(cat "$cfg_vm")"
 [ "$(grep -c '^\[ *web *\]' "$cfg_vm")" -eq 1 ] || fail "spaced [ web ] header caused duplicate [web] table: $(cat "$cfg_vm")"
 # Verify remote_control = true was placed inside [ web ], before [remotes."my.pc"] and NOT inside the array!
@@ -439,35 +509,95 @@ awk '/^\[remotes\./ { in_rem=1; next } /^\[/ { in_rem=0 } in_rem && /remote_cont
 [ "$(grep -c '^auto_install = false$' "$cfg_vm")" -eq 1 ] || fail "expected exactly one auto_install = false: $(cat "$cfg_vm")"
 grep -qF 'config_dir = "~/.claude-work"' "$cfg_vm" || fail "unrelated profile section clobbered in hub config.toml"
 case "$(ls -l "$cfg_vm")" in -rw-------*) ;; *) fail "hub config.toml must remain mode 600" ;; esac
-grep -qF "SYSTEMCTL --user disable --now agent-deck-autoupdate.timer" "$SC_LOG" || fail "autoupdate timer was not disabled"
 grep -qF "SYSTEMCTL --user restart agent-deck-web.service" "$SC_LOG" || fail "web service was not restarted"
 
-# (iii) Failing is-active after restart must fail --update-binary AND roll back to previous binary!
+# (iii) Failing is-active after restart must fail --update-binary AND roll back binary, config.toml, AND timer state!
 printf '#!/usr/bin/env bash\necho PREVIOUS_GOOD_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
 chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
-if FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
-    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null 2>&1; then
-    fail "deploy-gcp.sh --update-binary must fail when agent-deck-web.service is not active after restart"
-fi
-grep -qF 'PREVIOUS_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "--update-binary did not roll back to previous binary after failed restart"
-
-# (iv) Plain redeploy against an existing fork/customized VM: preserves remote_control=false, auto_install=false,
-# AND existing --stream-remotes pc1,pc2; removes stale .agent-deck.new, skips update timer install, and restarts service!
 cat > "$cfg_vm" <<'TOML'
 [web]
 phone_view = true
 remote_control = false
 
 [updates]
-auto_install = false
+auto_install = true
+auto_restart = true
+TOML
+chmod 600 "$cfg_vm"
+: > "$SC_LOG"
+if FAKE_TIMER_ENABLED_RC=0 FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "deploy-gcp.sh --update-binary must fail when agent-deck-web.service is not active after restart"
+fi
+grep -qF 'PREVIOUS_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "--update-binary did not roll back to previous binary after failed is-active"
+grep -qxF 'remote_control = false' "$cfg_vm" || fail "--update-binary did not roll back config.toml remote_control after failed is-active: $(cat "$cfg_vm")"
+grep -qxF 'auto_install = true' "$cfg_vm" || fail "--update-binary did not roll back config.toml auto_install after failed is-active: $(cat "$cfg_vm")"
+# Enabled-but-stopped timer (ENABLED_RC=0, ACTIVE_RC=3) must be re-enabled WITHOUT starting it!
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "--update-binary did not restore enabled-but-stopped timer via enable: $(cat "$SC_LOG")"
+if grep -qE '^SYSTEMCTL --user (enable --now|start) agent-deck-autoupdate\.timer$' "$SC_LOG"; then
+    fail "--update-binary started a previously stopped timer on rollback: $(cat "$SC_LOG")"
+fi
+assert_no_staging_left
+
+# (iii-b) Non-zero restart exit status (EVEN when is-active returns 0 for old process!) must fail AND roll back binary, config.toml, AND active timer!
+FAIL_RESTART_FLAG="$TMP/fail-restart-once"
+: > "$FAIL_RESTART_FLAG"
+: > "$SC_LOG"
+if FAIL_RESTART_ONCE_FILE="$FAIL_RESTART_FLAG" FAKE_TIMER_ENABLED_RC=0 FAKE_TIMER_ACTIVE_RC=0 FAKE_WEB_ACTIVE_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "deploy-gcp.sh --update-binary must fail when systemctl restart exits non-zero even if is-active returns 0"
+fi
+grep -qF 'PREVIOUS_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "--update-binary did not roll back binary after restart failure"
+grep -qxF 'remote_control = false' "$cfg_vm" || fail "--update-binary did not roll back config.toml after restart failure: $(cat "$cfg_vm")"
+grep -qxF 'auto_install = true' "$cfg_vm" || fail "--update-binary did not roll back auto_install after restart failure: $(cat "$cfg_vm")"
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "--update-binary did not re-enable active timer after restart failure: $(cat "$SC_LOG")"
+grep -qxF "SYSTEMCTL --user start agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "--update-binary did not restart previously active timer after restart failure: $(cat "$SC_LOG")"
+assert_no_staging_left
+
+# (iii-c) Invalid TOML in config.toml must fail closed on --update-binary without replacing binary or mutating config.toml
+printf '[web\nbroken = true\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+cp "$cfg_vm" "$TMP/bad-cfg.orig"
+: > "$SC_LOG"
+if FAKE_TIMER_ENABLED_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "deploy-gcp.sh --update-binary must fail closed on invalid config.toml"
+fi
+grep -qF 'PREVIOUS_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "invalid config.toml replaced existing binary"
+cmp -s "$TMP/bad-cfg.orig" "$cfg_vm" || fail "invalid config.toml was mutated instead of preserved: $(cat "$cfg_vm")"
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" || fail "invalid config.toml did not restore timer enablement"
+assert_no_staging_left
+
+# (iv) Plain redeploy against an existing fork/customized VM: preserves quoted ["web"] + "remote_control" = false +
+# multiline array containing [true], preserves auto_install = false, preserves --stream-remotes=pc1,pc2 (ignoring comments),
+# leaves unrelated concurrent upload files untouched, skips update timer install, and restarts service!
+cat > "$cfg_vm" <<'TOML'
+["web"]
+phone_view = true
+"remote_control" = false
+matrix = [
+  [true],
+  ["a.example"]
+]
+
+['updates']
+"auto_install" = false
 auto_restart = true
 TOML
 mkdir -p "$FAKE_VM_HOME/.config/systemd/user"
 cat > "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" <<'UNIT'
+[Unit]
+Description=Hub --stream-remotes fake-desc
+# --stream-remotes fake-comment
+
 [Service]
-ExecStart=/home/u/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host hub-test.tailnet.ts.net --stream-remotes pc1,pc2
+# ExecStart=/bin/false --stream-remotes comment-exec
+ExecStart=/home/u/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host hub-test.tailnet.ts.net --stream-remotes=pc1,pc2
 UNIT
-printf 'stale-partial-upload\n' > "$FAKE_VM_HOME/.local/bin/.agent-deck.new"
+printf 'other-concurrent-upload\n' > "$FAKE_VM_HOME/.local/bin/.agent-deck.new.99999.12345"
 cat > "$FAKE_VM_HOME/.local/bin/agent-deck" <<'EOF'
 #!/usr/bin/env bash
 echo "AD_CALL $*" >> "$SC_LOG"
@@ -476,28 +606,113 @@ chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
 : > "$SC_LOG"
 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
     PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm >/dev/null
-grep -qF 'AD_CALL' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "plain redeploy installed stale .agent-deck.new over good binary"
-[ ! -e "$FAKE_VM_HOME/.local/bin/.agent-deck.new" ] || fail "plain redeploy did not remove stale .agent-deck.new"
-grep -qxF 'remote_control = false' "$cfg_vm" || fail "plain redeploy overwrote explicit remote_control = false"
-grep -qxF 'auto_install = false' "$cfg_vm" || fail "plain redeploy overwrote explicit auto_install = false"
+grep -qF 'AD_CALL' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "plain redeploy clobbered good binary"
+[ -f "$FAKE_VM_HOME/.local/bin/.agent-deck.new.99999.12345" ] \
+    || fail "plain redeploy deleted unrelated concurrent upload staging file"
+rm -f "$FAKE_VM_HOME/.local/bin/.agent-deck.new.99999.12345"
+python3 -I -c '
+import sys, tomllib
+data = tomllib.loads(open(sys.argv[1], encoding="utf-8").read())
+assert data["web"]["remote_control"] is False, data
+assert data["web"]["matrix"] == [[True], ["a.example"]], data
+assert data["updates"]["auto_install"] is False, data
+' "$cfg_vm" || fail "plain redeploy corrupted quoted TOML or overwrote remote_control=false: $(cat "$cfg_vm")"
 grep -qF -- '--stream-remotes pc1,pc2' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" \
-    || fail "plain redeploy dropped --stream-remotes pc1,pc2 from agent-deck-web.service"
-if grep -qF "AD_CALL update --install-timer" "$SC_LOG"; then
-    fail "plain redeploy installed auto-update timer despite auto_install = false"
+    || fail "plain redeploy dropped --stream-remotes=pc1,pc2 from agent-deck-web.service: $(cat "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service")"
+if grep -qE 'fake-comment|fake-desc|comment-exec' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service"; then
+    fail "plain redeploy picked up --stream-remotes from comment/non-ExecStart line"
 fi
+if grep -qF "AD_CALL update --install-timer" "$SC_LOG"; then
+    fail "plain redeploy installed auto-update timer despite quoted auto_install = false"
+fi
+grep -qF "SYSTEMCTL --user stop agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "plain redeploy did not pause agent-deck-autoupdate.timer before modifying config/units: $(cat "$SC_LOG")"
 grep -qF "SYSTEMCTL --user restart agent-deck-web.service" "$SC_LOG" || fail "plain redeploy did not restart agent-deck-web.service"
 
-# (v) Deploy with --binary on an existing VM installs binary, forces remote_control=true & auto_install=false,
-# preserves --stream-remotes pc1,pc2, and restarts service
+# (iv-b) Systemd ExecStart= quoted --stream-remotes "pc1, pc2" normalizes to unquoted comma list pc1,pc2
+# (compatible with join-hub.sh and --remove-pc) while comment-only --stream-remotes is ignored
+cat > "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" <<'UNIT'
+[Service]
+ExecStart=/home/u/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host hub-test.tailnet.ts.net --stream-remotes "pc1, pc2"
+UNIT
+FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm >/dev/null
+grep -qF -- '--stream-remotes pc1,pc2' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" \
+    || fail "plain redeploy failed to normalize quoted --stream-remotes \"pc1, pc2\" to pc1,pc2: $(cat "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service")"
+
+cat > "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" <<'UNIT'
+[Service]
+# --stream-remotes should-not-appear
+ExecStart=/home/u/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host hub-test.tailnet.ts.net
+UNIT
+FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm >/dev/null
+if grep -qF -- '--stream-remotes' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service"; then
+    fail "plain redeploy picked up --stream-remotes from comment line: $(cat "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service")"
+fi
+
+# (v) Deploy with --binary on an existing VM: when restart fails (even with is-active=0),
+# rolls back previous binary, previous config.toml, previous systemd unit, AND timer state!
+printf '#!/usr/bin/env bash\necho PREVIOUS_DEPLOY_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+cat > "$cfg_vm" <<'TOML'
+["web"]
+phone_view = true
+"remote_control" = false
+matrix = [
+  [true]
+]
+
+[updates]
+auto_install = true
+auto_restart = true
+TOML
+chmod 600 "$cfg_vm"
+cat > "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" <<'UNIT'
+[Unit]
+Description=PREVIOUS_UNIT_MARKER
+
+[Service]
+ExecStart=/home/u/.local/bin/agent-deck web --no-tui --phone-view --push --listen 127.0.0.1:8420 --allowed-host hub-test.tailnet.ts.net --stream-remotes pc1,pc2
+UNIT
+: > "$FAIL_RESTART_FLAG"
+: > "$SC_LOG"
+if FAIL_RESTART_ONCE_FILE="$FAIL_RESTART_FLAG" FAKE_TIMER_ENABLED_RC=0 FAKE_WEB_ACTIVE_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "deploy-gcp.sh --binary must fail and roll back when restart exits non-zero"
+fi
+grep -qF 'PREVIOUS_DEPLOY_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "deploy --binary did not roll back previous binary"
+grep -qF '"remote_control" = false' "$cfg_vm" || fail "deploy --binary did not roll back previous config.toml: $(cat "$cfg_vm")"
+grep -qxF 'auto_install = true' "$cfg_vm" || fail "deploy --binary did not roll back previous auto_install: $(cat "$cfg_vm")"
+grep -qF 'PREVIOUS_UNIT_MARKER' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" \
+    || fail "deploy --binary did not roll back previous systemd unit: $(cat "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service")"
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "deploy --binary did not re-enable previously enabled autoupdate timer on rollback: $(cat "$SC_LOG")"
+if grep -qE '^SYSTEMCTL --user (enable --now|start) agent-deck-autoupdate\.timer$' "$SC_LOG"; then
+    fail "deploy --binary started a previously stopped timer on rollback: $(cat "$SC_LOG")"
+fi
+assert_no_staging_left
+
+# (v-b) Deploy with --binary on an existing VM succeeds: stops autoupdate timer & service BEFORE binary swap,
+# installs binary, forces remote_control=true & auto_install=false on quoted ["web"] with [true] array,
+# preserves --stream-remotes pc1,pc2, cleans up staging file, and restarts service
 : > "$SC_LOG"
 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
     PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$GOOD_ELF" >/dev/null
+[ "$(grep -c 'BIN_DURING_STOP .*PREVIOUS_DEPLOY_BIN' "$SC_LOG")" -eq 2 ] \
+    || fail "deploy --binary did not stop autoupdate timer and service BEFORE binary swap: $(cat "$SC_LOG")"
 grep -qF 'NEW_FORK_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "deploy --binary did not install uploaded binary"
-grep -qxF 'remote_control = true' "$cfg_vm" || fail "deploy --binary did not set remote_control = true"
-grep -qxF 'auto_install = false' "$cfg_vm" || fail "deploy --binary did not set auto_install = false"
+python3 -I -c '
+import sys, tomllib
+data = tomllib.loads(open(sys.argv[1], encoding="utf-8").read())
+assert data["web"]["remote_control"] is True, data
+assert data["web"]["matrix"] == [[True]], data
+assert data["updates"]["auto_install"] is False, data
+' "$cfg_vm" || fail "deploy --binary produced invalid/wrong config.toml: $(cat "$cfg_vm")"
 grep -qF -- '--stream-remotes pc1,pc2' "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" \
     || fail "deploy --binary dropped --stream-remotes pc1,pc2"
 grep -qF "SYSTEMCTL --user restart agent-deck-web.service" "$SC_LOG" || fail "deploy --binary did not restart agent-deck-web.service"
+assert_no_staging_left
 
 # (vi) Fresh plain deploy on new VM (FAKE_DESCRIBE_RC=1 -> creates VM) defaults remote_control=true and auto_install=true
 rm -f "$cfg_vm" "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service"
@@ -513,3 +728,177 @@ grep -qF "GCLOUD_CREATE compute instances create saved-vm" "$SC_LOG" || fail "fr
 grep -qxF 'remote_control = true' "$cfg_vm" || fail "fresh deploy did not default remote_control = true"
 grep -qxF 'auto_install = true' "$cfg_vm" || fail "fresh deploy did not default auto_install = true"
 grep -qF "AD_CALL update --install-timer" "$SC_LOG" || fail "fresh plain deploy did not install auto-update timer"
+
+# (vii) Usage help and README document plain redeploy default behavior for remote_control
+usage_out="$("$REPO_DIR/hub/deploy-gcp.sh" --help)"
+grep -qF 'plain redeploys' <<<"$usage_out" || fail "deploy-gcp.sh --help missing plain redeploys note for remote_control"
+grep -qF 'beforehand' <<<"$usage_out" || fail "deploy-gcp.sh --help missing beforehand guidance for remote_control=false"
+grep -qF 'plain redeploys on existing hubs lacking an explicit `remote_control` key' "$REPO_DIR/README.md" \
+    || fail "README.md missing plain redeploy note for remote_control"
+
+# (viii) Backup failure (e.g. disk full on cp) after disabling autoupdate timer must re-enable timer
+# and leave existing binary and config.toml untouched on both --update-binary and deploy --binary
+FAILCP_STUB="$TMP/failcp-stub"
+mkdir -p "$FAILCP_STUB"
+cp "$EXEC_STUB"/* "$FAILCP_STUB/"
+cat > "$FAILCP_STUB/cp" <<'EOF'
+#!/usr/bin/env bash
+echo "cp: simulated disk full" >&2
+exit 1
+EOF
+chmod +x "$FAILCP_STUB/cp"
+printf '#!/usr/bin/env bash\necho KEEP_EXISTING_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf '[web]\nremote_control = false\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+: > "$SC_LOG"
+if FAKE_TIMER_ENABLED_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$FAILCP_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "--update-binary must fail when backup cp fails"
+fi
+grep -qF 'KEEP_EXISTING_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "backup failure clobbered binary"
+grep -qxF 'remote_control = false' "$cfg_vm" || fail "backup failure clobbered config.toml"
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "--update-binary did not re-enable autoupdate timer when backup cp failed: $(cat "$SC_LOG")"
+assert_no_staging_left
+
+: > "$SC_LOG"
+if FAKE_TIMER_ENABLED_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$FAILCP_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "deploy --binary must fail when backup cp fails"
+fi
+grep -qF 'KEEP_EXISTING_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "deploy --binary backup failure clobbered binary"
+grep -qxF 'remote_control = false' "$cfg_vm" || fail "deploy --binary backup failure clobbered config.toml"
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "deploy --binary did not re-enable autoupdate timer when backup cp failed: $(cat "$SC_LOG")"
+assert_no_staging_left
+
+# (ix) Restore-only cp failure during rollback preserves BACKUP_DIR and reports incomplete rollback
+FAILRESTORE_STUB="$TMP/failrestore-stub"
+mkdir -p "$FAILRESTORE_STUB"
+cp "$EXEC_STUB"/* "$FAILRESTORE_STUB/"
+cat > "$FAILRESTORE_STUB/cp" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do
+    case "$a" in
+        *.restore.*)
+            echo "cp: simulated disk full during restore" >&2
+            exit 1
+            ;;
+    esac
+done
+exec /bin/cp "$@"
+EOF
+chmod +x "$FAILRESTORE_STUB/cp"
+printf '#!/usr/bin/env bash\necho BACKED_UP_GOOD_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf '[web]\nremote_control = false\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+restore_err=""
+if restore_err="$(FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$FAILRESTORE_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" 2>&1)"; then
+    fail "--update-binary must fail when rollback restore fails"
+fi
+grep -qF 'incomplete' <<<"$restore_err" || fail "stderr must report incomplete rollback: $restore_err"
+preserved_dir="$(printf '%s\n' "$restore_err" | sed -nE 's/.*backups preserved in ([^ )]+).*/\1/p' | head -n 1)"
+[ -n "$preserved_dir" ] && [ -d "$preserved_dir" ] || fail "incomplete rollback did not preserve BACKUP_DIR: $restore_err"
+grep -qF 'BACKED_UP_GOOD_BIN' "$preserved_dir/agent-deck" || fail "preserved BACKUP_DIR missing previous binary"
+grep -qxF 'remote_control = false' "$preserved_dir/config.toml" || fail "preserved BACKUP_DIR missing previous config.toml"
+rm -rf "$preserved_dir"
+
+# (x) First deploy failure (no pre-existing unit file) disables and stops service before deleting new unit
+rm -f "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" "$FAKE_VM_HOME/.config/systemd/user/agent-deck-autoupdate.service.d/restart-web.conf"
+: > "$SC_LOG"
+if FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "first deploy must fail when web service is inactive"
+fi
+grep -qF "SYSTEMCTL --user disable --now agent-deck-web.service" "$SC_LOG" \
+    || fail "failed first deploy did not disable --now agent-deck-web.service before deleting unit: $(cat "$SC_LOG")"
+[ ! -e "$FAKE_VM_HOME/.config/systemd/user/agent-deck-web.service" ] \
+    || fail "failed first deploy left newly created unit file behind"
+
+# (xi) Plain deploy rollback with disabled-but-active timer restores disable + start independently
+printf '[web]\nremote_control = false\n[updates]\nauto_install = true\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+: > "$SC_LOG"
+if FAKE_TIMER_ENABLED_RC=1 FAKE_TIMER_ACTIVE_RC=0 FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm >/dev/null 2>&1; then
+    fail "plain deploy must fail when web service is inactive"
+fi
+grep -qxF "SYSTEMCTL --user disable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "plain deploy rollback did not keep previously disabled timer disabled: $(cat "$SC_LOG")"
+grep -qxF "SYSTEMCTL --user start agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "plain deploy rollback did not restart previously active timer: $(cat "$SC_LOG")"
+if grep -qF "AD_CALL update --install-timer" "$SC_LOG"; then
+    fail "plain deploy ran --install-timer before web service verification committed: $(cat "$SC_LOG")"
+fi
+
+# (xii) Failure-injection: mkdir failing on systemd unit dir after binary swap rolls back binary, config, and timer
+FAILMKDIR_STUB="$TMP/failmkdir-stub"
+mkdir -p "$FAILMKDIR_STUB"
+cp "$EXEC_STUB"/* "$FAILMKDIR_STUB/"
+cat > "$FAILMKDIR_STUB/mkdir" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do
+    case "$a" in
+        */systemd/user*)
+            echo "mkdir: simulated permission denied" >&2
+            exit 1
+            ;;
+    esac
+done
+exec /bin/mkdir "$@"
+EOF
+chmod +x "$FAILMKDIR_STUB/mkdir"
+printf '#!/usr/bin/env bash\necho BEFORE_MKDIR_FAIL_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf '[web]\nremote_control = false\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+: > "$SC_LOG"
+if FAKE_TIMER_ENABLED_RC=0 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$FAILMKDIR_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --project saved-proj --zone us-central1-a --name saved-vm --binary "$GOOD_ELF" >/dev/null 2>&1; then
+    fail "deploy --binary must fail when systemd unit mkdir fails"
+fi
+grep -qF 'BEFORE_MKDIR_FAIL_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" \
+    || fail "mkdir failure after binary swap did not roll back binary"
+grep -qxF 'remote_control = false' "$cfg_vm" \
+    || fail "mkdir failure after binary swap did not roll back config.toml"
+grep -qxF "SYSTEMCTL --user enable agent-deck-autoupdate.timer" "$SC_LOG" \
+    || fail "mkdir failure after binary swap did not restore timer enablement"
+assert_no_staging_left
+
+# (xiii) Timer restoration failure during rollback preserves BACKUP_DIR, reports incomplete rollback,
+# and still attempts web-service recovery after restoring files
+printf '#!/usr/bin/env bash\necho TIMER_FAIL_GOOD_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf '[web]\nremote_control = false\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+: > "$SC_LOG"
+timer_err=""
+if timer_err="$(FAKE_TIMER_ENABLED_RC=0 FAKE_TIMER_RESTORE_FAIL=1 FAKE_WEB_ACTIVE_RC=3 FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" 2>&1)"; then
+    fail "--update-binary must fail when web service is inactive"
+fi
+grep -qF 'incomplete' <<<"$timer_err" || fail "timer restore failure must report incomplete rollback: $timer_err"
+t_preserved_dir="$(printf '%s\n' "$timer_err" | sed -nE 's/.*backups preserved in ([^ )]+).*/\1/p' | head -n 1)"
+[ -n "$t_preserved_dir" ] && [ -d "$t_preserved_dir" ] || fail "timer restore failure did not preserve BACKUP_DIR: $timer_err"
+grep -qF 'TIMER_FAIL_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "timer restore failure prevented binary restore"
+[ "$(grep -c '^SYSTEMCTL --user restart agent-deck-web\.service$' "$SC_LOG")" -ge 2 ] \
+    || fail "timer restore failure skipped web-service recovery restart: $(cat "$SC_LOG")"
+rm -rf "$t_preserved_dir"
+
+# (xiv) Inline table (web = { phone_view = true }) fails closed with an explicit actionable error
+printf '#!/usr/bin/env bash\necho INLINE_TBL_GOOD_BIN\n' > "$FAKE_VM_HOME/.local/bin/agent-deck"
+chmod 755 "$FAKE_VM_HOME/.local/bin/agent-deck"
+printf 'web = { phone_view = true }\n' > "$cfg_vm"
+chmod 600 "$cfg_vm"
+cp "$cfg_vm" "$TMP/inline-cfg.orig"
+inline_err=""
+if inline_err="$(FAKE_VM_HOME="$FAKE_VM_HOME" STUB_DIR="$EXEC_STUB" SC_LOG="$SC_LOG" HOME="$HOME_GCP" XDG_CONFIG_HOME="$HOME_GCP/.config" \
+    PATH="$EXEC_STUB:$PATH" "$REPO_DIR/hub/deploy-gcp.sh" --update-binary "$GOOD_ELF" 2>&1)"; then
+    fail "--update-binary must fail closed on inline [web] table"
+fi
+grep -qF 'inline table' <<<"$inline_err" || fail "inline table error should explain the cause: $inline_err"
+grep -qF 'INLINE_TBL_GOOD_BIN' "$FAKE_VM_HOME/.local/bin/agent-deck" || fail "inline table failure replaced binary"
+cmp -s "$TMP/inline-cfg.orig" "$cfg_vm" || fail "inline table failure mutated config.toml"

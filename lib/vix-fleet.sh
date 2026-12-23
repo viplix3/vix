@@ -113,7 +113,9 @@ main() {
     REPO="$PWD"
     export GIT_TERMINAL_PROMPT=0
     if ! git cat-file -e "$SHA^{commit}" 2>/dev/null; then
-        git fetch -q origin
+        git fetch -q origin "$SHA" 2>/dev/null \
+            || git fetch -q origin '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null \
+            || git fetch -q origin
         git cat-file -e "$SHA^{commit}" 2>/dev/null || { echo "commit $SHA is not available in $REPO" >&2; exit 1; }
     fi
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/vix-fleet.XXXXXX")"

@@ -16,4 +16,6 @@
 
 ## Strike-1 Watchlist
 
-*(Empty: add new Strike-1 incidents here; promote to `checks/rules/` on Strike 2.)*
+| Incident | Failure Class | Guard / Mitigation |
+| --- | --- | --- |
+| No-`flock` lock fallback races (PR #14) | Stale-lock ABA deletion or non-atomic external `mkdir` lock fallback (e.g. Ubuntu 26.04 `uutils` `mkdir`) allowing concurrent writers to interleave | Use shell-builtin `(umask 077; set -C; ...)` noclobber PID locks with ABA PID re-check, covered by concurrency and ABA tests in `tests/test_plan_and_review.sh` and `tests/test_memory.sh` (promote to `checks/rules/` if seen again) |

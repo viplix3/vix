@@ -23,7 +23,8 @@ if ! cmd="$(printf '%s' "$input" | jq -r 'select(.tool_name == "Bash") | .tool_i
     echo "Blocked by vix tool-guard: could not parse the tool call (invalid JSON, or jq is missing)." >&2
     exit 2
 fi
-case "$cmd" in
+prefilter="${cmd//\\$'\n'/}"
+case "$prefilter" in
     *push*|*personal*) ;;
     *) exit 0 ;;
 esac
@@ -68,7 +69,7 @@ function dquote(   c) {
         else if (!subst(c)) put(c)
     }
 }
-function redirect(c,   delim, q) {
+function redirect(c,   delim, q, quoted) {
     if (W[d] ~ /^[0-9]+$/) { W[d] = ""; H[d] = 0 }
     endword()
     if (c == "<" && substr(s, p, 1) == "<" && substr(s, p + 1, 1) != "<") {
@@ -77,7 +78,7 @@ function redirect(c,   delim, q) {
         QT[d, NQ[d]] = (substr(s, p, 1) == "-")
         if (QT[d, NQ[d]]) p++
         while (substr(s, p, 1) ~ /[ \t]/) p++
-        q = ""
+        q = ""; quoted = 0
         while (p <= n) {
             c = substr(s, p, 1)
             if (q != "") {
@@ -86,19 +87,54 @@ function redirect(c,   delim, q) {
                 delim = delim c; p++
             } else {
                 if (c ~ /[ \t\n;|&<>()]/) break
-                if (c == "\047" || c == "\"") { q = c; p++; continue }
-                if (c == "\\") { p++; if (p <= n) { delim = delim substr(s, p, 1); p++ }; continue }
+                if (c == "\047" || c == "\"") { q = c; quoted = 1; p++; continue }
+                if (c == "\\") { quoted = 1; p++; if (p <= n) { delim = delim substr(s, p, 1); p++ }; continue }
                 delim = delim c; p++
             }
         }
         QD[d, NQ[d]] = delim
+        QQ[d, NQ[d]] = quoted
         return
     }
     while (p <= n && substr(s, p, 1) ~ /[<>&|]/) p++
     K[d] = (substr(s, p, 1) != "(")
 }
-function heredocs(   i, len, line) {
+# Scan an unquoted heredoc body for executable $(...) and `...` command substitutions
+# without mutating outer word state W[d]/H[d]. First fold \<newline> line continuations
+# (preserving escaped \\, \$, and \`), matching Bash heredoc expansion rules.
+function scan_heredoc_subst(text,   folded, i, m, c, nextc, s0, p0, n0) {
+    folded = ""
+    i = 1; m = length(text)
+    while (i <= m) {
+        c = substr(text, i++, 1)
+        if (c == "\\" && i <= m) {
+            nextc = substr(text, i, 1)
+            if (nextc == "\n") { i++; continue }
+            if (nextc == "\\" || nextc == "$" || nextc == "`") {
+                folded = folded c nextc
+                i++
+                continue
+            }
+        }
+        folded = folded c
+    }
+    s0 = s; p0 = p; n0 = n
+    s = folded; p = 1; n = length(s)
+    while (p <= n) {
+        c = substr(s, p++, 1)
+        if (c == "\\") {
+            nextc = substr(s, p, 1)
+            if (nextc == "$" || nextc == "`" || nextc == "\\") p++
+            continue
+        }
+        if (c == "`") parse("`")
+        else if (c == "$" && substr(s, p, 1) == "(") { p++; parse(")") }
+    }
+    s = s0; p = p0; n = n0
+}
+function heredocs(   i, len, line, body) {
     for (i = 1; i <= NQ[d]; i++) {
+        body = ""
         while (p <= n) {
             len = index(substr(s, p), "\n")
             if (!len) len = n - p + 2
@@ -106,7 +142,9 @@ function heredocs(   i, len, line) {
             p += len
             if (QT[d, i]) sub(/^\t+/, "", line)
             if (line == QD[d, i]) break
+            if (!QQ[d, i]) body = body line "\n"
         }
+        if (!QQ[d, i] && body != "") scan_heredoc_subst(body)
     }
     NQ[d] = 0
 }
@@ -167,9 +205,16 @@ function check(words,   a, k, i, j, w, rest, remote, dest) {
     } else if (w == "claude-personal") {
         print "personal"
     } else if (w == "vix" && a[i + 1] == "claude") {
-        for (i += 2; i <= k; i++)
-            if (a[i] ~ /^(-p|--profile|--account)=personal$/ ||
-                (a[i] ~ /^(-p|--profile|--account)$/ && a[i + 1] == "personal")) print "personal"
+        for (i += 2; i <= k; i++) {
+            if (a[i] ~ /^(-p|--profile|--account)=personal$/) {
+                print "personal"
+            } else if (a[i] ~ /^(-p|--profile|--account)$/) {
+                if (a[i + 1] == "personal") print "personal"
+                i++
+            } else if (a[i] ~ /^(-t|--title|-g|--group|--parent|-w|--worktree|-c|--cmd|-m|--message|--message-file|--model|--effort|--instructions-file|--resume-session|--hint|--tag|--ticket|--why|--mcp|--plugin|--channel|--location|--wrapper|--startup-query|--tmux-socket|--sandbox-image|--additional-path|--remote-path|--ssh|--extra-arg)$/) {
+                i++
+            }
+        }
     } else if (w == "git") {
         for (i++; i <= k && a[i] ~ /^-/; i++)
             if (a[i] ~ /^(-C|-c|--git-dir|--work-tree|--namespace)$/) i++

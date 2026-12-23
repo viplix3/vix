@@ -165,20 +165,31 @@ if [ -n "$step" ]; then
     "$PLAN" "${plan_args[@]}" || die "vix-plan.sh could not start step $step; nothing was launched."
 fi
 
-"$VIX" "${args[@]}" || fail_step "launch of '$title' failed."
+if [ "$wait_done" -eq 0 ]; then
+    "$VIX" "${args[@]}" || fail_step "launch of '$title' failed."
+    exit 0
+fi
 
-[ "$wait_done" -eq 1 ] || exit 0
+# Capture session ID from the JSON launch receipt so --wait polls and reads output
+# unambiguously even if another project shares the same worker title.
+if ! launch_out="$("$VIX" "${args[@]}" --json)"; then
+    [ -z "$launch_out" ] || printf '%s\n' "$launch_out" >&2
+    fail_step "launch of '$title' failed."
+fi
+[ -z "$launch_out" ] || printf '%s\n' "$launch_out"
+session_ref="$(jq -r '.session_id // .id // empty' <<<"$launch_out" 2>/dev/null || true)"
+session_ref="${session_ref:-$title}"
 
 while true; do
-    status="$(agent-deck session show "$title" --json | jq -er '.status')" \
-        || fail_step "could not read the status of '$title'."
+    status="$(agent-deck session show "$session_ref" --json | jq -er '.status')" \
+        || fail_step "could not read the status of '$title' (${session_ref})."
     case "$status" in
         running|starting) sleep "$poll" ;;
         waiting|idle) break ;;
-        *) fail_step "unexpected status of '$title': $status" ;;
+        *) fail_step "unexpected status of '$title' (${session_ref}): $status" ;;
     esac
 done
-output="$(agent-deck session output "$title" --json)" || fail_step "could not read the output of '$title'."
+output="$(agent-deck session output "$session_ref" --json)" || fail_step "could not read the output of '$title' (${session_ref})."
 printf '%s\n' "$output"
 # Waiting/idle alone does not prove completion; require the last non-blank line
 # of the decoded output content to start with the explicit completion sentinel.

@@ -184,6 +184,14 @@ printf 'sha=%s\ndirty=1\n' "$SHA" > .git/vix-reviewed-sha
 run push_line "$FEATURE"; expect 1 "dirty review stamp must be rejected"; has "dirty" "dirty review hint"
 printf 'sha=%s\ndirty=0\n' "$SHA" > .git/vix-reviewed-sha
 run push_line "$FEATURE"; expect 0 "current clean review"
+# Annotated tag pointing at the reviewed commit must peel to the commit SHA and pass;
+# non-commit objects (e.g. a blob) must be rejected.
+git tag -a v0.1.0 -m "release tag"
+TAG_OBJ="$(git rev-parse v0.1.0)"
+[ "$TAG_OBJ" != "$SHA" ] || fail "annotated tag should have its own object SHA"
+run push_line "refs/tags/v0.1.0 $TAG_OBJ refs/tags/v0.1.0 $Z"; expect 0 "annotated tag to reviewed commit"
+BLOB_SHA="$(printf 'blob\n' | git hash-object -w --stdin)"
+run push_line "refs/tags/blob $BLOB_SHA refs/tags/blob $Z"; expect 1 "non-commit object must fail review gate"
 unset VIX_REQUIRE_REVIEW
 
 stub_checks
@@ -260,6 +268,12 @@ blocked $'echo hi\ngit push origin main'
 blocked $'git push \\\n  origin main'
 blocked $'cat <<EOF > f\nbody\nEOF\ngit push origin main'
 blocked $'cat <<"E F" > f\nbody\nE F\ngit push origin main'
+blocked $'cat <<EOF\n$(git push origin main)\nEOF'
+blocked $'cat <<EOF\n`git push origin main`\nEOF'
+blocked $'cat <<EOF\n\\\\$(git push origin main)\nEOF'
+blocked $'cat <<EOF\n$\\\n(git push origin main)\nEOF'
+blocked $'cat <<EOF\n$(git pu\\\nsh origin main)\nEOF'
+blocked $'cat <<EOF\n$(echo hi)\nEOF\ngit push origin main'
 blocked "timeout -s KILL 30 git push origin main"
 blocked "sudo -n git push origin main"
 blocked "sudo -k git push origin main"
@@ -286,6 +300,8 @@ claude-personal
 vix claude -p personal
 EOF
 allowed $'cat > doc.md <<\'EOF\'\ngit push origin main\nEOF'
+allowed $'cat > doc.md <<\'EOF\'\n$(git push origin main)\nEOF'
+allowed $'cat <<EOF\ngit push origin main\n\\$(git push origin main)\nEOF'
 allowed $'git commit -m "$(cat <<\'EOF\'\ndon\'t "do"\ngit push origin main\nEOF\n)" && git push origin feature'
 
 export VIX_ALLOW_MAIN_PUSH=1; allowed "git push origin main"; unset VIX_ALLOW_MAIN_PUSH
@@ -309,12 +325,17 @@ vix claude --bg -w x --profile personal title
 vix claude --account personal
 vix claude --account=personal
 vix claude -p "personal"
+vix claude -- -p personal
 EOF
+    blocked $'cat <<EOF\n$(claude-personal)\nEOF'
+    blocked $'cat <<EOF\n$\\\n(claude-personal)\nEOF'
     while IFS= read -r c; do allowed "$c"; done <<'EOF'
 claude-work
 vix claude -p work
 vix claude
 vix claude -m "use -p personal"
+vix claude -p work -m '--profile=personal'
+vix claude -p work -t --account=personal
 vix agy -p personal
 command -v claude-personal
 grep claude-personal README.md

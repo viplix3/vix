@@ -17,6 +17,19 @@ assert_eq() {
     local got="$1" want="$2" msg="$3"
     [ "$got" = "$want" ] || fail "$msg (got: '$got', want: '$want')"
 }
+expected_hash() {
+    local h=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        h="$(printf '%s' "$1" | sha256sum | awk '{print $1}')"
+    elif command -v shasum >/dev/null 2>&1; then
+        h="$(printf '%s' "$1" | shasum -a 256 | awk '{print $1}')"
+    elif command -v openssl >/dev/null 2>&1; then
+        h="$(printf '%s' "$1" | openssl dgst -sha256 | awk '{print $NF}')"
+    else
+        h="$(printf '%08x' "$(printf '%s' "$1" | cksum | awk '{print $1}')")"
+    fi
+    printf '%s' "${h:0:8}" | tr '[:upper:]' '[:lower:]'
+}
 
 [ -x "$MEM_BIN" ] || fail "lib/vix-memory.sh must exist and be executable"
 
@@ -38,29 +51,120 @@ git -C "$HOME/dev/work/corp-app" remote add origin "https://user:topsecret@git.i
 git -C "$HOME/personal/atpass" init -q -b main
 git -C "$HOME/personal/atpass" remote add origin "https://user:p@ssw0rd@git.example.com/Team/Repo.git"
 
-# 1. Slug normalization & profile auto-isolation (strips credentials including raw @, normalizes trailing /)
+# 1. Slug normalization, collision resistance & profile auto-isolation (strips credentials including raw @, normalizes trailing /)
+app_slug="github.com-exampleorg-myapp-$(expected_hash "github.com/ExampleOrg/MyApp")"
+corp_slug="git.internal.example-team-corpapp-$(expected_hash "git.internal.example/Team/CorpApp")"
+at_slug="git.example.com-team-repo-$(expected_hash "git.example.com/Team/Repo")"
+auth_fslug="feat-auth-flow-$(expected_hash "feat/auth-flow")"
+trail_fslug="trail-feat-$(expected_hash "trail-feat")"
+hosts_fslug="hosts-$(expected_hash "hosts")"
+feat_b_fslug="feat-b-$(expected_hash "feat/b")"
+
 slug_p="$(cd "$HOME/personal/app" && "$MEM_BIN" slug)"
-assert_eq "$slug_p" "github.com-exampleorg-myapp" "personal repo slug"
+assert_eq "$slug_p" "$app_slug" "personal repo slug"
 
 slug_w="$(cd "$HOME/dev/work/corp-app" && "$MEM_BIN" slug)"
-assert_eq "$slug_w" "git.internal.example-team-corpapp" "work repo slug must strip creds and trailing slash"
+assert_eq "$slug_w" "$corp_slug" "work repo slug must strip creds and trailing slash"
 case "$slug_w" in *topsecret*|*user*) fail "slug leaked remote credentials: $slug_w" ;; esac
 
 slug_at="$(cd "$HOME/personal/atpass" && "$MEM_BIN" slug)"
-assert_eq "$slug_at" "git.example.com-team-repo" "slug must strip creds containing raw @"
+assert_eq "$slug_at" "$at_slug" "slug must strip creds containing raw @"
 case "$slug_at" in *ssw0rd*|*user*) fail "slug leaked password containing @: $slug_at" ;; esac
 
-# 1b. Persistent unique host-id is created outside memory dir when VIX_HOST_ID is unset
+# SSH and HTTPS URLs (with mixed-case host, creds, trailing slash) for the same repo MUST produce the exact same slug
+mkdir -p "$HOME/personal/app-https" "$HOME/personal/acme-a" "$HOME/personal/acme-b" "$HOME/personal/case-upper" "$HOME/personal/case-lower"
+git -C "$HOME/personal/app-https" init -q -b main
+git -C "$HOME/personal/app-https" remote add origin "https://user:pass@GITHUB.COM/ExampleOrg/MyApp.git/"
+slug_https="$(cd "$HOME/personal/app-https" && "$MEM_BIN" slug)"
+assert_eq "$slug_https" "$slug_p" "SSH and HTTPS URLs for same repo (even mixed-case host) must produce identical slug"
+
+# Repos whose paths differ only in case (team/App vs team/app) MUST get distinct slugs & memory on case-sensitive Git servers
+git -C "$HOME/personal/case-upper" init -q -b main
+git -C "$HOME/personal/case-upper" remote add origin "git@git.example:team/App.git"
+git -C "$HOME/personal/case-lower" init -q -b main
+git -C "$HOME/personal/case-lower" remote add origin "git@git.example:team/app.git"
+slug_case_u="$(cd "$HOME/personal/case-upper" && "$MEM_BIN" slug)"
+slug_case_l="$(cd "$HOME/personal/case-lower" && "$MEM_BIN" slug)"
+[ "$slug_case_u" != "$slug_case_l" ] || fail "case-differing remote paths collided on slug: $slug_case_u"
+
+# Distinct repos whose sanitized paths collide (acme-team/app vs acme/team-app) MUST get distinct slugs & memory
+git -C "$HOME/personal/acme-a" init -q -b main
+git -C "$HOME/personal/acme-a" remote add origin "git@github.com:acme-team/app.git"
+git -C "$HOME/personal/acme-b" init -q -b main
+git -C "$HOME/personal/acme-b" remote add origin "git@github.com:acme/team-app.git"
+slug_acme_a="$(cd "$HOME/personal/acme-a" && "$MEM_BIN" slug)"
+slug_acme_b="$(cd "$HOME/personal/acme-b" && "$MEM_BIN" slug)"
+[ "$slug_acme_a" != "$slug_acme_b" ] || fail "distinct remotes collided on slug: $slug_acme_a"
+(cd "$HOME/personal/acme-a" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Acme team-a note") >/dev/null
+(cd "$HOME/personal/acme-b" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Acme team-b note") >/dev/null
+acme_a_show="$(cd "$HOME/personal/acme-a" && "$MEM_BIN" show)"
+acme_b_show="$(cd "$HOME/personal/acme-b" && "$MEM_BIN" show)"
+grep -qF "Acme team-a note" <<<"$acme_a_show" || fail "acme-a missing its own note"
+if grep -qF "Acme team-b note" <<<"$acme_a_show"; then
+    fail "acme-b note leaked into acme-a memory"
+fi
+grep -qF "Acme team-b note" <<<"$acme_b_show" || fail "acme-b missing its own note"
+if grep -qF "Acme team-a note" <<<"$acme_b_show"; then
+    fail "acme-a note leaked into acme-b memory"
+fi
+
+# 1b. Persistent unique host-id is created outside memory dir when VIX_HOST_ID is unset (and atomic under concurrency)
 hid1="$("$MEM_BIN" host-id)"
 hid2="$("$MEM_BIN" host-id)"
 assert_eq "$hid1" "$hid2" "host-id must be stable across calls"
 [ -f "$XDG_CONFIG_HOME/vix/host-id" ] || fail "host-id file must be persisted in config dir"
 case "$hid1" in *-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; *) fail "host-id missing random hex suffix: $hid1" ;; esac
 
+CONC_CFG="$TMP/conc-host-id-cfg"
+mkdir -p "$CONC_CFG"
+conc_pids=()
+for i in 1 2 3 4 5 6 7 8; do
+    (XDG_CONFIG_HOME="$CONC_CFG" "$MEM_BIN" host-id > "$TMP/conc-hid-${i}.out") &
+    conc_pids+=("$!")
+done
+for pid in "${conc_pids[@]}"; do
+    wait "$pid" || fail "concurrent host-id invocation failed"
+done
+[ -s "$CONC_CFG/vix/host-id" ] || fail "concurrent host-id did not persist host-id file"
+case "$(ls -l "$CONC_CFG/vix/host-id")" in -rw-------*) ;; *) fail "concurrent host-id must be mode 600" ;; esac
+disk_hid="$(tr -d '[:space:]' < "$CONC_CFG/vix/host-id")"
+for i in 1 2 3 4 5 6 7 8; do
+    got_hid="$(tr -d '[:space:]' < "$TMP/conc-hid-${i}.out")"
+    assert_eq "$got_hid" "$disk_hid" "concurrent host-id caller $i diverged from persisted host-id"
+done
+for stray in "$CONC_CFG/vix"/host-id.tmp.*; do
+    [ ! -e "$stray" ] || fail "concurrent host-id left temp file behind: $stray"
+done
+
+# Concurrent host-id repair on an EMPTY or INVALID existing host-id file must still agree on one persisted ID
+for repair_case in empty invalid; do
+    REP_CFG="$TMP/repair-host-id-${repair_case}"
+    mkdir -p "$REP_CFG/vix"
+    if [ "$repair_case" = "empty" ]; then
+        : > "$REP_CFG/vix/host-id"
+    else
+        printf '..\n' > "$REP_CFG/vix/host-id"
+    fi
+    rep_pids=()
+    for i in 1 2 3 4 5 6 7 8; do
+        (XDG_CONFIG_HOME="$REP_CFG" "$MEM_BIN" host-id > "$TMP/rep-${repair_case}-${i}.out") &
+        rep_pids+=("$!")
+    done
+    for pid in "${rep_pids[@]}"; do
+        wait "$pid" || fail "concurrent host-id repair ($repair_case) failed"
+    done
+    rep_disk="$(tr -d '[:space:]' < "$REP_CFG/vix/host-id")"
+    [ -n "$rep_disk" ] && [ "$rep_disk" != ".." ] || fail "host-id repair ($repair_case) left invalid file: $rep_disk"
+    for i in 1 2 3 4 5 6 7 8; do
+        rep_got="$(tr -d '[:space:]' < "$TMP/rep-${repair_case}-${i}.out")"
+        assert_eq "$rep_got" "$rep_disk" "concurrent host-id repair ($repair_case) caller $i diverged"
+    done
+done
+
 # 2. Project-tier memory add & paths (stored under XDG_STATE_HOME so bootstrap updates never wipe it)
 (cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Use strict bash everywhere") >/dev/null
-proj_file="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/PROJECT.md"
-host_a_file="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+proj_file="$XDG_STATE_HOME/vix/memory/default/${app_slug}/PROJECT.md"
+host_a_file="$XDG_STATE_HOME/vix/memory/default/${app_slug}/hosts/pc-a.md"
 [ -f "$proj_file" ] || fail "missing compiled PROJECT.md at $proj_file"
 [ ! -d "$XDG_DATA_HOME/vix/memory" ] || fail "memory must not default under XDG_DATA_HOME/vix (bootstrap wipes that dir)"
 [ -f "$host_a_file" ] || fail "missing host file at $host_a_file"
@@ -74,8 +178,8 @@ assert_eq "$paths_main" "$proj_file" "paths on main must return only PROJECT.md"
 # 3. Work repo on feature branch -> isolated under 'work' profile + 2-tier PROJECT.md and features/<branch>/FEATURE.md
 (cd "$HOME/dev/work/corp-app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Work project rule") >/dev/null
 (cd "$HOME/dev/work/corp-app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "Auth token rotation note") >/dev/null
-work_proj="$XDG_STATE_HOME/vix/memory/work/git.internal.example-team-corpapp/PROJECT.md"
-work_feat="$XDG_STATE_HOME/vix/memory/work/git.internal.example-team-corpapp/features/feat-auth-flow/FEATURE.md"
+work_proj="$XDG_STATE_HOME/vix/memory/work/${corp_slug}/PROJECT.md"
+work_feat="$XDG_STATE_HOME/vix/memory/work/${corp_slug}/features/${auth_fslug}/FEATURE.md"
 [ -f "$work_proj" ] || fail "missing work PROJECT.md"
 [ -f "$work_feat" ] || fail "missing work FEATURE.md"
 if grep -qF "Auth token rotation note" "$work_proj"; then
@@ -85,9 +189,44 @@ paths_feat="$(cd "$HOME/dev/work/corp-app" && "$MEM_BIN" paths)"
 assert_eq "$paths_feat" "${work_proj}
 ${work_feat}" "paths on feature branch must return PROJECT.md then FEATURE.md"
 
+# Distinct features whose sanitized names collide (feat/x vs feat-x) MUST get distinct FEATURE.md files
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "feat/x" "Slash feature note") >/dev/null
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "feat-x" "Hyphen feature note") >/dev/null
+fx_slash_path="$(cd "$HOME/personal/app" && "$MEM_BIN" paths --feature "feat/x")"
+fx_hyphen_path="$(cd "$HOME/personal/app" && "$MEM_BIN" paths --feature "feat-x")"
+[ "$fx_slash_path" != "$fx_hyphen_path" ] || fail "feat/x and feat-x collided on FEATURE.md path: $fx_slash_path"
+grep -qF "Slash feature note" "$fx_slash_path" || fail "feat/x missing its own note"
+if grep -qF "Hyphen feature note" "$fx_slash_path"; then
+    fail "feat-x note leaked into feat/x FEATURE.md"
+fi
+grep -qF "Hyphen feature note" "$fx_hyphen_path" || fail "feat-x missing its own note"
+if grep -qF "Slash feature note" "$fx_hyphen_path"; then
+    fail "feat/x note leaked into feat-x FEATURE.md"
+fi
+
+# Case-differing branches (feat/Auth vs feat/auth) MUST get distinct slugs & FEATURE.md files
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Upper Auth note" --feature feat/Auth) >/dev/null
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Lower auth note" --feature feat/auth) >/dev/null
+auth_upper_show="$(cd "$HOME/personal/app" && "$MEM_BIN" show --feature feat/Auth)"
+auth_lower_show="$(cd "$HOME/personal/app" && "$MEM_BIN" show --feature feat/auth)"
+grep -qF "Upper Auth note" <<<"$auth_upper_show" || fail "feat/Auth missing its own note"
+if grep -qF "Lower auth note" <<<"$auth_upper_show"; then
+    fail "feat/auth note leaked into feat/Auth FEATURE.md"
+fi
+grep -qF "Lower auth note" <<<"$auth_lower_show" || fail "feat/auth missing its own note"
+if grep -qF "Upper Auth note" <<<"$auth_lower_show"; then
+    fail "feat/Auth note leaked into feat/auth FEATURE.md"
+fi
+
+# Very long feature name (250 chars) must bound readable prefix so hashed dir never hits ENAMETOOLONG
+long_feat="feat/$(printf 'a%.0s' $(seq 1 245))"
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Long branch note" --feature "$long_feat") >/dev/null
+long_feat_show="$(cd "$HOME/personal/app" && "$MEM_BIN" show --feature "$long_feat")"
+grep -qF "Long branch note" <<<"$long_feat_show" || fail "long feature name note missing"
+
 # Trailing --feature <name> after the note AND --feature "note" -p <profile> both parse cleanly
 (cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Trailing flag note" --feature trail-feat) >/dev/null
-trail_feat="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/features/trail-feat/FEATURE.md"
+trail_feat="$XDG_STATE_HOME/vix/memory/default/${app_slug}/features/${trail_fslug}/FEATURE.md"
 [ -f "$trail_feat" ] || fail "trailing --feature <name> did not create FEATURE.md"
 grep -qF "Trailing flag note" "$trail_feat" || fail "trailing --feature <name> note missing"
 (cd "$HOME/dev/work/corp-app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "Option after note" -p work) >/dev/null
@@ -232,17 +371,17 @@ fi
 
 # 6. Bidirectional conflict-free P2P sync between pc-a and pc-b (resolving absolute remote path over ssh, zero $ in rsync args)
 PC_B_MEM="$TMP/pc-b-mem"
-mkdir -p "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts"
-printf -- '- [2026-12-22 07:00Z] Remote note from pc-b\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
-chmod 644 "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
+mkdir -p "$PC_B_MEM/default/${app_slug}/hosts"
+printf -- '- [2026-12-22 07:00Z] Remote note from pc-b\n' > "$PC_B_MEM/default/${app_slug}/hosts/pc-b.md"
+chmod 644 "$PC_B_MEM/default/${app_slug}/hosts/pc-b.md"
 # Seed pc-a's earlier prefix on pc-b so normal append-only sync succeeds and advances pc-b
-cp "$host_a_file" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+cp "$host_a_file" "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md"
 (cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Second pc-a note") >/dev/null
 
 # Seed a symlink on pc-b to confirm sync ignores symlinks (--no-links) and compile_tier skips symlinks
-ln -s /etc/hosts "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/evil-link.md"
+ln -s /etc/hosts "$PC_B_MEM/default/${app_slug}/hosts/evil-link.md"
 # Seed a local symlink inside hosts/ to confirm rebuild never follows symlinks
-ln -s /etc/hosts "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/local-link.md"
+ln -s /etc/hosts "$XDG_STATE_HOME/vix/memory/default/${app_slug}/hosts/local-link.md"
 
 cat > "$STUB_BIN/ssh" <<'EOF'
 #!/usr/bin/env bash
@@ -258,7 +397,7 @@ if [ "${1:-}" = "-G" ]; then
     exit 0
 fi
 echo "SSH_CALLED" >> "$TMP/ssh.log"
-# Execute the REAL remote probe command via POSIX sh against FAKE_REMOTE_HOME when provided
+# Execute the REAL remote script via POSIX 'sh -s' reading stdin (enforcing fish/csh shell-agnostic invocation)
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -o) shift 2 ;;
@@ -266,14 +405,22 @@ while [ "$#" -gt 0 ]; do
         *)  shift; break ;;
     esac
 done
-if [ -n "${FAKE_REMOTE_HOME:-}" ] && [ "$#" -gt 0 ]; then
-    env -i PATH="/usr/bin:/bin" HOME="$FAKE_REMOTE_HOME" \
+if [ "$#" -ne 1 ] || [ "$1" != "sh -s" ]; then
+    echo "stub ssh: remote command must be exact 'sh -s' for fish/csh compatibility, got: $*" >&2
+    exit 2
+fi
+if [ -n "${FAKE_REMOTE_HOME:-}" ]; then
+    exec env -i PATH="/usr/bin:/bin" HOME="$FAKE_REMOTE_HOME" \
         XDG_CONFIG_HOME="$FAKE_REMOTE_HOME/.config" \
         XDG_STATE_HOME="$FAKE_REMOTE_HOME/.local/state" \
-        sh -c "$*"
+        sh -s
 else
-    mkdir -p -m 700 "$FAKE_REMOTE_MEM"
-    printf '%s\t%s\n' "$FAKE_REMOTE_MEM" "${FAKE_REMOTE_PROFILES:-default}"
+    exec env -i PATH="/usr/bin:/bin" HOME="$TMP/fake-remote-empty-home" \
+        XDG_CONFIG_HOME="$TMP/fake-remote-empty-home/.config" \
+        XDG_STATE_HOME="$TMP/fake-remote-empty-home/.local/state" \
+        VIX_MEMORY_DIR="$FAKE_REMOTE_MEM" \
+        VIX_MEMORY_SYNC_PROFILES="${FAKE_REMOTE_PROFILES:-default}" \
+        sh -s
 fi
 EOF
 cat > "$STUB_BIN/rsync" <<'EOF'
@@ -281,6 +428,7 @@ cat > "$STUB_BIN/rsync" <<'EOF'
 set -euo pipefail
 args=()
 skip_next=0
+is_push_stage=0
 for a in "$@"; do
     if [ "$skip_next" -eq 1 ]; then
         skip_next=0
@@ -300,13 +448,20 @@ for a in "$@"; do
             exit 2
             ;;
         *:/?*)
-            args+=("${a#*:}")
+            local_p="${a#*:}"
+            case "$local_p" in
+                */.vix-push-stage.*) is_push_stage=1 ;;
+            esac
+            args+=("$local_p")
             ;;
         *)
             args+=("$a")
             ;;
     esac
 done
+if [ "$is_push_stage" -eq 1 ] && [ -n "${TOCTOU_MUTATE_FILE:-}" ]; then
+    printf '%b' "${TOCTOU_MUTATE_CONTENT:-}" > "$TOCTOU_MUTATE_FILE"
+fi
 exec /usr/bin/rsync "${args[@]}"
 EOF
 chmod +x "$STUB_BIN/ssh" "$STUB_BIN/rsync"
@@ -350,18 +505,18 @@ fi
 # Safe default allowlist (VIX_MEMORY_SYNC_PROFILES unset) syncs ONLY 'default':
 # neither local 'work' nor an unknown remote profile 'team' crosses the wire;
 # also verifies a third host's longer local file (pc-c.md) is preserved when peer has an older prefix.
-mkdir -p "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts" \
+mkdir -p "$XDG_STATE_HOME/vix/memory/default/${app_slug}/hosts" \
          "$PC_B_MEM/team/git.internal.example-team-secret/hosts"
 printf -- '- [2026-12-22 05:00Z] Secret team note\n' > "$PC_B_MEM/team/git.internal.example-team-secret/hosts/pc-b.md"
-printf -- '- [2026-12-22 05:00Z] pc-c line 1\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-c.md"
+printf -- '- [2026-12-22 05:00Z] pc-c line 1\n' > "$PC_B_MEM/default/${app_slug}/hosts/pc-c.md"
 printf -- '- [2026-12-22 05:00Z] pc-c line 1\n- [2026-12-22 05:30Z] pc-c line 2\n' \
-    > "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-c.md"
+    > "$XDG_STATE_HOME/vix/memory/default/${app_slug}/hosts/pc-c.md"
 # Unset VIX_MEMORY_SYNC_PROFILES must exclude BOTH local work and remote unknown profile 'team'!
 TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" \
     env -u USER "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
 [ ! -d "$PC_B_MEM/work" ] || fail "default sync with VIX_MEMORY_SYNC_PROFILES unset leaked work profile to peer"
 [ ! -d "$XDG_STATE_HOME/vix/memory/team" ] || fail "default sync with VIX_MEMORY_SYNC_PROFILES unset pulled unknown remote profile 'team'"
-grep -qF "pc-c line 2" "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-c.md" \
+grep -qF "pc-c line 2" "$XDG_STATE_HOME/vix/memory/default/${app_slug}/hosts/pc-c.md" \
     || fail "sync truncated longer local third-host file pc-c.md with peer's older prefix"
 # Explicit caller env VIX_MEMORY_SYNC_PROFILES=default overrides persisted memory.env containing default,work
 printf 'VIX_MEMORY_SYNC_PROFILES="default,work"\n' > "$XDG_CONFIG_HOME/vix/memory.env"
@@ -379,8 +534,13 @@ TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_PERSONAL_HOME" VIX_H
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
 [ ! -d "$REMOTE_PERSONAL_HOME/.local/state/vix/memory/work" ] \
     || fail "work profile leaked to a personal peer via real probe"
-[ -f "$REMOTE_PERSONAL_HOME/.local/state/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-a.md" ] \
+[ -f "$REMOTE_PERSONAL_HOME/.local/state/vix/memory/default/${app_slug}/hosts/pc-a.md" ] \
     || fail "default profile failed to sync to personal peer via real probe"
+[ -f "$REMOTE_PERSONAL_HOME/.local/state/vix/memory/default/${app_slug}/PROJECT.md" ] \
+    || fail "push did not compile PROJECT.md on personal peer"
+for stg in "$REMOTE_PERSONAL_HOME/.local/state/vix/memory"/.vix-push-stage.*; do
+    [ ! -e "$stg" ] || fail "push left staging dir behind on personal peer: $stg"
+done
 
 # When peer's memory.env sets custom VIX_MEMORY_DIR + VIX_MEMORY_SYNC_PROFILES=default,work -> work syncs into peer's custom dir!
 REMOTE_WORK_HOME="$TMP/remote-work-home"
@@ -392,56 +552,103 @@ VIX_MEMORY_SYNC_PROFILES="default,work"
 EOF
 TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_WORK_HOME" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default,work" \
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
-[ -f "$REMOTE_WORK_CUSTOM/work/git.internal.example-team-corpapp/hosts/pc-a.md" ] \
+[ -f "$REMOTE_WORK_CUSTOM/work/${corp_slug}/hosts/pc-a.md" ] \
     || fail "real remote probe did not honor peer's VIX_MEMORY_DIR and VIX_MEMORY_SYNC_PROFILES=default,work"
+[ -f "$REMOTE_WORK_CUSTOM/work/${corp_slug}/PROJECT.md" ] \
+    || fail "push did not compile work PROJECT.md on peer"
+[ -f "$REMOTE_WORK_CUSTOM/work/${corp_slug}/features/${auth_fslug}/FEATURE.md" ] \
+    || fail "push did not compile work FEATURE.md on peer"
+grep -qF "Auth token rotation note" "$REMOTE_WORK_CUSTOM/work/${corp_slug}/features/${auth_fslug}/FEATURE.md" \
+    || fail "peer FEATURE.md missing pushed feature note"
+for stg in "$REMOTE_WORK_CUSTOM"/.vix-push-stage.*; do
+    [ ! -e "$stg" ] || fail "push left staging dir behind in custom peer dir: $stg"
+done
 
-# After sync: pc-a has BOTH notes compiled, pulled file is mode 600, pc-b received second pc-a note
+# After sync: pc-a has BOTH notes compiled, pulled file is mode 600, pc-b received second pc-a note AND compiled PROJECT.md + FEATURE.md
 grep -qF "Use strict bash everywhere" "$proj_file" || fail "pc-a lost its own note after sync"
 grep -qF "Second pc-a note" "$proj_file" || fail "pc-a lost its second note after sync"
 grep -qF "Remote note from pc-b" "$proj_file" || fail "pc-a did not merge pc-b note after sync"
 if grep -qF "evil-link" "$proj_file" || grep -qF "local-link" "$proj_file"; then
     fail "memory compile or sync followed a symlink"
 fi
-[ ! -e "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/evil-link.md" ] \
+[ ! -e "$XDG_STATE_HOME/vix/memory/default/${app_slug}/hosts/evil-link.md" ] \
     || fail "rsync pulled a symlink from remote peer"
-case "$(ls -l "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-b.md")" in -rw-------*) ;; *) fail "pulled host file must be mode 600" ;; esac
-grep -qF "Second pc-a note" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" \
+case "$(ls -l "$XDG_STATE_HOME/vix/memory/default/${app_slug}/hosts/pc-b.md")" in -rw-------*) ;; *) fail "pulled host file must be mode 600" ;; esac
+grep -qF "Second pc-a note" "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md" \
     || fail "push did not propagate pc-a.md to pc-b"
+[ -f "$PC_B_MEM/default/${app_slug}/PROJECT.md" ] \
+    || fail "push did not compile PROJECT.md directly on pc-b"
+case "$(ls -l "$PC_B_MEM/default/${app_slug}/PROJECT.md")" in -rw-------*) ;; *) fail "peer PROJECT.md must be mode 600" ;; esac
+grep -qF "Second pc-a note" "$PC_B_MEM/default/${app_slug}/PROJECT.md" \
+    || fail "pc-b compiled PROJECT.md missing pushed pc-a note"
+grep -qF "Remote note from pc-b" "$PC_B_MEM/default/${app_slug}/PROJECT.md" \
+    || fail "pc-b compiled PROJECT.md missing pc-b own note"
+if grep -qF "evil-link" "$PC_B_MEM/default/${app_slug}/PROJECT.md"; then
+    fail "pc-b remote compile followed symlink evil-link.md"
+fi
+[ -f "$PC_B_MEM/default/${app_slug}/features/${trail_fslug}/FEATURE.md" ] \
+    || fail "push did not compile FEATURE.md directly on pc-b"
+grep -qF "Trailing flag note" "$PC_B_MEM/default/${app_slug}/features/${trail_fslug}/FEATURE.md" \
+    || fail "pc-b compiled FEATURE.md missing pushed feature note"
+for stg in "$PC_B_MEM"/.vix-push-stage.*; do
+    [ ! -e "$stg" ] || fail "push left staging dir behind on pc-b: $stg"
+done
 # Profile filter kept 'work' profile strictly off the personal-only peer
 if [ -d "$PC_B_MEM/work" ]; then
     fail "VIX_MEMORY_SYNC_PROFILES=default leaked work profile to peer"
 fi
 
-# 6b. Monotonic fast-forward, divergence protection (both push and pull), and lost-store recovery:
+# 6b. Monotonic fast-forward, divergence protection (both push and pull), TOCTOU receiver check, and lost-store recovery:
 # (i) Peer has a strict append-only extension of hosts/pc-a.md -> fast-forwards local pc-a.md cleanly
-printf -- '- [2026-12-22 08:00Z] Peer extended pc-a history\n' >> "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+printf -- '- [2026-12-22 08:00Z] Peer extended pc-a history\n' >> "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md"
 TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
 grep -qF "Peer extended pc-a history" "$host_a_file" || fail "sync did not fast-forward local own-host file when local was prefix of peer"
 
 # (ii) Diverged own-host history where local is LONGER than peer (tests cmp branch!) -> refuses push, exits non-zero, preserves peer
-cp "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" "$TMP/pc-a-peer.bak"
-printf -- '- [2026-12-22 08:10Z] Peer diverged branch\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+cp "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md" "$TMP/pc-a-peer.bak"
+printf -- '- [2026-12-22 08:10Z] Peer diverged branch\n' > "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md"
 if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null 2>&1; then
     fail "sync must fail closed on diverged own-host history (even when local is longer than peer)"
 fi
-grep -qF "Peer diverged branch" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" \
+grep -qF "Peer diverged branch" "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md" \
     || fail "sync overwrote diverged own-host file on peer"
-mv "$TMP/pc-a-peer.bak" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md"
+mv "$TMP/pc-a-peer.bak" "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md"
+
+# (iib) Receiver-side TOCTOU divergence (peer's hosts/pc-a.md diverges AFTER pull, BEFORE push install)
+cp "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md" "$TMP/pc-a-toctou.bak"
+(cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Local note racing TOCTOU") >/dev/null
+toctou_err=""
+if toctou_err="$(TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+    TOCTOU_MUTATE_FILE="$PC_B_MEM/default/${app_slug}/hosts/pc-a.md" \
+    TOCTOU_MUTATE_CONTENT='- [2026-12-22 10:00Z] Receiver diverged between pull and push\n' \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" 2>&1)"; then
+    fail "sync must fail closed when receiver detects TOCTOU divergence during push install"
+fi
+grep -qF "divergence" <<<"$toctou_err" || fail "TOCTOU divergence must warn on stderr: $toctou_err"
+grep -qF "Receiver diverged between pull and push" "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md" \
+    || fail "receiver-side push overwrote diverged peer file during TOCTOU"
+for stg in "$PC_B_MEM"/.vix-push-stage.*; do
+    [ ! -e "$stg" ] || fail "TOCTOU failure left remote staging dir behind: $stg"
+done
+mv "$TMP/pc-a-toctou.bak" "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md"
+# Sync once cleanly so peer catches up to the new local note before subsequent tests
+TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null
 
 # (iii) Pull protection: peer has a NEWER, SHORTER diverged foreign host file (pc-b.md after pc-b wiped store) -> must NOT overwrite local pc-b.md!
-local_pc_b="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/hosts/pc-b.md"
+local_pc_b="$XDG_STATE_HOME/vix/memory/default/${app_slug}/hosts/pc-b.md"
 printf -- '- [2026-12-22 07:30Z] Second precious pc-b note\n' >> "$local_pc_b"
-printf -- '- [2026-12-22 09:00Z] Wiped short note\n' > "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
+printf -- '- [2026-12-22 09:00Z] Wiped short note\n' > "$PC_B_MEM/default/${app_slug}/hosts/pc-b.md"
 sleep 1
-touch "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
+touch "$PC_B_MEM/default/${app_slug}/hosts/pc-b.md"
 if TMP="$TMP" PATH="$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX_HOST_ID="pc-a" VIX_MEMORY_SYNC_PROFILES="default" \
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null 2>&1; then
     fail "sync must fail closed when peer presents a shorter diverged foreign host file"
 fi
 grep -qF "Second precious pc-b note" "$local_pc_b" || fail "pull destroyed local foreign host history with newer shorter file"
-cp "$local_pc_b" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-b.md"
+cp "$local_pc_b" "$PC_B_MEM/default/${app_slug}/hosts/pc-b.md"
 
 # 6c. Recovery + atomic copy failure guard:
 # (i) If cp fails during restore (disk full / I/O error), sync must abort non-zero and leave peer untouched!
@@ -458,7 +665,7 @@ if TMP="$TMP" PATH="$FAILCP_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" VIX
     "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" >/dev/null 2>&1; then
     fail "sync must fail closed when local cp fails during restore/fast-forward"
 fi
-grep -qF "Peer extended pc-a history" "$PC_B_MEM/default/github.com-exampleorg-myapp/hosts/pc-a.md" \
+grep -qF "Peer extended pc-a history" "$PC_B_MEM/default/${app_slug}/hosts/pc-a.md" \
     || fail "sync overwrote peer file after failed local cp"
 [ ! -e "$host_a_file" ] || fail "failed atomic cp left partial destination file"
 
@@ -474,23 +681,46 @@ rm -f "$proj_file"
 VIX_MEMORY_DIR="$TMP/mem-symlink" "$MEM_BIN" rebuild
 [ -s "$proj_file" ] || fail "rebuild did not descend into symlinked VIX_MEMORY_DIR"
 
-# 6f. Portable mkdir lock fallback (no flock on PATH): successful add + stale dead-PID lock recovery + lock cleanup
+# 6f. Portable noclobber lock fallback (no flock on PATH): successful add + stale dead-PID lock recovery + concurrent lock contention
 NOFLOCK_BIN="$TMP/noflock-bin"
 mkdir -p "$NOFLOCK_BIN"
-for tool in bash sh git date mkdir rm rmdir chmod touch cat tr sed awk grep basename dirname mv cp od hostname cksum wc head cmp sleep; do
+for tool in bash sh git date mkdir rm rmdir chmod touch cat tr sed awk grep basename dirname mv cp od hostname cksum wc head cmp sleep sha256sum shasum openssl; do
     tpath="$(command -v "$tool" || true)"
     [ -n "$tpath" ] && ln -s "$tpath" "$NOFLOCK_BIN/$tool"
 done
-# Seed a stale lock dir with a reaped dead child PID to verify automatic recovery
-tier_app="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp"
-mkdir -p "$tier_app/.mem.lock.d"
+# Seed a stale lock file with a reaped dead child PID to verify automatic recovery
+tier_app="$XDG_STATE_HOME/vix/memory/default/${app_slug}"
 (true) &
 dead_pid=$!
 wait "$dead_pid"
-printf '%s\n' "$dead_pid" > "$tier_app/.mem.lock.d/pid"
-(cd "$HOME/personal/app" && PATH="$NOFLOCK_BIN" VIX_HOST_ID="pc-a" "$MEM_BIN" add "Added via mkdir lock fallback") >/dev/null
-grep -qF "Added via mkdir lock fallback" "$proj_file" || fail "mkdir lock fallback failed to add note"
-[ ! -d "$tier_app/.mem.lock.d" ] || fail "mkdir lock fallback did not clean up .mem.lock.d"
+printf '%s\n' "$dead_pid" > "$tier_app/.mem.lock.pid"
+(cd "$HOME/personal/app" && PATH="$NOFLOCK_BIN" VIX_HOST_ID="pc-a" "$MEM_BIN" add "Added via noclobber lock fallback") >/dev/null
+grep -qF "Added via noclobber lock fallback" "$proj_file" || fail "noclobber lock fallback failed to add note"
+[ ! -e "$tier_app/.mem.lock.pid" ] || fail "noclobber lock fallback did not clean up .mem.lock.pid"
+[ ! -e "$tier_app/.mem.reclaim.pid" ] || fail "noclobber lock fallback did not clean up .mem.reclaim.pid"
+
+# Concurrent stale-lock reclamation under NOFLOCK_BIN: all parallel adds persist with zero stderr errors
+(true) &
+dead_pid=$!
+wait "$dead_pid"
+printf '%s\n' "$dead_pid" > "$tier_app/.mem.lock.pid"
+: > "$TMP/noflock-conc.err"
+nf_pids=()
+for i in 1 2 3 4 5 6; do
+    (cd "$HOME/personal/app" && PATH="$NOFLOCK_BIN" VIX_HOST_ID="pc-a" \
+        "$MEM_BIN" add "Concurrent noclobber note ${i}" >/dev/null 2>> "$TMP/noflock-conc.err") &
+    nf_pids+=("$!")
+done
+for pid in "${nf_pids[@]}"; do
+    wait "$pid" || fail "concurrent NOFLOCK_BIN add failed"
+done
+[ ! -s "$TMP/noflock-conc.err" ] || fail "concurrent NOFLOCK_BIN add emitted stderr: $(cat "$TMP/noflock-conc.err")"
+for i in 1 2 3 4 5 6; do
+    grep -qF "Concurrent noclobber note ${i}" "$proj_file" || fail "concurrent NOFLOCK_BIN add lost note ${i}"
+done
+[ ! -e "$tier_app/.mem.lock.pid" ] || fail "concurrent NOFLOCK_BIN add left .mem.lock.pid behind"
+[ ! -e "$tier_app/.mem.reclaim.pid" ] || fail "concurrent NOFLOCK_BIN add left .mem.reclaim.pid behind"
+
 if (cd "$HOME/personal/app" && "$MEM_BIN" add >/dev/null 2>&1); then
     fail "add with no note must fail cleanly"
 fi
@@ -514,16 +744,16 @@ grep -qF "${slug_main}/PROJECT.md" <<<"$wt_proj_paths" || fail "worktree of no-r
 # 8. Feature named 'hosts' compiles cleanly without writing a stray features/PROJECT.md
 (cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Hosts feature note" --feature hosts) >/dev/null
 "$MEM_BIN" rebuild
-[ -f "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/features/hosts/FEATURE.md" ] \
+[ -f "$XDG_STATE_HOME/vix/memory/default/${app_slug}/features/${hosts_fslug}/FEATURE.md" ] \
     || fail "feature named 'hosts' missing FEATURE.md"
-[ ! -e "$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-myapp/features/PROJECT.md" ] \
+[ ! -e "$XDG_STATE_HOME/vix/memory/default/${app_slug}/features/PROJECT.md" ] \
     || fail "rebuild wrote stray features/PROJECT.md for feature named 'hosts'"
 
 # 9. paths --branch overrides branch selection while still returning PROJECT.md
 (cd "$HOME/personal/app" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Branch B note" --feature feat/b) >/dev/null
 b_paths="$(cd "$HOME/personal/app" && "$MEM_BIN" paths --branch feat/b)"
 grep -qF "/PROJECT.md" <<<"$b_paths" || fail "paths --branch must include PROJECT.md: $b_paths"
-grep -qF "/features/feat-b/FEATURE.md" <<<"$b_paths" || fail "paths --branch must include target FEATURE.md: $b_paths"
+grep -qF "/features/${feat_b_fslug}/FEATURE.md" <<<"$b_paths" || fail "paths --branch must include target FEATURE.md: $b_paths"
 main_override="$(cd "$HOME/dev/work/corp-app" && "$MEM_BIN" paths --branch main)"
 if grep -qF "FEATURE.md" <<<"$main_override"; then
     fail "paths --branch main on a feature branch must not include FEATURE.md: $main_override"
@@ -536,6 +766,10 @@ cat > "$SYSD_BIN/systemctl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "SYSTEMCTL $*" >> "$TMP/timer.log"
+if [ "${FAKE_ENABLE_FAIL:-0}" = "1" ] && [ "${2:-}" = "enable" ]; then
+    echo "Failed to enable unit" >&2
+    exit 1
+fi
 exit 0
 EOF
 # Sentinel crontab stub: simulates normal 'no crontab for' on -l and fails test if disable-sync ever tries to mutate crontab
@@ -575,10 +809,45 @@ TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_
 grep -qF 'Environment="PATH=' "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing PATH"
 grep -qF "XDG_CONFIG_HOME=${XDG_CONFIG_HOME}" "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing XDG_CONFIG_HOME"
 grep -qF "XDG_STATE_HOME=${XDG_STATE_HOME}" "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing XDG_STATE_HOME"
+# Trailing slash in XDG_CONFIG_HOME="$HOME/.config/" names the same dir and must NOT delete newly written units
+: > "$TMP/timer.log"
+TMP="$TMP" PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$HOME/.config/" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null
+[ -f "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "trailing-slash XDG_CONFIG_HOME deleted newly written systemd timer"
+[ -f "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "trailing-slash XDG_CONFIG_HOME deleted newly written systemd service"
+if grep -qF "SYSTEMCTL --user link " "$TMP/timer.log"; then
+    fail "trailing-slash XDG_CONFIG_HOME unnecessarily linked default dir: $(cat "$TMP/timer.log")"
+fi
 TMP="$TMP" PATH="$SYSD_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
 [ ! -e "$TMP/crontab-mutated" ] || fail "disable-sync attempted to write crontab when crontab -l failed"
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "disable-sync did not remove systemd timer"
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "disable-sync did not remove systemd service"
+
+# Custom XDG_CONFIG_HOME distinct from $HOME/.config must clean up pre-upgrade HOME/.config units,
+# link custom units, disable both timer and service on disable-sync, and fail closed on enable errors
+CUSTOM_CFG="$TMP/custom-xdg-cfg"
+mkdir -p "$CUSTOM_CFG/vix" "$HOME/.config/systemd/user"
+printf 'VIX_MEMORY_SYNC_PROFILES="default"\n' > "$CUSTOM_CFG/vix/memory.env"
+chmod 600 "$CUSTOM_CFG/vix/memory.env"
+printf '[Unit]\nDescription=old\n' > "$HOME/.config/systemd/user/vix-memory-sync.service"
+printf '[Unit]\nDescription=old\n' > "$HOME/.config/systemd/user/vix-memory-sync.timer"
+: > "$TMP/timer.log"
+TMP="$TMP" PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$CUSTOM_CFG" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null
+[ -f "$CUSTOM_CFG/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync did not honor custom XDG_CONFIG_HOME for systemd timer"
+[ -f "$CUSTOM_CFG/systemd/user/vix-memory-sync.service" ] || fail "enable-sync did not honor custom XDG_CONFIG_HOME for systemd service"
+[ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync did not clean up pre-upgrade HOME/.config timer"
+[ ! -e "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "enable-sync did not clean up pre-upgrade HOME/.config service"
+grep -qF "SYSTEMCTL --user link ${CUSTOM_CFG}/systemd/user/vix-memory-sync.service ${CUSTOM_CFG}/systemd/user/vix-memory-sync.timer" "$TMP/timer.log" \
+    || fail "enable-sync did not link custom XDG_CONFIG_HOME units into systemd manager: $(cat "$TMP/timer.log")"
+grep -qF "XDG_CONFIG_HOME=${CUSTOM_CFG}" "$CUSTOM_CFG/systemd/user/vix-memory-sync.service" || fail "custom systemd service missing XDG_CONFIG_HOME"
+if TMP="$TMP" FAKE_ENABLE_FAIL=1 PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$CUSTOM_CFG" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null 2>&1; then
+    fail "enable-sync must fail closed when systemctl --user enable fails"
+fi
+: > "$TMP/timer.log"
+TMP="$TMP" PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$CUSTOM_CFG" "$MEM_BIN" disable-sync >/dev/null
+grep -qF "SYSTEMCTL --user disable --now vix-memory-sync.timer vix-memory-sync.service" "$TMP/timer.log" \
+    || fail "disable-sync did not disable both timer and linked service unit: $(cat "$TMP/timer.log")"
+[ ! -e "$CUSTOM_CFG/systemd/user/vix-memory-sync.timer" ] || fail "disable-sync did not remove systemd timer under custom XDG_CONFIG_HOME"
+[ ! -e "$CUSTOM_CFG/systemd/user/vix-memory-sync.service" ] || fail "disable-sync did not remove systemd service under custom XDG_CONFIG_HOME"
 
 CRON_BIN="$TMP/cron-bin"
 mkdir -p "$CRON_BIN"
@@ -660,3 +929,72 @@ if grep -qF 'no crontab' "$TMP/empty-crontab.out"; then
     fail "enable-sync wrote crontab stderr warning into installed crontab"
 fi
 rm -f "$XDG_CONFIG_HOME/vix/memory.env"
+
+# 11. Upgrade compatibility: legacy unhashed project & feature directories fall back read-only with a stderr migration warning
+UPG_REPO="$HOME/personal/upgrade-repo"
+mkdir -p "$UPG_REPO"
+git -C "$UPG_REPO" init -q -b feat/upgrade-case
+git -C "$UPG_REPO" remote add origin "git@github.com:ExampleOrg/UpgradeRepo.git"
+legacy_proj_dir="$XDG_STATE_HOME/vix/memory/default/github.com-exampleorg-upgraderepo"
+legacy_feat_dir="$legacy_proj_dir/features/feat-upgrade-case"
+mkdir -p "$legacy_proj_dir/hosts" "$legacy_feat_dir/hosts"
+printf '# vix Memory (Project)\n\n- legacy project note\n' > "$legacy_proj_dir/PROJECT.md"
+printf -- '- [2026-12-22 01:00Z] legacy host pc-a note\n' > "$legacy_proj_dir/hosts/pc-a.md"
+printf '# vix Memory (Feature)\n\n- legacy feature note\n' > "$legacy_feat_dir/FEATURE.md"
+upg_err="$TMP/upgrade.err"
+upg_paths="$(cd "$UPG_REPO" && "$MEM_BIN" paths 2>"$upg_err")"
+grep -qxF "$legacy_proj_dir/PROJECT.md" <<<"$upg_paths" || fail "upgrade fallback missed legacy PROJECT.md: $upg_paths"
+grep -qxF "$legacy_feat_dir/FEATURE.md" <<<"$upg_paths" || fail "upgrade fallback missed legacy FEATURE.md: $upg_paths"
+grep -qF "$legacy_proj_dir/PROJECT.md" "$upg_err" || fail "upgrade fallback did not warn naming legacy PROJECT.md: $(cat "$upg_err")"
+grep -qF "$legacy_feat_dir/FEATURE.md" "$upg_err" || fail "upgrade fallback did not warn naming legacy FEATURE.md: $(cat "$upg_err")"
+if grep -qF "move hosts/*.md" "$upg_err"; then
+    fail "upgrade warning must not advise moving hosts/*.md (could clobber same-host notes): $(cat "$upg_err")"
+fi
+grep -qF "every synced PC" "$upg_err" || fail "upgrade warning should remind removing legacy dir on every synced PC: $(cat "$upg_err")"
+upg_show="$(cd "$UPG_REPO" && "$MEM_BIN" show 2>/dev/null)"
+grep -qF "legacy project note" <<<"$upg_show" || fail "show did not display legacy project note: $upg_show"
+grep -qF "legacy feature note" <<<"$upg_show" || fail "show did not display legacy feature note: $upg_show"
+# Adding new notes under the SAME host-id preserves legacy hosts/pc-a.md intact and shows BOTH legacy and new notes
+add_proj_err="$TMP/add-proj.err"
+(cd "$UPG_REPO" && VIX_HOST_ID="pc-a" "$MEM_BIN" add "Migrated project note" >/dev/null 2>"$add_proj_err")
+grep -qF "$legacy_proj_dir/PROJECT.md" "$add_proj_err" || fail "add did not warn about existing legacy PROJECT.md: $(cat "$add_proj_err")"
+if grep -qF "migrate hosts/*.md" "$add_proj_err"; then
+    fail "add warning must not advise moving hosts/*.md: $(cat "$add_proj_err")"
+fi
+grep -qF "legacy host pc-a note" "$legacy_proj_dir/hosts/pc-a.md" || fail "add clobbered legacy same-host file"
+(cd "$UPG_REPO" && VIX_HOST_ID="pc-a" "$MEM_BIN" add --feature "Migrated feature note") >/dev/null 2>&1
+: > "$upg_err"
+upg_both_paths="$(cd "$UPG_REPO" && "$MEM_BIN" paths 2>"$upg_err")"
+grep -qxF "$legacy_proj_dir/PROJECT.md" <<<"$upg_both_paths" || fail "legacy PROJECT.md disappeared after first add: $upg_both_paths"
+grep -qxF "$legacy_feat_dir/FEATURE.md" <<<"$upg_both_paths" || fail "legacy FEATURE.md disappeared after first add: $upg_both_paths"
+upg_both_show="$(cd "$UPG_REPO" && "$MEM_BIN" show 2>/dev/null)"
+grep -qF "legacy project note" <<<"$upg_both_show" || fail "show dropped legacy project note after first add"
+grep -qF "Migrated project note" <<<"$upg_both_show" || fail "show missing new project note after first add"
+grep -qF "legacy feature note" <<<"$upg_both_show" || fail "show dropped legacy feature note after first add"
+grep -qF "Migrated feature note" <<<"$upg_both_show" || fail "show missing new feature note after first add"
+# Once legacy directory is removed after migration, only hashed paths remain with zero warning
+rm -rf "$legacy_proj_dir"
+: > "$upg_err"
+upg_clean_paths="$(cd "$UPG_REPO" && "$MEM_BIN" paths 2>"$upg_err")"
+[ ! -s "$upg_err" ] || fail "migrated hashed paths should not emit legacy warning after removing legacy dir: $(cat "$upg_err")"
+grep -qF "/PROJECT.md" <<<"$upg_clean_paths" || fail "migrated hashed PROJECT.md missing: $upg_clean_paths"
+grep -qF "/FEATURE.md" <<<"$upg_clean_paths" || fail "migrated hashed FEATURE.md missing: $upg_clean_paths"
+
+# 11b. Upgrade compatibility for a NO-REMOTE repo (base code used <base>-<cksum>, HEAD uses <base>-<sha256>)
+UPG_NOREM="$HOME/personal/upgrade-noremote"
+mkdir -p "$UPG_NOREM"
+git -C "$UPG_NOREM" init -q -b feat/local-upg
+norem_cksum="$(printf '%s' "$UPG_NOREM" | cksum | awk '{print $1}')"
+legacy_norem_dir="$XDG_STATE_HOME/vix/memory/default/upgrade-noremote-${norem_cksum}"
+legacy_norem_feat="$legacy_norem_dir/features/feat-local-upg"
+mkdir -p "$legacy_norem_dir/hosts" "$legacy_norem_feat/hosts"
+printf '# vix Memory (Project)\n\n- legacy no-remote project note\n' > "$legacy_norem_dir/PROJECT.md"
+printf '# vix Memory (Feature)\n\n- legacy no-remote feature note\n' > "$legacy_norem_feat/FEATURE.md"
+: > "$upg_err"
+norem_paths="$(cd "$UPG_NOREM" && "$MEM_BIN" paths 2>"$upg_err")"
+grep -qxF "$legacy_norem_dir/PROJECT.md" <<<"$norem_paths" || fail "no-remote upgrade fallback missed legacy PROJECT.md: $norem_paths"
+grep -qxF "$legacy_norem_feat/FEATURE.md" <<<"$norem_paths" || fail "no-remote upgrade fallback missed legacy FEATURE.md: $norem_paths"
+grep -qF "$legacy_norem_dir/PROJECT.md" "$upg_err" || fail "no-remote upgrade fallback did not warn naming legacy PROJECT.md"
+norem_show="$(cd "$UPG_NOREM" && "$MEM_BIN" show 2>/dev/null)"
+grep -qF "legacy no-remote project note" <<<"$norem_show" || fail "no-remote show missed legacy project note"
+grep -qF "legacy no-remote feature note" <<<"$norem_show" || fail "no-remote show missed legacy feature note"

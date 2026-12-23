@@ -50,6 +50,9 @@ set -euo pipefail
 printf 'VIX' >> "$LOG"
 printf ' <%s>' "$@" >> "$LOG"
 printf '\n' >> "$LOG"
+if [ -n "${FAKE_LAUNCH_JSON:-}" ]; then
+    printf '%s\n' "$FAKE_LAUNCH_JSON"
+fi
 exit "${FAKE_VIX_RC:-0}"
 EOF
 # Statuses are consumed one per poll from $TMP/statuses; an empty file is a lookup failure.
@@ -59,12 +62,22 @@ set -euo pipefail
 case "$*" in
     "session show --json") [ -n "${FAKE_SELF:-}" ] || exit 2; printf '{"id":"%s"}\n' "$FAKE_SELF" ;;
     "session show "*)
+        printf 'AD_SHOW %s\n' "$3" >> "$LOG"
+        if [ -n "${REQUIRE_SESSION_ID:-}" ] && [ "$3" != "$REQUIRE_SESSION_ID" ]; then
+            echo '{"error":"ambiguous title"}' >&2
+            exit 2
+        fi
         st="$(head -n 1 "$TMP/statuses")"
         sed 1d "$TMP/statuses" > "$TMP/statuses.next"
         mv "$TMP/statuses.next" "$TMP/statuses"
         [ -n "$st" ] || { echo '{"error":"not found"}'; exit 2; }
         printf '{"status":"%s"}\n' "$st" ;;
     "session output "*)
+        printf 'AD_OUT %s\n' "$3" >> "$LOG"
+        if [ -n "${REQUIRE_SESSION_ID:-}" ] && [ "$3" != "$REQUIRE_SESSION_ID" ]; then
+            echo '{"error":"ambiguous title"}' >&2
+            exit 2
+        fi
         default_out=$'worker says hi\n===AGENTDECK_DONE=== status=ok summary=done'
         jq -n --arg c "${FAKE_OUTPUT:-$default_out}" '{content:$c}'
         exit "${FAKE_OUTPUT_RC:-0}" ;;
@@ -217,6 +230,28 @@ FAKE_OUTPUT=$'===AGENTDECK_DONE=== status=ok\nWait, one more question?' \
 printf 'waiting\n' > "$TMP/statuses"
 FAKE_OUTPUT="===AGENTDECK_DONE=== status=okay" \
     rejects "prefix-only status=okay" "completion sentinel" wait_run --step S1
+# --wait captures session_id (or legacy id) from --json launch receipt so duplicate titles still poll cleanly
+: > "$LOG"
+printf 'running\nwaiting\n' > "$TMP/statuses"
+out="$(FAKE_LAUNCH_JSON='{"session_id":"sess-new-99","title":"t"}' REQUIRE_SESSION_ID="sess-new-99" wait_run)"
+has "$out" "worker says hi" "--wait output via captured session_id"
+has "$(cat "$LOG")" "AD_SHOW sess-new-99" "--wait must poll by captured session_id"
+has "$(cat "$LOG")" "AD_OUT sess-new-99" "--wait must read output by captured session_id"
+: > "$LOG"
+printf 'running\nwaiting\n' > "$TMP/statuses"
+out="$(FAKE_LAUNCH_JSON='{"id":"sess-uniq-42","title":"t"}' REQUIRE_SESSION_ID="sess-uniq-42" wait_run)"
+has "$out" "worker says hi" "--wait output via captured legacy id"
+has "$(cat "$LOG")" "AD_SHOW sess-uniq-42" "--wait must poll by captured legacy id"
+has "$(cat "$LOG")" "AD_OUT sess-uniq-42" "--wait must read output by captured legacy id"
+# Failed --wait launch must surface captured stdout JSON error on stderr specifically (not stdout)
+: > "$TMP/fail-launch.out"
+: > "$TMP/fail-launch.err"
+if FAKE_VIX_RC=1 FAKE_LAUNCH_JSON='{"error":"duplicate branch worktree"}' \
+    wait_run >"$TMP/fail-launch.out" 2>"$TMP/fail-launch.err"; then
+    fail "failed --wait launch must exit non-zero"
+fi
+has "$(cat "$TMP/fail-launch.err")" "duplicate branch worktree" "failed --wait launch stderr error text"
+lacks "$(cat "$TMP/fail-launch.out")" "duplicate branch worktree" "failed --wait launch must not leak error on stdout"
 printf 'running\nerror\n' > "$TMP/statuses"
 rejects "unexpected status" "error" wait_run
 : > "$TMP/statuses"
@@ -395,6 +430,22 @@ has "$out" "gone" "skipped PC is named"
 grep -Eq '^desk +PASS +0$' <<<"$out" || fail "desk summary row: $out"
 grep -Eq '^lap +PASS +0$' <<<"$out" || fail "lap summary row: $out"
 assert_remotes_clean "passing run"
+
+# 14b. Single-branch remote clone still fetches a pushed feature-branch SHA cleanly
+rm -rf "$TMP/hosts/desk.example/oss/repo"
+git clone -q --single-branch -b main "$TMP/origin.git" "$TMP/hosts/desk.example/oss/repo"
+git checkout -q -b feat/single-branch-test
+echo v-feat > file.txt
+git_id commit -q -am "feat: branch commit"
+git push -q origin feat/single-branch-test
+FEAT_SHA="$(git rev-parse HEAD)"
+out="$("$FLEET" run --pc desk --cmd 'echo "single-branch $(cat file.txt) $(git rev-parse HEAD)"')" \
+    || fail "fleet run failed on --single-branch remote clone: $out"
+has "$out" "single-branch v-feat $FEAT_SHA" "single-branch remote clone must fetch feature SHA"
+git checkout -q main
+git branch -q -D feat/single-branch-test
+# Restore desk checkout to v1 so assert_remotes_clean invariants match later checks
+git -C "$TMP/hosts/desk.example/oss/repo" reset -q --hard HEAD~1
 
 # 15. One failing PC fails the run but the others are still reported
 rc=0

@@ -98,7 +98,14 @@ jq -e --arg h "$HOME" '.statusLine.command | contains($h)' "$HOME/.claude/settin
 jq -e '([.hooks.PreToolUse[].hooks[].command] | map(select(contains("agent-deck hook-handler"))) | length) == 1' "$HOME/.claude/settings.json" >/dev/null || fail "install.sh clobbered existing agent-deck PreToolUse hook"
 jq -e --arg h "$HOME" '([.hooks.PreToolUse[].hooks[].command] | map(select(. == ("bash \"" + $h + "/.local/bin/vix-tool-guard\""))) | length) == 1' "$HOME/.claude/settings.json" >/dev/null || fail "install.sh did not idempotently register quoted vix-tool-guard PreToolUse hook"
 
-# 7b. Invalid or unexpected-shape standalone work settings.json must warn and not abort install or leave .tmp files
+# 7b. Standalone work settings.json preserves 0600 permissions; invalid/unexpected shapes warn without aborting or leaving .tmp files
+mkdir -p "$HOME/.claude-priv-work"
+printf '{"model":"opus"}\n' > "$HOME/.claude-priv-work/settings.json"
+chmod 600 "$HOME/.claude-priv-work/settings.json"
+"$REPO_DIR/install.sh" --no-plugins --work-config-dir "$HOME/.claude-priv-work" >/dev/null
+case "$(ls -l "$HOME/.claude-priv-work/settings.json")" in -rw-------*) ;; *) fail "install.sh weakened mode 0600 on standalone work settings.json" ;; esac
+case "$(ls -l "$HOME/.claude/settings.json")" in -rw-------*) ;; *) fail "install.sh did not keep ~/.claude/settings.json mode 0600" ;; esac
+
 mkdir -p "$HOME/.claude-bad-work"
 printf '{not valid json' > "$HOME/.claude-bad-work/settings.json"
 "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$HOME/.claude-bad-work" >/dev/null 2>&1 || fail "install.sh aborted on invalid standalone work settings.json"
