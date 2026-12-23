@@ -375,6 +375,10 @@ TMUX_TMPDIR=/tmp/isolated tmux kill-server
 env TMUX_TMPDIR=/tmp/isolated tmux kill-server
 tmux -L default kill-server
 tmux -Ldefault kill-server
+tmux -L ./default kill-server
+tmux -L /default kill-server
+tmux -L ../tmux-1000/default kill-server
+tmux -S ./default kill-server
 tmux -S /tmp/tmux-1000/default kill-server
 tmux -S/tmp/tmux-1000/default kill-server
 tmux -S //tmp/tmux-1000/default kill-server
@@ -387,6 +391,8 @@ tmux -uL default kill-server
 tmux list-sessions \; kill-server
 tmux ls\; kill-server
 tmux ls';' kill-server
+tmux kill-server\;
+tmux ls\; kill-server\;
 tmux kill-ser
 tmux kill-serv
 bash -c 'tmux kill-server'

@@ -179,7 +179,7 @@ function reparse(text,   s0, p0, n0) {
     s = s0; p = p0; n = n0
 }
 function base(w) { sub(/^.*\//, "", w); return w }
-function check(words,   a, k, i, j, w, rest, remote, dest, has_s, sock_s, has_l, sock_l, opt, ch, at_cmd, has_kill, safe, norm) {
+function check(words,   a, k, i, j, w, rest, remote, dest, has_s, sock_s, has_l, sock_l, opt, ch, at_cmd, has_kill, safe, norm, tok, sep) {
     k = split(words, a, SEP) - 1
     # Skip assignments, shell keywords, and wrappers with their options.
     for (i = 1; i <= k; i++) {
@@ -259,8 +259,11 @@ function check(words,   a, k, i, j, w, rest, remote, dest, has_s, sock_s, has_l,
         }
         at_cmd = 1; has_kill = 0
         for (; i <= k; i++) {
-            if (at_cmd && a[i] ~ /^kill-ser(v(er?)?)?$/) { has_kill = 1; break }
-            at_cmd = (a[i] == ";" || (a[i] ~ /;$/ && a[i] !~ /\\;$/))
+            tok = a[i]
+            sep = (tok == ";" || (tok ~ /;$/ && tok !~ /\\;$/))
+            if (sep && tok != ";") sub(/;$/, "", tok)
+            if (at_cmd && tok ~ /^kill-ser(v(er?)?)?$/) { has_kill = 1; break }
+            at_cmd = sep
         }
         if (has_kill) {
             safe = 0
@@ -269,9 +272,15 @@ function check(words,   a, k, i, j, w, rest, remote, dest, has_s, sock_s, has_l,
                 norm = sock_s
                 gsub(/\/+/, "/", norm)
                 while (gsub(/\/\.\//, "/", norm) > 0) {}
+                sub(/^(\.\/)+/, "", norm)
                 if (norm != "" && norm != "default" && norm !~ /^(\/private)?\/tmp\/tmux-[0-9]+\/default$/ && norm !~ /(^|\/)\.\.(\/|$)/) safe = 1
             } else if (has_l) {
-                if (sock_l != "" && sock_l != "default") safe = 1
+                norm = sock_l
+                gsub(/\/+/, "/", norm)
+                while (gsub(/\/\.\//, "/", norm) > 0) {}
+                sub(/^(\.\/)+/, "", norm)
+                sub(/^\//, "", norm)
+                if (norm != "" && norm != "default" && norm !~ /(^|\/)\.\.(\/|$)/) safe = 1
             }
             if (!safe) print "tmux_kill"
         }
