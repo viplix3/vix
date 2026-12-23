@@ -13,7 +13,7 @@ Shared rules linked across Claude Code (`CLAUDE.md`), Antigravity (`GEMINI.md`),
 
 ## 2. Profile & Security Guardrails
 
-- Inside `$VIX_AUTO_PROFILE_DIR` (default `~/dev/work`) or any proprietary/work repository, always route Claude delegation to `claude-work` / `--account work`. Never send proprietary code to personal accounts unless explicitly instructed.
+- Inside `$VIX_AUTO_PROFILE_DIR` (default `~/dev/work`) or any proprietary/work repository, always route every tool (`claude`, `agy`/`antigravity`, `codex`) to `$VIX_AUTO_PROFILE` (default `work`, e.g. `claude-work` or `--account work`). Never send proprietary code to personal accounts unless explicitly instructed (or explicitly opted in via `--allow-default` / `VIX_ALLOW_DEFAULT_TOOLS`).
 - Never print, echo, or commit secrets, tokens, or private keys.
 
 ## 3. Git Commits: Confirm `Co-Authored-By` Policy Per Project

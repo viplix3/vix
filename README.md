@@ -46,14 +46,18 @@ vix account ls                            # list configured profile slots
 
 This writes `[profiles.<name>.<tool>]` entries into `~/.config/agent-deck/config.toml` (`data_dir` for Antigravity, `config_dir` for Claude and Codex) without overwriting existing slots. Select one with `-p <name>` (e.g. `vix claude -p <name>`) and sign in when the session first opens.
 
-To make `vix claude` pick a profile automatically inside one directory tree, set both values in `~/.config/vix/config.env`:
+To enforce automatic profile routing inside one directory tree (for work or proprietary repos), set both values in `~/.config/vix/config.env`:
 
 ```bash
 VIX_AUTO_PROFILE_DIR="$HOME/dev/<dir>"   # default: ~/dev/work
 VIX_AUTO_PROFILE="<name>"                # default: work
 ```
 
-An explicit `-p` always wins; outside that directory `vix claude` uses your default Claude login. Non-empty environment variables override `~/.config/vix/config.env` consistently across all `vix` commands and hooks.
+Inside `$VIX_AUTO_PROFILE_DIR` (including symlinks and external linked worktrees of repos inside it):
+- `vix claude` automatically selects `--account $VIX_AUTO_PROFILE` and scrubs inherited `CLAUDE_CONFIG_DIR` / `CLAUDE_SECURESTORAGE_CONFIG_DIR`.
+- `vix agy` and `vix codex` automatically select `--account $VIX_AUTO_PROFILE` when `[profiles.<name>.<tool>]` is configured in `~/.config/agent-deck/config.toml` (scrubbing inherited `ANTIGRAVITY_DATA_DIR` / `CODEX_HOME`), and **fail closed** otherwise so work code never silently hits a personal default login. Configure a slot with `vix account add <name> agy codex`, or explicitly opt into the default login with `--allow-default` or `VIX_ALLOW_DEFAULT_TOOLS=agy,codex` in `~/.config/vix/config.env`.
+- `vix review --by agy` (and auto-selected `agy` reviews from Claude Code) resolves `ANTIGRAVITY_DATA_DIR` from `VIX_AGY_WORK_DATA_DIR` or `[profiles.<name>.antigravity].data_dir`, failing closed unless `--allow-default` or `VIX_ALLOW_DEFAULT_TOOLS=agy` is set.
+- An explicit `-p <profile>` always wins on `vix <tool>`; outside `$VIX_AUTO_PROFILE_DIR` every tool uses its default login. Non-empty environment variables override `~/.config/vix/config.env` consistently across all `vix` commands and hooks.
 
 #### Native remote sessions (Antigravity Web/Mobile & Claude Code app)
 
@@ -69,7 +73,7 @@ VIX_REMOTE_CONTROL=1              # auto-enable on interactive `vix agy` and `vi
 Safety defaults:
 - Background sessions (`--bg`, including `vix dispatch` workers) do not auto-enable remote control unless `--remote` / `--remote-control` is passed explicitly.
 - Pass `--no-remote` / `--no-remote-control` to disable it for a single session.
-- Inside `$VIX_AUTO_PROFILE_DIR`, automatic remote control only activates when the session uses `$VIX_AUTO_PROFILE` (explicit `-p <other>` profiles or unrouted `vix agy` sessions require an explicit `--remote` flag).
+- Inside `$VIX_AUTO_PROFILE_DIR`, automatic remote control only activates when the session uses `$VIX_AUTO_PROFILE` (explicit `-p <other>` profiles or `--allow-default` sessions require an explicit `--remote` flag).
 
 ### 2. Add another PC to an existing hub (Linux or macOS)
 
@@ -144,10 +148,10 @@ vix --help                    # Show usage
 ## Verification-first orchestration (`/vix` & `/vix-verify`)
 
 - **`vix plan` / `vix dispatch` (`/vix`, active by default via `rules/AGENTS.md`):** Deterministically tracks multi-step workflows in a shared live tree board (`vix plan show` / `vix plan watch` + compact status bar badge) and launches nested, worktree-isolated workers (`--parent`, `$VIX_AUTO_PROFILE_DIR` routing guardrail, TDD + Empirical Proof contract enforced in code).
-- **`vix review` (`/vix-verify`):** Strictly read-only, cross-model verification pass auto-selecting the opposite CLI (`agy` <-> `claude`), enforcing `$VIX_AUTO_PROFILE_DIR` work routing, exiting `0` only on explicit `VERDICT: PASS`, and recording `.git/vix-reviewed-sha`.
+- **`vix review` (`/vix-verify`):** Strictly read-only, cross-model verification pass auto-selecting the opposite CLI (`agy` <-> `claude`), enforcing `$VIX_AUTO_PROFILE_DIR` work isolation for both `claude` (`claude-work`) and `agy` (`VIX_AGY_WORK_DATA_DIR` / `[profiles.<name>.antigravity].data_dir`, failing closed unless `--allow-default` / `VIX_ALLOW_DEFAULT_TOOLS=agy`), exiting `0` only on explicit `VERDICT: PASS`, and recording `.git/vix-reviewed-sha`.
 - **`vix fleet` (`/fleet-dispatch`):** Runs exact-SHA commands across online Tailscale PCs in temporary detached worktrees with a unified pass/fail summary.
-- **Guardrail hooks (`hooks/` & `vix hooks`):** `vix hooks install` (or `--global`) links deterministic `pre-commit` (blocks staged secrets, em-dashes, and failing `./checks/run.sh --fast`) and `pre-push` (blocks direct `main`/`master` pushes, optionally enforces clean `vix review` via `VIX_REQUIRE_REVIEW=1`). `install.sh` also registers `hooks/tool-guard.sh` as a Claude Code `PreToolUse` Bash hook to block `git push ... main` and `claude-personal` inside `$VIX_AUTO_PROFILE_DIR`.
-- **Pure P2P cross-PC memory (`vix memory`):** Stores private 2-tier project (`PROJECT.md`) and branch-scoped feature (`features/<branch>/FEATURE.md`) notes under `${XDG_STATE_HOME:-~/.local/state}/vix/memory/<profile>/<project-slug>/` using conflict-free per-host append files, syncs directly across your online Tailscale PCs over SSH + `rsync` (never stored in git repos or synced to cloud hubs; only `default` syncs unless you explicitly list additional profiles such as `VIX_MEMORY_SYNC_PROFILES="default,work"` in `~/.config/vix/memory.env`), and auto-injects relevant memory files via `--instructions-file` (for `agy` and `codex` inside `$VIX_AUTO_PROFILE_DIR`, pass `-p <profile>` explicitly to opt into work memory; disable with `--no-memory` or `VIX_MEMORY_AUTO_INJECT=0`).
+- **Guardrail hooks (`hooks/` & `vix hooks`):** `vix hooks install` (or `--global`) links deterministic `pre-commit` (blocks staged secrets, em-dashes, and failing `./checks/run.sh --fast`) and `pre-push` (blocks direct `main`/`master` pushes, optionally enforces clean `vix review` via `VIX_REQUIRE_REVIEW=1`). `install.sh` also registers `hooks/tool-guard.sh` as a Claude Code `PreToolUse` Bash hook to block `git push ... main`, `tmux kill-server` without an isolated `-L`/`-S` socket, and personal profile launches (`claude-personal`, `vix <tool> -p personal`, `vix dispatch <tool> -p personal`) inside `$VIX_AUTO_PROFILE_DIR`.
+- **Pure P2P cross-PC memory (`vix memory`):** Stores private 2-tier project (`PROJECT.md`) and branch-scoped feature (`features/<branch>/FEATURE.md`) notes under `${XDG_STATE_HOME:-~/.local/state}/vix/memory/<profile>/<project-slug>/` using conflict-free per-host append files, syncs directly across your online Tailscale PCs over SSH + `rsync` (never stored in git repos or synced to cloud hubs; only `default` syncs unless you explicitly list additional profiles such as `VIX_MEMORY_SYNC_PROFILES="default,work"` in `~/.config/vix/memory.env`), and auto-injects relevant memory files via `--instructions-file` (sessions routed to `$VIX_AUTO_PROFILE` inside `$VIX_AUTO_PROFILE_DIR` inject that profile's memory automatically, while `--allow-default` skips work memory; disable with `--no-memory` or `VIX_MEMORY_AUTO_INJECT=0`).
 - **Strike-2 Rule (`checks/`):** Any mistake seen twice graduates into an executable deterministic check with positive & negative TDD tests (repo-specific mistakes in that code repo's checks/CI/tests; universal cross-repo rules under `checks/rules/` in `vix`, enforced automatically by `vix verify` and CI).
 
 ## Architecture
