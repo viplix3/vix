@@ -14,6 +14,11 @@ RELEASE="$(git log --format=%H --grep='^Prepared-from: ' "${ONTO}..HEAD" | tail 
 }
 
 PREPARED="$(git log -1 --format='%(trailers:key=Prepared-from,valueonly)' "$RELEASE" | head -1 | tr -d '[:space:]')"
+if [ -z "$PREPARED" ]; then
+    # GitHub squash-merges insert a blank line before Co-authored-by, moving Prepared-from
+    # out of the final trailer paragraph that git %(trailers:...) inspects.
+    PREPARED="$(git log -1 --format=%B "$RELEASE" | sed -nE 's/^Prepared-from:[[:space:]]*([0-9a-fA-F]{40,64})[[:space:]]*$/\1/p' | tail -1)"
+fi
 if [ "$PREPARED" != "$ONTO" ]; then
     echo "main has moved from ${PREPARED} to ${ONTO} since this release was prepared." >&2
     echo "Close the release PR, delete its branch, and run Prepare Release again." >&2
