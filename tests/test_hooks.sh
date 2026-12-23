@@ -373,6 +373,11 @@ export AGENT_CTL_WORK_DIR="$WORK/"; blocked claude-personal; unset AGENT_CTL_WOR
 mkdir -p "$XDG_CONFIG_HOME/vix"
 echo "VIX_AUTO_PROFILE_DIR=$WORK" > "$XDG_CONFIG_HOME/vix/config.env"
 blocked claude-personal
+# Empty VIX_AUTO_PROFILE_DIR in env must NOT defeat config.env protection
+VIX_AUTO_PROFILE_DIR="" blocked claude-personal
+# VIX_AUTO_PROFILE_DIR=/ protects the entire machine
+cd "$TMP/workshop"
+VIX_AUTO_PROFILE_DIR="/" blocked claude-personal
 )
 
 test_guard_tmux() (

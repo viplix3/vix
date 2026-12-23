@@ -7,7 +7,6 @@ set -euo pipefail
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 ROOT="$(cd -P "$ROOT" && pwd)"
 
-SIG='BEGIN \(\[A-Z\]\+ \)\?PRIVATE KEY\|gh\[pousr\]_\|github_pat_\[A-Za-z0-9_\]\|sk-\(ant\|proj\)-\[A-Za-z0-9_-\]'
 violations=()
 
 while IFS= read -r -d '' f; do
@@ -18,7 +17,18 @@ while IFS= read -r -d '' f; do
             ;;
     esac
     rc=0
-    LC_ALL=C grep -q "$SIG" "$f" || rc=$?
+    LC_ALL=C grep -qF \
+        -e 'BEGIN ([A-Z]+ )?PRIVATE KEY' \
+        -e 'gh[pousr]_' \
+        -e 'github_pat_[' \
+        -e 'sk-(ant|proj)-' \
+        -e 'sk-ant-[' \
+        -e 'AKIA[0-9A-Z]{16}' \
+        -e 'glpat-[' \
+        -e 'tskey-[' \
+        -e 'xox[baprs]-' \
+        -e 'AIza[0-9A-Za-z' \
+        "$f" || rc=$?
     if [ "$rc" -eq 0 ]; then
         violations+=("$rel")
     elif [ "$rc" -ne 1 ]; then

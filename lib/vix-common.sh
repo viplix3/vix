@@ -14,45 +14,33 @@ _VIX_COMMON_LOADED=1
 # shellcheck disable=SC2034
 VIX_SECRET_PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant|proj)-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{16,}|tskey-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}'
 
-vix_resolve_script_dir() {
-    local src="$1" dir target
-    while [ -L "$src" ]; do
-        dir="$(cd -P "$(dirname "$src")" && pwd)"
-        target="$(readlink "$src")"
-        case "$target" in
-            /*) src="$target" ;;
-            *)  src="${dir}/${target}" ;;
-        esac
-    done
-    cd -P "$(dirname "$src")" && pwd
-}
-
 # vix_load_config [include_memory_env]:
 #   Sources agent-ctl/config.env then vix/config.env (and vix/memory.env when $1=1),
-#   preserving any caller-supplied environment overrides (including "" or "0").
+#   preserving non-empty caller env overrides for path/profile/hub settings and
+#   presence-preserving explicit opt-out switches (VIX_REMOTE_CONTROL*, VIX_ALLOW_DEFAULT_TOOLS).
 #   Populates CFG_BASE, AUTO_DIR, and AUTO_PROFILE.
 vix_load_config() {
     local include_mem="${1:-0}"
     CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
 
-    local _h_auto_dir="${VIX_AUTO_PROFILE_DIR+1}" _v_auto_dir="${VIX_AUTO_PROFILE_DIR:-}"
-    local _h_auto_prof="${VIX_AUTO_PROFILE+1}" _v_auto_prof="${VIX_AUTO_PROFILE:-}"
-    local _h_leg_dir="${AGENT_CTL_WORK_DIR+1}" _v_leg_dir="${AGENT_CTL_WORK_DIR:-}"
-    local _h_leg_prof="${AGENT_CTL_WORK_ACCOUNT+1}" _v_leg_prof="${AGENT_CTL_WORK_ACCOUNT:-}"
-    local _h_mem_dir="${VIX_MEMORY_DIR+1}" _v_mem_dir="${VIX_MEMORY_DIR:-}"
-    local _h_mem_peers="${VIX_MEMORY_PEERS+1}" _v_mem_peers="${VIX_MEMORY_PEERS:-}"
-    local _h_mem_profs="${VIX_MEMORY_SYNC_PROFILES+1}" _v_mem_profs="${VIX_MEMORY_SYNC_PROFILES:-}"
-    local _h_mem_auto="${VIX_MEMORY_AUTO_INJECT+1}" _v_mem_auto="${VIX_MEMORY_AUTO_INJECT:-}"
-    local _h_host_id="${VIX_HOST_ID+1}" _v_host_id="${VIX_HOST_ID:-}"
+    local _v_auto_dir="${VIX_AUTO_PROFILE_DIR:-}"
+    local _v_auto_prof="${VIX_AUTO_PROFILE:-}"
+    local _v_leg_dir="${AGENT_CTL_WORK_DIR:-}"
+    local _v_leg_prof="${AGENT_CTL_WORK_ACCOUNT:-}"
+    local _v_mem_dir="${VIX_MEMORY_DIR:-}"
+    local _v_mem_peers="${VIX_MEMORY_PEERS:-}"
+    local _v_mem_profs="${VIX_MEMORY_SYNC_PROFILES:-}"
+    local _v_mem_auto="${VIX_MEMORY_AUTO_INJECT:-}"
+    local _v_host_id="${VIX_HOST_ID:-}"
     local _h_rc="${VIX_REMOTE_CONTROL+1}" _v_rc="${VIX_REMOTE_CONTROL:-}"
     local _h_agy_rc="${VIX_AGY_REMOTE_CONTROL+1}" _v_agy_rc="${VIX_AGY_REMOTE_CONTROL:-}"
     local _h_claude_rc="${VIX_CLAUDE_REMOTE_CONTROL+1}" _v_claude_rc="${VIX_CLAUDE_REMOTE_CONTROL:-}"
     local _h_allow_def="${VIX_ALLOW_DEFAULT_TOOLS+1}" _v_allow_def="${VIX_ALLOW_DEFAULT_TOOLS:-}"
-    local _h_agy_wdir="${VIX_AGY_WORK_DATA_DIR+1}" _v_agy_wdir="${VIX_AGY_WORK_DATA_DIR:-}"
-    local _h_hub_ssh="${VIX_HUB_SSH+1}" _v_hub_ssh="${VIX_HUB_SSH:-}"
-    local _h_hub_user="${VIX_HUB_USER+1}" _v_hub_user="${VIX_HUB_USER:-}"
-    local _h_leg_hub="${AGENT_CTL_HUB_SSH+1}" _v_leg_hub="${AGENT_CTL_HUB_SSH:-}"
-    local _h_plain_hub="${HUB_SSH+1}" _v_plain_hub="${HUB_SSH:-}"
+    local _v_agy_wdir="${VIX_AGY_WORK_DATA_DIR:-}"
+    local _v_hub_ssh="${VIX_HUB_SSH:-}"
+    local _v_hub_user="${VIX_HUB_USER:-}"
+    local _v_leg_hub="${AGENT_CTL_HUB_SSH:-}"
+    local _v_plain_hub="${HUB_SSH:-}"
 
     # shellcheck disable=SC1090,SC1091
     [ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
@@ -63,24 +51,24 @@ vix_load_config() {
         [ -f "${CFG_BASE}/vix/memory.env" ] && source "${CFG_BASE}/vix/memory.env"
     fi
 
-    [ -n "$_h_auto_dir" ] && VIX_AUTO_PROFILE_DIR="$_v_auto_dir"
-    [ -n "$_h_auto_prof" ] && VIX_AUTO_PROFILE="$_v_auto_prof"
-    [ -n "$_h_leg_dir" ] && AGENT_CTL_WORK_DIR="$_v_leg_dir"
-    [ -n "$_h_leg_prof" ] && AGENT_CTL_WORK_ACCOUNT="$_v_leg_prof"
-    [ -n "$_h_mem_dir" ] && VIX_MEMORY_DIR="$_v_mem_dir"
-    [ -n "$_h_mem_peers" ] && VIX_MEMORY_PEERS="$_v_mem_peers"
-    [ -n "$_h_mem_profs" ] && VIX_MEMORY_SYNC_PROFILES="$_v_mem_profs"
-    [ -n "$_h_mem_auto" ] && VIX_MEMORY_AUTO_INJECT="$_v_mem_auto"
-    [ -n "$_h_host_id" ] && VIX_HOST_ID="$_v_host_id"
+    [ -n "$_v_auto_dir" ] && VIX_AUTO_PROFILE_DIR="$_v_auto_dir"
+    [ -n "$_v_auto_prof" ] && VIX_AUTO_PROFILE="$_v_auto_prof"
+    [ -n "$_v_leg_dir" ] && AGENT_CTL_WORK_DIR="$_v_leg_dir"
+    [ -n "$_v_leg_prof" ] && AGENT_CTL_WORK_ACCOUNT="$_v_leg_prof"
+    [ -n "$_v_mem_dir" ] && VIX_MEMORY_DIR="$_v_mem_dir"
+    [ -n "$_v_mem_peers" ] && VIX_MEMORY_PEERS="$_v_mem_peers"
+    [ -n "$_v_mem_profs" ] && VIX_MEMORY_SYNC_PROFILES="$_v_mem_profs"
+    [ -n "$_v_mem_auto" ] && VIX_MEMORY_AUTO_INJECT="$_v_mem_auto"
+    [ -n "$_v_host_id" ] && VIX_HOST_ID="$_v_host_id"
     [ -n "$_h_rc" ] && VIX_REMOTE_CONTROL="$_v_rc"
     [ -n "$_h_agy_rc" ] && VIX_AGY_REMOTE_CONTROL="$_v_agy_rc"
     [ -n "$_h_claude_rc" ] && VIX_CLAUDE_REMOTE_CONTROL="$_v_claude_rc"
     [ -n "$_h_allow_def" ] && VIX_ALLOW_DEFAULT_TOOLS="$_v_allow_def"
-    [ -n "$_h_agy_wdir" ] && VIX_AGY_WORK_DATA_DIR="$_v_agy_wdir"
-    [ -n "$_h_hub_ssh" ] && VIX_HUB_SSH="$_v_hub_ssh"
-    [ -n "$_h_hub_user" ] && VIX_HUB_USER="$_v_hub_user"
-    [ -n "$_h_leg_hub" ] && AGENT_CTL_HUB_SSH="$_v_leg_hub"
-    [ -n "$_h_plain_hub" ] && HUB_SSH="$_v_plain_hub"
+    [ -n "$_v_agy_wdir" ] && VIX_AGY_WORK_DATA_DIR="$_v_agy_wdir"
+    [ -n "$_v_hub_ssh" ] && VIX_HUB_SSH="$_v_hub_ssh"
+    [ -n "$_v_hub_user" ] && VIX_HUB_USER="$_v_hub_user"
+    [ -n "$_v_leg_hub" ] && AGENT_CTL_HUB_SSH="$_v_leg_hub"
+    [ -n "$_v_plain_hub" ] && HUB_SSH="$_v_plain_hub"
 
     # AGENT_CTL_WORK_* are the legacy names from pre-rename agent-ctl/config.env.
     # shellcheck disable=SC2034
@@ -91,6 +79,10 @@ vix_load_config() {
 
 vix_resolved_auto_dir() {
     local d="${1:-${AUTO_DIR:-$HOME/dev/work}}"
+    if [ "$d" = "/" ]; then
+        printf '/'
+        return 0
+    fi
     d="${d%/}"
     if [ -n "$d" ] && [ -d "$d" ]; then
         d="$(cd -P "$d" && pwd)"
@@ -105,6 +97,7 @@ vix_in_auto_dir() {
     local resolved_auto resolved_pwd top_dir="" resolved_root="" resolved_common="" p
     resolved_auto="$(vix_resolved_auto_dir "${1:-${AUTO_DIR:-$HOME/dev/work}}")"
     [ -n "$resolved_auto" ] || return 1
+    [ "$resolved_auto" != "/" ] || return 0
     resolved_pwd="$(pwd -P)"
     if top_dir="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top_dir" ]; then
         resolved_root="$(cd -P "$top_dir" && pwd)"

@@ -37,10 +37,10 @@ resolve_hub() {
     local host=""
     HUB="$1"
     if [ -z "$HUB" ]; then
+        local _v_hub="${VIX_HUB_SSH:-}"
+        local _v_leg="${AGENT_CTL_HUB_SSH:-}"
+        local _v_plain="${HUB_SSH:-}"
         vix_load_config
-        local _h_hub="${VIX_HUB_SSH+1}" _v_hub="${VIX_HUB_SSH:-}"
-        local _h_leg="${AGENT_CTL_HUB_SSH+1}" _v_leg="${AGENT_CTL_HUB_SSH:-}"
-        local _h_plain="${HUB_SSH+1}" _v_plain="${HUB_SSH:-}"
         if [ -f "${CFG_BASE}/vix/hub.env" ]; then
             # shellcheck disable=SC1090,SC1091
             source "${CFG_BASE}/vix/hub.env"
@@ -48,9 +48,9 @@ resolve_hub() {
             # shellcheck disable=SC1090,SC1091
             source "${CFG_BASE}/agent-ctl/hub.env"
         fi
-        [ -n "$_h_hub" ] && VIX_HUB_SSH="$_v_hub"
-        [ -n "$_h_leg" ] && AGENT_CTL_HUB_SSH="$_v_leg"
-        [ -n "$_h_plain" ] && HUB_SSH="$_v_plain"
+        [ -n "$_v_hub" ] && VIX_HUB_SSH="$_v_hub"
+        [ -n "$_v_leg" ] && AGENT_CTL_HUB_SSH="$_v_leg"
+        [ -n "$_v_plain" ] && HUB_SSH="$_v_plain"
         HUB="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:-}}}"
     fi
     if [ -z "$HUB" ]; then

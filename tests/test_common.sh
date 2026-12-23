@@ -60,7 +60,14 @@ got="$(
     VIX_AUTO_PROFILE_DIR="$HOME/env-work" VIX_AUTO_PROFILE="envprof" VIX_REMOTE_CONTROL=0 VIX_ALLOW_DEFAULT_TOOLS="" VIX_MEMORY_SYNC_PROFILES="default" \
         bash -c 'source "$1"; vix_load_config 1; printf "%s|%s|%s|%s|%s" "$AUTO_DIR" "$AUTO_PROFILE" "$VIX_REMOTE_CONTROL" "$VIX_ALLOW_DEFAULT_TOOLS" "$VIX_MEMORY_SYNC_PROFILES"' _ "$COMMON"
 )"
-assert_eq "$got" "$HOME/env-work|envprof|0||default" "caller env (including 0 and empty string) must beat config.env and memory.env"
+assert_eq "$got" "$HOME/env-work|envprof|0||default" "caller env (including 0/empty opt-outs) must beat config.env and memory.env"
+
+# Empty path/profile caller env vars must NOT wipe config.env protection
+got="$(
+    VIX_AUTO_PROFILE_DIR="" VIX_AUTO_PROFILE="" \
+        bash -c 'source "$1"; vix_load_config; printf "%s|%s" "$AUTO_DIR" "$AUTO_PROFILE"' _ "$COMMON"
+)"
+assert_eq "$got" "$HOME/cfg-work|corp" "empty VIX_AUTO_PROFILE_DIR/PROFILE must not override config.env"
 
 # 2. vix_in_auto_dir: direct dir, subdir, symlink, external linked worktree, and sibling rejection
 mkdir -p "$HOME/cfg-work/repo/sub" "$HOME/cfg-workshop" "$HOME/oss"
@@ -78,6 +85,9 @@ for outside in "$HOME/cfg-workshop" "$HOME/oss"; do
         fail "expected outside AUTO_DIR: $outside"
     fi
 done
+# AUTO_DIR=/ protects the entire filesystem
+(cd "$HOME/oss" && vix_in_auto_dir "/") || fail "AUTO_DIR=/ must match any directory"
+assert_eq "$(vix_resolved_auto_dir "/")" "/" "vix_resolved_auto_dir must preserve /"
 
 # 3. vix_profile_slot_dir: tomllib and awk fallback, ~ expansion, missing slot, invalid TOML
 AD_CFG="$XDG_CONFIG_HOME/agent-deck/config.toml"

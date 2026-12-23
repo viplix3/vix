@@ -44,14 +44,15 @@ PLAN_DIR="$(dirname "$PLAN_FILE")"
 
 # write_plan <jq args...>: atomically replace the plan with jq's output (-e rejects empty output).
 write_plan() {
-    local tmp_file
-    tmp_file="$(mktemp "${PLAN_DIR}/.plan.XXXXXX")"
-    chmod 600 "$tmp_file"
-    if ! jq -e "$@" > "$tmp_file"; then
-        rm -f "$tmp_file"
-        die "plan not updated: ${PLAN_FILE}"
-    fi
-    mv -f "$tmp_file" "$PLAN_FILE"
+    (
+        local tmp_file
+        tmp_file="$(mktemp "${PLAN_DIR}/.plan.XXXXXX")"
+        trap '[ -z "${tmp_file:-}" ] || rm -f "$tmp_file"' EXIT
+        chmod 600 "$tmp_file"
+        jq -e "$@" > "$tmp_file" || die "plan not updated: ${PLAN_FILE}"
+        mv -f "$tmp_file" "$PLAN_FILE"
+        tmp_file=""
+    )
 }
 
 _update_plan_locked() {

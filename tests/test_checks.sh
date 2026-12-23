@@ -354,13 +354,20 @@ PATTERN='gh[pousr]_[A-Za-z0-9]{20,}'
 EOF
 "$RULE_SINGLE_SEC" "$GOOD_SS" >/dev/null || fail "05-single-secret-pattern.sh rejected clean fixture"
 
-BAD_SS="$TMP/bad-single-sec"
-cp -R "$GOOD_SS" "$BAD_SS"
-cat > "$BAD_SS/hooks/pre-commit" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-SECRET_PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}'
-EOF
-if "$RULE_SINGLE_SEC" "$BAD_SS" >/dev/null 2>&1; then
-    fail "05-single-secret-pattern.sh failed to catch duplicate secret regex in hooks/pre-commit"
-fi
+# Plain prose mentioning a private key header must NOT trigger rule 05 false positive
+printf 'Never commit a %s%s header.\n' 'BEGIN ' 'PRIVATE KEY' > "$GOOD_SS/README.md"
+"$RULE_SINGLE_SEC" "$GOOD_SS" >/dev/null || fail "05-single-secret-pattern.sh false-positived on plain prose"
+
+for frag in \
+    'BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}' \
+    'AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{16,}' \
+    'sk-(ant|proj)-[A-Za-z0-9_-]{20,}' \
+    'AIza[0-9A-Za-z_-]{35}'; do
+    BAD_SS="$TMP/bad-single-sec"
+    rm -rf "$BAD_SS"
+    cp -R "$GOOD_SS" "$BAD_SS"
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nSECRET_PATTERN='\''%s'\''\n' "$frag" > "$BAD_SS/hooks/pre-commit"
+    if "$RULE_SINGLE_SEC" "$BAD_SS" >/dev/null 2>&1; then
+        fail "05-single-secret-pattern.sh failed to catch duplicate secret fragment: $frag"
+    fi
+done
