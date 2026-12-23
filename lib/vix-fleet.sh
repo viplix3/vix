@@ -2,6 +2,7 @@
 # Run one command at one exact commit on several PCs in parallel, through the agent-deck hub.
 set -euo pipefail
 
+unset CDPATH
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./vix-common.sh
 source "${SCRIPT_DIR}/vix-common.sh"

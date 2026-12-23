@@ -316,6 +316,7 @@ case "$found" in
 esac
 
 # Same lookup as bin/vix via lib/vix-common.sh, so all entry points agree.
+unset CDPATH
 _tg_src="${BASH_SOURCE[0]}"
 while [ -L "$_tg_src" ]; do
     _tg_dir="$(cd -P "$(dirname "$_tg_src")" && pwd)"

@@ -4,8 +4,16 @@
 # memory guards never drift out of sync.
 set -euo pipefail
 
+unset CDPATH
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 ROOT="$(cd -P "$ROOT" && pwd)"
+
+list="$(mktemp)"
+trap 'rm -f "$list"' EXIT
+if ! find "$ROOT" \( -path "$ROOT/.git" -o -path "$ROOT/.worktrees" \) -prune -o -type f -print0 > "$list"; then
+    echo "05-single-secret-pattern: find failed while scanning ${ROOT}" >&2
+    exit 1
+fi
 
 violations=()
 
@@ -35,7 +43,7 @@ while IFS= read -r -d '' f; do
         echo "05-single-secret-pattern: grep failed with exit status ${rc} on ${rel}" >&2
         exit 1
     fi
-done < <(find "$ROOT" \( -path "$ROOT/.git" -o -path "$ROOT/.worktrees" \) -prune -o -type f -print0)
+done < "$list"
 
 if [ "${#violations[@]}" -gt 0 ]; then
     echo "05-single-secret-pattern: duplicate secret regex found outside lib/vix-common.sh (source VIX_SECRET_PATTERN instead):" >&2

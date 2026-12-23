@@ -3,6 +3,7 @@
 # non-binary file under ROOT. Reports filenames only (never echoes secret values).
 set -euo pipefail
 
+unset CDPATH
 RULE_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../lib/vix-common.sh
 source "${RULE_DIR}/../../lib/vix-common.sh"

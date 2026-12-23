@@ -127,23 +127,67 @@ if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/n
     vix_profile_slot_dir corp claude >/dev/null 2>&1 || rc=$?
     assert_eq "$rc" "2" "invalid TOML must return 2 (fail closed)"
 fi
+
+# Both tomllib and awk fallback: multiline arrays stay valid; malformed TOML after a valid slot returns 2
+cat > "$AD_CFG" <<'TOML'
+[other]
+items = [
+    "one",
+    ["two", "three"],
+]
+
+[profiles.corp.claude]
+config_dir = "~/.claude-corp"
+TOML
+for p in "$PATH" "$NO_PY_BIN:$PATH"; do
+    got="$(PATH="$p" bash -c 'source "$1"; vix_profile_slot_dir corp claude' _ "$COMMON")"
+    assert_eq "$got" "$HOME/.claude-corp" "multiline array TOML must stay valid (PATH=$p)"
+done
+
+cat > "$AD_CFG" <<'TOML'
+[profiles.corp.claude]
+config_dir = "~/.claude-corp"
+
+[broken
+TOML
+for p in "$PATH" "$NO_PY_BIN:$PATH"; do
+    rc=0
+    PATH="$p" bash -c 'source "$1"; vix_profile_slot_dir corp claude' _ "$COMMON" >/dev/null 2>&1 || rc=$?
+    assert_eq "$rc" "2" "malformed TOML after matching slot must return 2 (PATH=$p)"
+done
+
 rm -f "$AD_CFG"
 rc=0
 vix_profile_slot_dir corp claude >/dev/null 2>&1 || rc=$?
 assert_eq "$rc" "1" "missing config.toml must return 1"
 
-# 4. vix_tool_allows_default: normalization + fail-closed validation
+# 4. vix_tool_allows_default: normalization, multiline values, and fail-closed validation
 VIX_ALLOW_DEFAULT_TOOLS="agy, codex" vix_tool_allows_default antigravity || fail "agy must allow antigravity"
 VIX_ALLOW_DEFAULT_TOOLS="antigravity" vix_tool_allows_default agy || fail "antigravity must allow agy"
 VIX_ALLOW_DEFAULT_TOOLS="agy,codex" vix_tool_allows_default codex || fail "codex listed"
+VIX_ALLOW_DEFAULT_TOOLS=$'agy\ncodex' vix_tool_allows_default codex || fail "multiline VIX_ALLOW_DEFAULT_TOOLS must allow codex"
+VIX_ALLOW_DEFAULT_TOOLS=$'agy\n\n  codex  \n' vix_tool_allows_default codex || fail "multiline VIX_ALLOW_DEFAULT_TOOLS with blanks must allow codex"
 rc=0
 VIX_ALLOW_DEFAULT_TOOLS="agy" vix_tool_allows_default codex || rc=$?
 assert_eq "$rc" "1" "unlisted tool must return 1"
-for bad in "*" "agy,*" "bogus"; do
+for bad in "*" "agy,*" "bogus" $'agy\nbogus'; do
     rc=0
     VIX_ALLOW_DEFAULT_TOOLS="$bad" vix_tool_allows_default agy >/dev/null 2>&1 || rc=$?
     assert_eq "$rc" "2" "invalid VIX_ALLOW_DEFAULT_TOOLS='$bad' must fail closed with 2"
 done
+
+# 4b. Relative invocation with exported CDPATH must not break script-dir resolution
+ln -s "$REPO_DIR" "$TMP/vix-rel"
+got="$(cd "$TMP" && CDPATH="$TMP" bash vix-rel/join-hub.sh --help 2>&1)"
+case "$got" in
+    *"Usage: ./join-hub.sh"*) ;;
+    *) fail "join-hub.sh failed under exported CDPATH: $got" ;;
+esac
+got="$(cd "$TMP" && CDPATH="$TMP" bash vix-rel/bin/vix --help 2>&1)"
+case "$got" in
+    *"Usage:"*) ;;
+    *) fail "bin/vix failed under exported CDPATH: $got" ;;
+esac
 
 # 5. vix_with_lock: flock and portable no-flock noclobber PID lock with stale reclaim
 LOCK_DIR="$TMP/locks"

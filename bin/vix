@@ -3,6 +3,7 @@
 # Claude Code, and Codex over agent-deck. Run `vix --help` for usage.
 set -euo pipefail
 
+unset CDPATH
 _vix_src="${BASH_SOURCE[0]}"
 while [ -L "$_vix_src" ]; do
     _vix_dir="$(cd -P "$(dirname "$_vix_src")" && pwd)"

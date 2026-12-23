@@ -9,6 +9,7 @@ if [ "${VIX_SKIP_HOOKS:-}" = 1 ]; then
     exit 0
 fi
 
+unset CDPATH
 _src="${BASH_SOURCE[0]}"
 while [ -L "$_src" ]; do
     _dir="$(cd -P "$(dirname "$_src")" && pwd)"

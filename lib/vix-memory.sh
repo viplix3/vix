@@ -5,6 +5,7 @@
 set -euo pipefail
 umask 077
 
+unset CDPATH
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./vix-common.sh
 source "${SCRIPT_DIR}/vix-common.sh"

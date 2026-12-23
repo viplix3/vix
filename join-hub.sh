@@ -6,6 +6,7 @@
 #   ./join-hub.sh [--hub user@hub.tailnet.ts.net] [--pubkey /path/to/hub.pub] [machine-name]
 set -euo pipefail
 
+unset CDPATH
 _jh_src="${BASH_SOURCE[0]}"
 while [ -L "$_jh_src" ]; do
     _jh_dir="$(cd -P "$(dirname "$_jh_src")" && pwd)"

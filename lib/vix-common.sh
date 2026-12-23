@@ -85,7 +85,7 @@ vix_resolved_auto_dir() {
     fi
     d="${d%/}"
     if [ -n "$d" ] && [ -d "$d" ]; then
-        d="$(cd -P "$d" && pwd)"
+        d="$(CDPATH='' cd -P "$d" && pwd)"
     fi
     printf '%s' "$d"
 }
@@ -100,8 +100,8 @@ vix_in_auto_dir() {
     [ "$resolved_auto" != "/" ] || return 0
     resolved_pwd="$(pwd -P)"
     if top_dir="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top_dir" ]; then
-        resolved_root="$(cd -P "$top_dir" && pwd)"
-        resolved_common="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+        resolved_root="$(CDPATH='' cd -P "$top_dir" && pwd)"
+        resolved_common="$(CDPATH='' cd -P "$(git rev-parse --git-common-dir)" && pwd)"
     fi
     for p in "$resolved_pwd" "$resolved_root" "$resolved_common"; do
         [ -n "$p" ] || continue
@@ -194,35 +194,84 @@ sys.exit(1)
             if (trim(tok) != "") out[++n] = unquote(tok)
             return n
         }
-        BEGIN { in_slot = 0; found = "" }
-        {
-            line = trim($0)
-            if (line == "" || line ~ /^#/) next
-            if (line ~ /^\[[^][]+\][[:space:]]*(#.*)?$/) {
-                in_slot = 0
-                sub(/\][[:space:]]*(#.*)?$/, "", line)
-                sub(/^\[/, "", line)
-                n = split_keys(line, segs)
-                if (n == 3 && segs[1] == "profiles" && segs[2] == tp && segs[3] == tt) {
-                    in_slot = 1
+        function scan_value(text,    i, L, c, q) {
+            i = 1; L = length(text); q = ""
+            while (i <= L) {
+                if (ml_quote != "") {
+                    if (ml_quote == "\"\"\"" && substr(text, i, 1) == "\\") { i += 2; continue }
+                    if (substr(text, i, 3) == ml_quote) { ml_quote = ""; i += 3; continue }
+                    i++; continue
                 }
+                if (q != "") {
+                    c = substr(text, i, 1)
+                    if (q == "\"" && c == "\\") { i += 2; continue }
+                    if (c == q) q = ""
+                    i++; continue
+                }
+                c = substr(text, i, 1)
+                if (c == "#") break
+                if (substr(text, i, 3) == "\"\"\"") { ml_quote = "\"\"\""; i += 3; continue }
+                if (substr(text, i, 3) == "\047\047\047") { ml_quote = "\047\047\047"; i += 3; continue }
+                if (c == "\"" || c == "\047") { q = c; i++; continue }
+                if (c == "[") { arr_depth++ }
+                else if (c == "]") {
+                    arr_depth--
+                    if (arr_depth < 0) { bad = 1; return }
+                }
+                i++
+            }
+            if (q != "") bad = 1
+        }
+        BEGIN { in_slot = 0; found = ""; bad = 0; arr_depth = 0; ml_quote = "" }
+        {
+            if (ml_quote != "" || arr_depth > 0) {
+                scan_value($0)
+                if (bad) exit 2
                 next
             }
-            if (in_slot) {
-                eq = index(line, "=")
-                if (eq > 1) {
-                    lhs = trim(substr(line, 1, eq - 1))
-                    if (unquote(lhs) == tk) {
-                        rhs = trim(substr(line, eq + 1))
-                        if (rhs ~ /^"/) { sub(/^"/, "", rhs); sub(/".*$/, "", rhs) }
-                        else if (rhs ~ /^\047/) { sub(/^\047/, "", rhs); sub(/\047.*$/, "", rhs) }
-                        else { sub(/[[:space:]]*(#.*)?$/, "", rhs) }
-                        found = trim(rhs)
+            line = trim($0)
+            if (line == "" || line ~ /^#/) next
+            if (line ~ /^\[/) {
+                if (line ~ /^\[\[[^][]+\]\][[:space:]]*(#.*)?$/) {
+                    in_slot = 0
+                    next
+                }
+                if (line ~ /^\[[^][]+\][[:space:]]*(#.*)?$/) {
+                    in_slot = 0
+                    sub(/\][[:space:]]*(#.*)?$/, "", line)
+                    sub(/^\[/, "", line)
+                    n = split_keys(line, segs)
+                    if (n == 3 && segs[1] == "profiles" && segs[2] == tp && segs[3] == tt) {
+                        in_slot = 1
                     }
+                    next
+                }
+                bad = 1
+                exit 2
+            }
+            eq = index(line, "=")
+            if (eq <= 1) {
+                bad = 1
+                exit 2
+            }
+            rhs = trim(substr(line, eq + 1))
+            scan_value(rhs)
+            if (bad) exit 2
+            if (in_slot) {
+                lhs = trim(substr(line, 1, eq - 1))
+                if (unquote(lhs) == tk) {
+                    if (rhs ~ /^"/) { sub(/^"/, "", rhs); sub(/".*$/, "", rhs) }
+                    else if (rhs ~ /^\047/) { sub(/^\047/, "", rhs); sub(/\047.*$/, "", rhs) }
+                    else { sub(/[[:space:]]*(#.*)?$/, "", rhs) }
+                    found = trim(rhs)
                 }
             }
         }
         END {
+            if (bad || arr_depth != 0 || ml_quote != "") {
+                print "Error: invalid TOML in " FILENAME > "/dev/stderr"
+                exit 2
+            }
             if (found != "") { print found; exit 0 }
             exit 1
         }
@@ -235,27 +284,31 @@ sys.exit(1)
 #   Returns 0 if VIX_ALLOW_DEFAULT_TOOLS explicitly permits <tool> to fall back
 #   to its default login inside AUTO_DIR, 1 if not listed, or 2 if invalid.
 vix_tool_allows_default() {
-    local target="$1" raw="${VIX_ALLOW_DEFAULT_TOOLS:-}" tok norm matched=0
+    local target="$1" raw="${VIX_ALLOW_DEFAULT_TOOLS:-}" line tok norm matched=0
+    local tokens=()
     case "$target" in
         agy|antigravity) target="antigravity" ;;
         claude|codex) ;;
         *) echo "Error: unknown tool '${target}'." >&2; return 2 ;;
     esac
     [ -n "${raw//[[:space:],]/}" ] || return 1
-    local tokens=()
-    IFS=$', \t\n' read -r -a tokens <<< "$raw"
-    for tok in "${tokens[@]}"; do
-        [ -n "$tok" ] || continue
-        case "$tok" in
-            agy|antigravity) norm="antigravity" ;;
-            claude|codex)    norm="$tok" ;;
-            *)
-                echo "Error: invalid tool '${tok}' in VIX_ALLOW_DEFAULT_TOOLS (expected claude, agy, antigravity, or codex)." >&2
-                return 2
-                ;;
-        esac
-        [ "$norm" = "$target" ] && matched=1
-    done
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "${line//[[:space:],]/}" ] || continue
+        tokens=()
+        IFS=$', \t\r' read -r -a tokens <<< "$line"
+        for tok in "${tokens[@]}"; do
+            [ -n "$tok" ] || continue
+            case "$tok" in
+                agy|antigravity) norm="antigravity" ;;
+                claude|codex)    norm="$tok" ;;
+                *)
+                    echo "Error: invalid tool '${tok}' in VIX_ALLOW_DEFAULT_TOOLS (expected claude, agy, antigravity, or codex)." >&2
+                    return 2
+                    ;;
+            esac
+            [ "$norm" = "$target" ] && matched=1
+        done
+    done <<< "$raw"
     [ "$matched" -eq 1 ]
 }
 

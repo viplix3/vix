@@ -3,6 +3,7 @@
 # parent linking and worker contract enforced here instead of left to the prompt.
 set -euo pipefail
 
+unset CDPATH
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./vix-common.sh
 source "${SCRIPT_DIR}/vix-common.sh"

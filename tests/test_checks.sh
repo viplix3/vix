@@ -6,7 +6,7 @@ set -euo pipefail
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'chmod -R u+rwx "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 fail() { echo "ASSERT FAILED: $*" >&2; exit 1; }
 
@@ -371,3 +371,17 @@ for frag in \
         fail "05-single-secret-pattern.sh failed to catch duplicate secret fragment: $frag"
     fi
 done
+
+# Unreadable subdirectory must fail closed (never silently pass when find errors)
+if [ "$(id -u)" -ne 0 ]; then
+    UNREAD_SS="$TMP/unread-single-sec"
+    cp -R "$GOOD_SS" "$UNREAD_SS"
+    mkdir -p "$UNREAD_SS/locked"
+    printf 'clean\n' > "$UNREAD_SS/locked/file.txt"
+    chmod 000 "$UNREAD_SS/locked"
+    if "$RULE_SINGLE_SEC" "$UNREAD_SS" >/dev/null 2>&1; then
+        chmod 700 "$UNREAD_SS/locked"
+        fail "05-single-secret-pattern.sh failed open on unreadable directory"
+    fi
+    chmod 700 "$UNREAD_SS/locked"
+fi
