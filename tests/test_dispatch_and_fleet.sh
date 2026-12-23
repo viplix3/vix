@@ -104,7 +104,7 @@ EOF
 }
 
 # ---------------------------------------------------------------- vix-dispatch
-CONTRACT='You are a dispatched worker; do not run /vix or spawn sub-workers. Follow strict TDD (Red -> Green -> Refactor) and return an Empirical Proof Block.'
+CONTRACT='You are a dispatched worker; do not run /vix-workflow or /vixify or spawn sub-workers. Follow strict TDD (Red -> Green -> Refactor) and return an Empirical Proof Block.'
 cd "$HOME/oss"
 
 # 1. Usage and argument validation

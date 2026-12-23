@@ -53,6 +53,11 @@ cat > "$HOME/.claude/settings.json" <<'EOF'
 }
 EOF
 
+# Stale links from the old `vix` skill (renamed to vix-workflow) are removed; foreign `vix` entries are kept.
+mkdir -p "$HOME/.claude/skills" "$HOME/.agents/skills"
+ln -s "$REPO_DIR/skills/shared/vix" "$HOME/.claude/skills/vix"
+ln -s "/somewhere/else" "$HOME/.agents/skills/vix"
+
 # Run install.sh --no-plugins twice to assert idempotency.
 "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" >/dev/null
 "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" >/dev/null
@@ -69,13 +74,16 @@ assert_link "$HOME/.local/bin/claude-personal" "$REPO_DIR/bin/claude-personal"
 assert_link "$HOME/.local/bin/claude-work" "$REPO_DIR/bin/claude-work"
 [ ! -e "$HOME/.local/bin/agctl" ] && [ ! -L "$HOME/.local/bin/agctl" ] || fail "stale agctl symlink was not removed"
 
-# 3. Shared skills (vix, vix-verify, fleet-dispatch) linked to agy, both Claude profiles, and Codex.
-for skill in vix vix-verify fleet-dispatch; do
+# 3. Shared skills (vix-workflow, vix-verify, fleet-dispatch, vixify) linked to agy, both Claude profiles, and Codex.
+for skill in vix-workflow vix-verify fleet-dispatch vixify; do
     assert_link "$HOME/.gemini/config/skills/$skill" "$REPO_DIR/skills/shared/$skill"
     assert_link "$HOME/.claude/skills/$skill" "$REPO_DIR/skills/shared/$skill"
     assert_link "$WORK_DIR/skills/$skill" "$REPO_DIR/skills/shared/$skill"
     assert_link "$HOME/.agents/skills/$skill" "$REPO_DIR/skills/shared/$skill"
 done
+
+[ ! -e "$HOME/.claude/skills/vix" ] && [ ! -L "$HOME/.claude/skills/vix" ] || fail "stale vix skill link was not removed"
+[ "$(readlink "$HOME/.agents/skills/vix")" = "/somewhere/else" ] || fail "install.sh must not touch a vix entry it does not own"
 
 # 4. Tool-specific handoff skills linked properly.
 assert_link "$HOME/.gemini/config/skills/handoff-claude" "$REPO_DIR/skills/agy/handoff-claude"
