@@ -809,6 +809,14 @@ TMP="$TMP" PATH="$SYSD_BIN:$PATH" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_
 grep -qF 'Environment="PATH=' "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing PATH"
 grep -qF "XDG_CONFIG_HOME=${XDG_CONFIG_HOME}" "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing XDG_CONFIG_HOME"
 grep -qF "XDG_STATE_HOME=${XDG_STATE_HOME}" "$HOME/.config/systemd/user/vix-memory-sync.service" || fail "systemd service missing XDG_STATE_HOME"
+# Trailing slash in XDG_CONFIG_HOME="$HOME/.config/" names the same dir and must NOT delete newly written units
+: > "$TMP/timer.log"
+TMP="$TMP" PATH="$SYSD_BIN:$PATH" XDG_CONFIG_HOME="$HOME/.config/" VIX_MEMORY_SYNC_PROFILES="default" env -u VIX_AUTO_PROFILE "$MEM_BIN" enable-sync >/dev/null
+[ -f "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "trailing-slash XDG_CONFIG_HOME deleted newly written systemd timer"
+[ -f "$HOME/.config/systemd/user/vix-memory-sync.service" ] || fail "trailing-slash XDG_CONFIG_HOME deleted newly written systemd service"
+if grep -qF "SYSTEMCTL --user link " "$TMP/timer.log"; then
+    fail "trailing-slash XDG_CONFIG_HOME unnecessarily linked default dir: $(cat "$TMP/timer.log")"
+fi
 TMP="$TMP" PATH="$SYSD_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
 [ ! -e "$TMP/crontab-mutated" ] || fail "disable-sync attempted to write crontab when crontab -l failed"
 [ ! -e "$HOME/.config/systemd/user/vix-memory-sync.timer" ] || fail "disable-sync did not remove systemd timer"

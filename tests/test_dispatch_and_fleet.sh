@@ -243,9 +243,15 @@ out="$(FAKE_LAUNCH_JSON='{"id":"sess-uniq-42","title":"t"}' REQUIRE_SESSION_ID="
 has "$out" "worker says hi" "--wait output via captured legacy id"
 has "$(cat "$LOG")" "AD_SHOW sess-uniq-42" "--wait must poll by captured legacy id"
 has "$(cat "$LOG")" "AD_OUT sess-uniq-42" "--wait must read output by captured legacy id"
-# Failed --wait launch must surface captured stdout JSON error on stderr instead of hiding it
-FAKE_VIX_RC=1 FAKE_LAUNCH_JSON='{"error":"duplicate branch worktree"}' \
-    rejects "failed --wait launch error output" "duplicate branch worktree" wait_run
+# Failed --wait launch must surface captured stdout JSON error on stderr specifically (not stdout)
+: > "$TMP/fail-launch.out"
+: > "$TMP/fail-launch.err"
+if FAKE_VIX_RC=1 FAKE_LAUNCH_JSON='{"error":"duplicate branch worktree"}' \
+    wait_run >"$TMP/fail-launch.out" 2>"$TMP/fail-launch.err"; then
+    fail "failed --wait launch must exit non-zero"
+fi
+has "$(cat "$TMP/fail-launch.err")" "duplicate branch worktree" "failed --wait launch stderr error text"
+lacks "$(cat "$TMP/fail-launch.out")" "duplicate branch worktree" "failed --wait launch must not leak error on stdout"
 printf 'running\nerror\n' > "$TMP/statuses"
 rejects "unexpected status" "error" wait_run
 : > "$TMP/statuses"

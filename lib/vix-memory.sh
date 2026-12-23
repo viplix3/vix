@@ -1358,14 +1358,15 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
-            local mgr_xdg=""
+            local mgr_xdg="" mgr_udir=""
             mgr_xdg="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^XDG_CONFIG_HOME=//p' | head -n 1 || true)"
             local legacy_udir="$HOME/.config/systemd/user"
-            if [ "$udir" != "$legacy_udir" ] && { [ -e "${legacy_udir}/vix-memory-sync.timer" ] || [ -L "${legacy_udir}/vix-memory-sync.timer" ] || [ -e "${legacy_udir}/vix-memory-sync.service" ] || [ -L "${legacy_udir}/vix-memory-sync.service" ]; }; then
+            mgr_udir="${mgr_xdg:-$HOME/.config}/systemd/user"
+            if [ ! "$udir" -ef "$legacy_udir" ] && { [ -e "${legacy_udir}/vix-memory-sync.timer" ] || [ -L "${legacy_udir}/vix-memory-sync.timer" ] || [ -e "${legacy_udir}/vix-memory-sync.service" ] || [ -L "${legacy_udir}/vix-memory-sync.service" ]; }; then
                 systemctl --user disable --now vix-memory-sync.timer vix-memory-sync.service 2>/dev/null || true
                 rm -f "${legacy_udir}/vix-memory-sync.timer" "${legacy_udir}/vix-memory-sync.service"
             fi
-            if [ "${mgr_xdg:-$HOME/.config}" != "$CFG_BASE" ]; then
+            if [ ! "$udir" -ef "$mgr_udir" ]; then
                 systemctl --user link "${udir}/vix-memory-sync.service" "${udir}/vix-memory-sync.timer" || return 1
             fi
             systemctl --user daemon-reload || return 1
