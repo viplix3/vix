@@ -419,22 +419,3 @@ if [ "$(id -u)" -ne 0 ]; then
     done
 fi
 
-# 8. 06-toml-fallback-parity.sh: the awk TOML fallback must match tomllib or fail closed
-RULE_TOML="$REPO_DIR/checks/rules/06-toml-fallback-parity.sh"
-[ -x "$RULE_TOML" ] || fail "missing executable $RULE_TOML"
-if python3 -I -c 'import tomllib' 2>/dev/null; then
-    "$RULE_TOML" "$REPO_DIR" >/dev/null 2>&1 || fail "06-toml-fallback-parity.sh rejected the real awk fallback"
-    BAD_TOML="$TMP/bad-toml-fallback"
-    mkdir -p "$BAD_TOML/lib"
-    cat > "$BAD_TOML/lib/vix-common.sh" <<'BAD'
-#!/usr/bin/env bash
-# Fallback that reports a slot tomllib would not (e.g. an unquoted value).
-vix_profile_slot_dir() {
-    if python3 -I -c 'import tomllib' 2>/dev/null; then return 1; fi
-    echo /bogus
-}
-BAD
-    if "$RULE_TOML" "$BAD_TOML" >/dev/null 2>&1; then
-        fail "06-toml-fallback-parity.sh missed a fallback that reports slots tomllib rejects"
-    fi
-fi

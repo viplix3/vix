@@ -343,6 +343,6 @@ source "${_tg_hook_dir}/../lib/vix-common.sh"
 vix_load_config
 if vix_in_auto_dir "$AUTO_DIR"; then
     resolved_auto="$(vix_resolved_auto_dir "$AUTO_DIR")"
-    echo "Blocked by vix tool-guard: the personal profile must not be used inside ${resolved_auto}. Use ${AUTO_PROFILE} (e.g. claude-work or 'vix <tool> -p ${AUTO_PROFILE}') instead." >&2
+    echo "Blocked by vix tool-guard: the personal profile must not be used inside ${resolved_auto}. Use ${AUTO_PROFILE} (claude-work, or 'vix claude|codex -p ${AUTO_PROFILE}') instead; agy cannot be profile-isolated, so use it there only with the user's --allow-default opt-in." >&2
     exit 2
 fi

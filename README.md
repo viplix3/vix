@@ -55,10 +55,10 @@ VIX_AUTO_PROFILE="<name>"                # default: work
 
 Inside `$VIX_AUTO_PROFILE_DIR` (including symlinks and external linked worktrees of repos inside it):
 - `vix claude` automatically selects `--account $VIX_AUTO_PROFILE` and scrubs inherited `CLAUDE_CONFIG_DIR` / `CLAUDE_SECURESTORAGE_CONFIG_DIR`.
-- `vix codex` automatically selects `--account $VIX_AUTO_PROFILE` when `[profiles.<name>.codex]` is configured in `~/.config/agent-deck/config.toml` (scrubbing inherited `CODEX_HOME`), and **fails closed** otherwise so work code never silently hits a personal default login. Configure a slot with `vix account add <name> codex`.
-- `vix agy`, `vix dispatch agy`, and `vix review --by agy` (including auto-selected `agy` reviews from Claude Code) **always fail closed** there: agy (1.6.x) ignores `ANTIGRAVITY_DATA_DIR`, the only knob an agent-deck profile slot sets, and always uses its default `~/.gemini` login, so it cannot be isolated to a work profile.
+- `vix codex` automatically selects `--account $VIX_AUTO_PROFILE` when `agent-deck accounts --harness codex` lists that slot (scrubbing inherited `CODEX_HOME`), and **fails closed** otherwise so work code never silently hits a personal default login. Configure a slot with `vix account add <name> codex`. If agent-deck cannot read its `config.toml`, every routed tool fails closed.
+- `vix agy`, `vix dispatch agy`, and `vix review --by agy` (including auto-selected `agy` reviews from Claude Code) **always fail closed** there, even with `-p`: agy (1.6.x) ignores `ANTIGRAVITY_DATA_DIR`, the only knob an agent-deck profile slot sets, and always uses its default `~/.gemini` login, so it cannot be isolated to a work profile. With an opt-in it runs as the default login (no work memory, no auto remote control).
 - Opt into the default login (only if it is approved for work code) with `--allow-default` or `VIX_ALLOW_DEFAULT_TOOLS=agy,codex` in `~/.config/vix/config.env`.
-- An explicit `-p <profile>` always wins on `vix <tool>`; outside `$VIX_AUTO_PROFILE_DIR` every tool uses its default login. Non-empty environment variables override `~/.config/vix/config.env` consistently across all `vix` commands and hooks.
+- For `claude` and `codex`, an explicit `-p <profile>` always wins on `vix <tool>`; outside `$VIX_AUTO_PROFILE_DIR` every tool uses its default login. Non-empty environment variables override `~/.config/vix/config.env` consistently across all `vix` commands and hooks.
 
 #### Native remote sessions (Antigravity Web/Mobile & Claude Code app)
 

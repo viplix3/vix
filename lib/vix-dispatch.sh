@@ -107,31 +107,22 @@ if vix_in_auto_dir "$AUTO_DIR"; then
     if [ "$profile" = personal ] && [ "$allow_personal" -eq 0 ]; then
         die "refusing the personal ${tool} profile inside $auto; use -p $AUTO_PROFILE, or --allow-personal to override."
     fi
-    if [ -z "$profile" ]; then
-        if [ "$tool" = claude ]; then
+    if [ "$tool" = agy ] || [ "$tool" = antigravity ]; then
+        # agy ignores ANTIGRAVITY_DATA_DIR and always uses ~/.gemini: no profile (auto or -p) isolates it.
+        vix_require_default_optin agy "$allow_default" \
+            "Error: refusing ${tool} inside $auto: agy ignores agent-deck profile slots (including -p) and always uses its default ~/.gemini login (if that login is approved for work code, pass --allow-default or set VIX_ALLOW_DEFAULT_TOOLS=agy)." || exit 1
+    elif [ -z "$profile" ] && [ "$tool" = claude ]; then
+        profile="$AUTO_PROFILE"
+    elif [ -z "$profile" ]; then
+        slot_rc=0
+        vix_has_account_slot "$AUTO_PROFILE" "$tool" || slot_rc=$?
+        if [ "$slot_rc" -eq 0 ]; then
             profile="$AUTO_PROFILE"
+        elif [ "$slot_rc" -eq 2 ]; then
+            die "cannot read ${tool} account slots via 'agent-deck accounts' (fix ${CFG_BASE}/agent-deck/config.toml)."
         else
-            norm_tool="$tool"
-            [ "$norm_tool" = agy ] && norm_tool="antigravity"
-            slot_rc=0
-            vix_profile_slot_dir "$AUTO_PROFILE" "$norm_tool" >/dev/null || slot_rc=$?
-            # agy ignores ANTIGRAVITY_DATA_DIR (the slot's only knob) and always uses ~/.gemini, so a slot cannot isolate it.
-            if [ "$norm_tool" = antigravity ] && [ "$slot_rc" -eq 0 ]; then slot_rc=1; fi
-            if [ "$slot_rc" -eq 0 ]; then
-                profile="$AUTO_PROFILE"
-            elif [ "$slot_rc" -eq 2 ]; then
-                die "cannot inspect [profiles.${AUTO_PROFILE}.${norm_tool}] in ${CFG_BASE}/agent-deck/config.toml (invalid or unsupported TOML)."
-            elif [ "$allow_default" -eq 0 ]; then
-                allow_rc=0
-                vix_tool_allows_default "$norm_tool" || allow_rc=$?
-                if [ "$allow_rc" -eq 2 ]; then
-                    exit 1
-                elif [ "$allow_rc" -ne 0 ] && [ "$norm_tool" = antigravity ]; then
-                    die "refusing default ${tool} login inside $auto: agy ignores agent-deck profile slots and always uses its default (~/.gemini) login (if that login is approved for work code, pass --allow-default or set VIX_ALLOW_DEFAULT_TOOLS=${tool})."
-                elif [ "$allow_rc" -ne 0 ]; then
-                    die "refusing default ${tool} profile inside $auto: [profiles.${AUTO_PROFILE}.${norm_tool}] is not configured (run 'vix account add ${AUTO_PROFILE} ${tool}', pass -p <profile>, or override with --allow-default / VIX_ALLOW_DEFAULT_TOOLS=${tool})."
-                fi
-            fi
+            vix_require_default_optin "$tool" "$allow_default" \
+                "Error: refusing default ${tool} profile inside $auto: [profiles.${AUTO_PROFILE}.${tool}] is not configured in agent-deck (run 'vix account add ${AUTO_PROFILE} ${tool}', pass -p <profile>, or override with --allow-default / VIX_ALLOW_DEFAULT_TOOLS=${tool})." || exit 1
         fi
     fi
 fi

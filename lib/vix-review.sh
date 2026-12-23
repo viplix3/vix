@@ -87,11 +87,9 @@ case "$by" in
         flags=(--mode plan --output-format json)
         unset ANTIGRAVITY_DATA_DIR ANTIGRAVITY_APP_DATA_DIR
         # agy always uses its default (~/.gemini) login, so a work review needs an explicit opt-in.
-        if [ "$work" -eq 1 ] && [ "$allow_default" -eq 0 ]; then
-            allow_rc=0
-            vix_tool_allows_default agy || allow_rc=$?
-            [ "$allow_rc" -ne 2 ] || exit 1
-            [ "$allow_rc" -eq 0 ] || die "refusing agy for a work repo: agy ignores agent-deck profile slots and always uses its default (~/.gemini) login (if that login is approved for work code, pass --allow-default or set VIX_ALLOW_DEFAULT_TOOLS=agy)"
+        if [ "$work" -eq 1 ]; then
+            vix_require_default_optin agy "$allow_default" \
+                "Error: refusing agy for a work repo: agy ignores agent-deck profile slots and always uses its default ~/.gemini login (if that login is approved for work code, pass --allow-default or set VIX_ALLOW_DEFAULT_TOOLS=agy)" || exit 1
         fi
         ;;
     *) die "--by must be claude or agy (got: $by)" ;;

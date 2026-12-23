@@ -31,6 +31,11 @@ mkdir -p "$STUB_BIN"
 cat > "$STUB_BIN/agent-deck" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "$*" = "accounts --harness codex --json" ]; then
+    [ -z "${FAKE_ACCOUNTS_RC:-}" ] || { echo "Error: load config: parse error" >&2; exit "$FAKE_ACCOUNTS_RC"; }
+    printf '%s\n' "${FAKE_CODEX_ACCOUNTS:-[]}"
+    exit 0
+fi
 if [ -n "${FAKE_SESSIONS:-}" ] && [ "$*" = "list --json" ]; then
     printf '%s\n' "$FAKE_SESSIONS"
     exit "${FAKE_LIST_RC:-0}"
@@ -127,10 +132,11 @@ for d in "$HOME/automatic" "$HOME/vix-corp/repo" "$HOME/personal/proj"; do
 done
 
 # 6c. Every -p/--profile/--account spelling selects the profile for every tool, even inside the auto dir
+#     (agy there also needs --allow-default, since no profile can isolate it)
 cd "$HOME/auto/repo"
 for flag in "-p alt" "--profile alt" "-p=alt" "--profile=alt" "--account alt" "--account=alt"; do
     # shellcheck disable=SC2086
-    out="$("$VIX_BIN" agy $flag -g ml t)"
+    out="$("$VIX_BIN" agy --allow-default $flag -g ml t)"
     assert_line "$out" "ARGS=add --attach . -t t -c antigravity --account alt -g ml " "vix agy $flag"
     # shellcheck disable=SC2086
     out="$("$VIX_BIN" codex $flag -g ml t)"
@@ -742,9 +748,13 @@ assert_line "$got" "ARGS=launch . -t wt-task -c claude --account team --auto-mod
 got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg --allow-default agy-work)"
 assert_line "$got" "ARGS=launch . -t agy-work -c antigravity " \
     "vix agy --allow-default inside AUTO_DIR must not inject team memory or forward --allow-default"
-got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg -p team agy-work)"
-assert_line "$got" "ARGS=launch . -t agy-work -c antigravity --account team --instructions-file ${team_proj_md} " \
-    "explicit vix agy -p team inside AUTO_DIR must inject team memory"
+# agy cannot be profile-isolated, so even an explicit -p needs an opt-in and never gets work memory
+if got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg -p team agy-work 2>&1)"; then
+    fail "explicit vix agy -p team inside AUTO_DIR must fail closed without an opt-in: $got"
+fi
+got="$(cd "$WORK_MEM_REPO" && VIX_AUTO_PROFILE_DIR="$HOME/auto" VIX_AUTO_PROFILE="team" "$VIX_BIN" agy --bg --allow-default -p team agy-work)"
+assert_line "$got" "ARGS=launch . -t agy-work -c antigravity --account team " \
+    "vix agy --allow-default -p team inside AUTO_DIR must not inject team memory"
 
 # Caller VIX_MEMORY_SYNC_PROFILES env var must survive bin/vix sourcing config.env
 printf 'VIX_MEMORY_SYNC_PROFILES="default,team"\n' >> "$XDG_CONFIG_HOME/vix/config.env"
@@ -827,10 +837,15 @@ out="$(cd "$HOME/auto/repo" && "$VIX_BIN" claude -p personal --remote work-perso
 assert_line "$out" "ARGS=add --attach . -t work-personal-explicit-rc -c claude --auto-mode --extra-arg --remote-control --account personal " "explicit --remote with -p personal inside AUTO_DIR is honored"
 out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --allow-default unrouted-work-agy)"
 assert_line "$out" "ARGS=add --attach . -t unrouted-work-agy -c antigravity " "vix agy --allow-default inside AUTO_DIR must not auto-enable remote-control from config"
-out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy -p personal other-prof-work-agy)"
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --allow-default -p personal other-prof-work-agy)"
 assert_line "$out" "ARGS=add --attach . -t other-prof-work-agy -c antigravity --account personal " "vix agy -p personal inside AUTO_DIR must not auto-enable remote-control"
-out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy -p team routed-work-agy)"
-assert_line "$out" "ARGS=add --attach . -t routed-work-agy -c antigravity\\ --remote-control --account team " "routed vix agy -p team inside AUTO_DIR auto-enables remote-control"
+for p_arg in team personal; do
+    if out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy -p "$p_arg" no-optin-agy 2>&1)"; then
+        fail "vix agy -p $p_arg inside AUTO_DIR must fail closed without an opt-in: $out"
+    fi
+done
+out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --allow-default -p team routed-work-agy)"
+assert_line "$out" "ARGS=add --attach . -t routed-work-agy -c antigravity --account team " "vix agy -p team inside AUTO_DIR must not auto-enable remote-control (agy is never isolated)"
 out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --allow-default --remote explicit-work-agy)"
 assert_line "$out" "ARGS=add --attach . -t explicit-work-agy -c antigravity\\ --remote-control " "explicit vix agy --allow-default --remote inside AUTO_DIR is honored"
 
@@ -919,6 +934,7 @@ fi
 # 18d. [profiles.team.codex] auto-routes codex. agy ignores ANTIGRAVITY_DATA_DIR (it always uses ~/.gemini),
 #      so a [profiles.team.antigravity] slot cannot isolate it: vix agy still fails closed without an opt-in.
 "$VIX_BIN" account add team agy codex >/dev/null
+export FAKE_CODEX_ACCOUNTS='[{"name":"team","config_dir":"/x/.codex-team","exists":true}]'
 for t in agy antigravity; do
     if err_out="$(cd "$WORK_MEM_REPO" && "$VIX_BIN" "$t" slot-agy 2>&1)"; then
         fail "vix $t with an agy slot must still fail closed (agy cannot be isolated): $err_out"
@@ -938,9 +954,14 @@ out="$(cd "$TMP/outside-auto-wt" && "$VIX_BIN" codex --bg wt-codex)"
 assert_line "$out" "ARGS=launch . -t wt-codex -c codex --account team --instructions-file ${team_proj_md} " \
     "external worktree of AUTO_DIR repo must auto-route vix codex to --account team and team memory"
 
-# 18e. Malformed config.toml inside AUTO_DIR must fail closed (even with --allow-default)
-printf '[broken\n' > "$AD_CFG"
-if err_out="$(cd "$HOME/auto/repo" && "$VIX_BIN" agy --allow-default broken-toml 2>&1)"; then
-    fail "malformed config.toml inside AUTO_DIR must fail closed: $err_out"
+# agent-deck is the source of truth: a config.toml slot it does not list is not routed
+if err_out="$(cd "$WORK_MEM_REPO" && FAKE_CODEX_ACCOUNTS='[]' "$VIX_BIN" codex unlisted-codex 2>&1)"; then
+    fail "codex slot not listed by agent-deck accounts must fail closed: $err_out"
 fi
-rm -f "$AD_CFG"
+unset FAKE_CODEX_ACCOUNTS
+
+# 18e. agent-deck unable to read config.toml inside AUTO_DIR must fail closed (even with --allow-default)
+if err_out="$(cd "$HOME/auto/repo" && FAKE_ACCOUNTS_RC=1 "$VIX_BIN" codex --allow-default broken-toml 2>&1)"; then
+    fail "unreadable agent-deck config inside AUTO_DIR must fail closed: $err_out"
+fi
+grep -qF "agent-deck accounts" <<<"$err_out" || fail "config error must name agent-deck accounts: $err_out"

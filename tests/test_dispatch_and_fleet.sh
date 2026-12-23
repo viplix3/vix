@@ -61,6 +61,9 @@ cat > "$TMP/bin/agent-deck" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$*" in
+    "accounts --harness codex --json")
+        [ -z "${FAKE_ACCOUNTS_RC:-}" ] || { echo "Error: load config: parse error" >&2; exit "$FAKE_ACCOUNTS_RC"; }
+        printf '%s\n' "${FAKE_CODEX_ACCOUNTS:-[]}" ;;
     "session show --json") [ -n "${FAKE_SELF:-}" ] || exit 2; printf '{"id":"%s"}\n' "$FAKE_SELF" ;;
     "session show "*)
         printf 'AD_SHOW %s\n' "$3" >> "$LOG"
@@ -222,37 +225,36 @@ VIX_ALLOW_DEFAULT_TOOLS=codex "$DISPATCH" codex -w b -t t -m hi >/dev/null
 has "$(cat "$LOG")" "VIX <codex> <--bg>" "VIX_ALLOW_DEFAULT_TOOLS=codex allows dispatch"
 lacks "$(cat "$LOG")" "<-p>" "VIX_ALLOW_DEFAULT_TOOLS must not inject -p"
 : > "$LOG"
-"$DISPATCH" agy -w b -t t -m hi -p personal --allow-personal >/dev/null
-has "$(cat "$LOG")" "<-p> <personal>" "--allow-personal override for agy"
+"$DISPATCH" codex -w b -t t -m hi -p personal --allow-personal >/dev/null
+has "$(cat "$LOG")" "<-p> <personal>" "--allow-personal override for codex"
 
-# When [profiles.work.<tool>] exists in config.toml -> auto-selects -p work
-mkdir -p "$XDG_CONFIG_HOME/agent-deck"
-cat > "$XDG_CONFIG_HOME/agent-deck/config.toml" <<'TOML'
-[profiles.work.antigravity]
-data_dir = "~/.gemini-work"
-
-[profiles.work.codex]
-config_dir = "~/.codex-work"
-TOML
+# When agent-deck lists [profiles.work.codex] -> auto-selects -p work (agent-deck is the parser, not vix)
+export FAKE_CODEX_ACCOUNTS='[{"name":"work","config_dir":"/x/.codex-work","exists":true}]'
 : > "$LOG"
 "$DISPATCH" codex -w b -t t -m hi >/dev/null
-has "$(cat "$LOG")" "<-p> <work>" "configured codex in work dir must auto-select -p work"
-# agy ignores ANTIGRAVITY_DATA_DIR, so an agy slot cannot isolate it: still fail closed without an opt-in
+has "$(cat "$LOG")" "<-p> <work>" "codex slot listed by agent-deck must auto-select -p work"
+# agy ignores ANTIGRAVITY_DATA_DIR, so no profile (auto or explicit -p) isolates it: fail closed without an opt-in
 add_plan_stub
 for t in agy antigravity; do
-    : > "$LOG"
-    rejects "slotted $t in work dir" "--allow-default" "$DISPATCH" "$t" -w b -t t -m hi --step S1
-    [ ! -s "$LOG" ] || fail "slotted $t must not launch or touch plan"
+    for pargs in "" "-p work" "-p personal --allow-personal"; do
+        : > "$LOG"
+        # shellcheck disable=SC2086
+        rejects "$t ${pargs:-(no -p)} in work dir" "--allow-default" "$DISPATCH" "$t" -w b -t t -m hi $pargs --step S1
+        [ ! -s "$LOG" ] || fail "$t ${pargs} must not launch or touch plan"
+    done
 done
+: > "$LOG"
+"$DISPATCH" agy -w b -t t -m hi -p work --allow-default >/dev/null
+has "$(cat "$LOG")" "<--allow-default> <-p> <work>" "agy -p work --allow-default forwards both"
+unset FAKE_CODEX_ACCOUNTS
 : > "$LOG"
 rejects "invalid VIX_ALLOW_DEFAULT_TOOLS in dispatch" "VIX_ALLOW_DEFAULT_TOOLS" env VIX_ALLOW_DEFAULT_TOOLS=bogus "$DISPATCH" agy -w b -t t -m hi --step S1
 [ ! -s "$LOG" ] || fail "invalid VIX_ALLOW_DEFAULT_TOOLS must not launch or touch plan"
-# Malformed config.toml fails closed before touching plan
-printf '[broken\n' > "$XDG_CONFIG_HOME/agent-deck/config.toml"
+# agent-deck unable to read its config fails closed before touching plan (even with --allow-default)
 : > "$LOG"
-rejects "malformed config.toml in dispatch" "config.toml" "$DISPATCH" agy -w b -t t -m hi --allow-default --step S1
-[ ! -s "$LOG" ] || fail "malformed config.toml must not launch or touch plan"
-rm -f "$XDG_CONFIG_HOME/agent-deck/config.toml" "$TMP/lib/vix-plan.sh"
+rejects "agent-deck config error in dispatch" "agent-deck accounts" env FAKE_ACCOUNTS_RC=1 "$DISPATCH" codex -w b -t t -m hi --allow-default --step S1
+[ ! -s "$LOG" ] || fail "agent-deck config error must not launch or touch plan"
+rm -f "$TMP/lib/vix-plan.sh"
 cd "$HOME/oss"
 
 # 6. --dry-run prints the command and launches nothing
