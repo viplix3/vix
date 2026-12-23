@@ -5,31 +5,14 @@
 set -euo pipefail
 umask 077
 
-CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
-STATE_BASE="${XDG_STATE_HOME:-$HOME/.local/state}"
-_ENV_MEM_DIR="${VIX_MEMORY_DIR:-}"
-_ENV_MEM_PEERS="${VIX_MEMORY_PEERS:-}"
-_ENV_MEM_PROFILES="${VIX_MEMORY_SYNC_PROFILES:-}"
-_ENV_HOST_ID="${VIX_HOST_ID:-}"
-_ENV_AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-}"
-_ENV_AUTO_PROF="${VIX_AUTO_PROFILE:-}"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/vix/memory.env" ] && source "${CFG_BASE}/vix/memory.env"
-[ -n "$_ENV_MEM_DIR" ] && VIX_MEMORY_DIR="$_ENV_MEM_DIR"
-[ -n "$_ENV_MEM_PEERS" ] && VIX_MEMORY_PEERS="$_ENV_MEM_PEERS"
-[ -n "$_ENV_MEM_PROFILES" ] && VIX_MEMORY_SYNC_PROFILES="$_ENV_MEM_PROFILES"
-[ -n "$_ENV_HOST_ID" ] && VIX_HOST_ID="$_ENV_HOST_ID"
-[ -n "$_ENV_AUTO_DIR" ] && VIX_AUTO_PROFILE_DIR="$_ENV_AUTO_DIR"
-[ -n "$_ENV_AUTO_PROF" ] && VIX_AUTO_PROFILE="$_ENV_AUTO_PROF"
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./vix-common.sh
+source "${SCRIPT_DIR}/vix-common.sh"
 
+STATE_BASE="${XDG_STATE_HOME:-$HOME/.local/state}"
+vix_load_config 1
 MEM_ROOT="${VIX_MEMORY_DIR:-${STATE_BASE}/vix/memory}"
-AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
-AUTO_PROFILE="${VIX_AUTO_PROFILE:-${AGENT_CTL_WORK_ACCOUNT:-work}}"
-SECRET_PATTERN='BEGIN ([A-Z]+ )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant|proj)-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{16,}|tskey-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}'
+SECRET_PATTERN="$VIX_SECRET_PATTERN"
 
 usage() {
     cat <<'EOF'
@@ -145,22 +128,10 @@ resolve_profile() {
         printf '%s' "$explicit"
         return 0
     fi
-    local resolved_pwd resolved_auto top="" root="" common_dir="" p
-    resolved_pwd="$(pwd -P)"
-    if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
-        root="$(cd -P "$top" && pwd)"
-        common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+    if vix_in_auto_dir "$AUTO_DIR"; then
+        printf '%s' "$AUTO_PROFILE"
+        return 0
     fi
-    resolved_auto="${AUTO_DIR%/}"
-    if [ -d "$resolved_auto" ]; then
-        resolved_auto="$(cd -P "$resolved_auto" && pwd)"
-    fi
-    for p in "$resolved_pwd" "$root" "$common_dir"; do
-        [ -n "$p" ] || continue
-        case "$p" in
-            "$resolved_auto"|"$resolved_auto"/*) printf '%s' "$AUTO_PROFILE"; return 0 ;;
-        esac
-    done
     printf 'default'
 }
 
@@ -287,49 +258,7 @@ resolve_feature_slug() {
 with_tier_lock() {
     local tier_dir="$1"
     shift
-    if command -v flock >/dev/null 2>&1; then
-        (flock 9 || exit 1; "$@") 9>"${tier_dir}/.mem.lock"
-        return $?
-    fi
-    local lock_file="${tier_dir}/.mem.lock.pid"
-    local reclaim="${tier_dir}/.mem.reclaim.pid"
-    local my_pid="${BASHPID:-$$}"
-    local attempts=0 holder_pid="" holder_pid2="" rpid="" rpid2="" reclaimed=0
-    while ! (umask 077; set -C; printf '%s\n' "$my_pid" > "$lock_file") 2>/dev/null; do
-        reclaimed=0
-        if [ -f "$lock_file" ]; then
-            if (umask 077; set -C; printf '%s\n' "$my_pid" > "$reclaim") 2>/dev/null; then
-                holder_pid="$(tr -d '[:space:]' 2>/dev/null < "$lock_file" || true)"
-                if [[ "$holder_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$holder_pid" 2>/dev/null; then
-                    holder_pid2="$(tr -d '[:space:]' 2>/dev/null < "$lock_file" || true)"
-                    if [ "$holder_pid2" = "$holder_pid" ] && rm -f "$lock_file" 2>/dev/null; then
-                        reclaimed=1
-                    fi
-                fi
-                rm -f "$reclaim" 2>/dev/null || true
-            elif [ -f "$reclaim" ]; then
-                # shortcut: stale-reclaim cleanup is best-effort check-then-rm (only reachable if a waiter crashes mid-reclaim without flock).
-                rpid="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
-                if [[ "$rpid" =~ ^[0-9]+$ ]] && ! kill -0 "$rpid" 2>/dev/null; then
-                    rpid2="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
-                    [ "$rpid2" = "$rpid" ] && rm -f "$reclaim" 2>/dev/null || true
-                fi
-            fi
-        fi
-        if [ "$reclaimed" -eq 1 ]; then
-            continue
-        fi
-        attempts=$((attempts + 1))
-        if [ "$attempts" -ge 50 ]; then
-            echo "Error: timed out waiting for memory lock ${lock_file} (remove ${lock_file} and ${reclaim} if no vix process is running)" >&2
-            return 1
-        fi
-        sleep 0.1
-    done
-    local rc=0
-    "$@" || rc=$?
-    rm -f "$lock_file" 2>/dev/null || true
-    return "$rc"
+    vix_with_lock "${tier_dir}/.mem" 50 0.1 "$@"
 }
 
 compile_tier_unlocked() {
@@ -381,12 +310,7 @@ rebuild_all() {
 }
 
 find_tailscale() {
-    local ts_bin
-    ts_bin="$(command -v tailscale || true)"
-    if [ -z "$ts_bin" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
-        ts_bin="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-    fi
-    printf '%s' "$ts_bin"
+    vix_find_tailscale
 }
 
 is_ip_literal() {

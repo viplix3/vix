@@ -22,6 +22,9 @@ USAGE
 die() { echo "Error: $*" >&2; exit 1; }
 
 unset CDPATH
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./vix-common.sh
+source "${SCRIPT_DIR}/vix-common.sh"
 command -v jq >/dev/null 2>&1 || die "jq is required."
 
 default_plan_file() {
@@ -38,75 +41,31 @@ default_plan_file() {
 
 PLAN_FILE="${VIX_PLAN_FILE:-$(default_plan_file)}"
 PLAN_DIR="$(dirname "$PLAN_FILE")"
-TMP_FILE=""
-LOCK_FILE=""
-RECLAIM_FILE=""
-cleanup_plan() {
-    [ -z "$TMP_FILE" ] || rm -f "$TMP_FILE"
-    [ -z "$RECLAIM_FILE" ] || rm -f "$RECLAIM_FILE" 2>/dev/null || true
-    [ -z "$LOCK_FILE" ] || rm -f "$LOCK_FILE" 2>/dev/null || true
-}
-trap cleanup_plan EXIT
-
-lock_plan() {
-    (umask 077 && mkdir -p "$PLAN_DIR")
-    if command -v flock >/dev/null 2>&1; then
-        exec 9>"${PLAN_DIR}/.plan.lock"
-        flock 9
-        return 0
-    fi
-    local lfile="${PLAN_DIR}/.plan.lock.pid"
-    local reclaim="${PLAN_DIR}/.plan.reclaim.pid"
-    local my_pid="${BASHPID:-$$}"
-    local attempts=0 holder="" holder2="" rholder="" rholder2="" reclaimed=0
-    # Use shell builtin noclobber (O_CREAT|O_EXCL) rather than external mkdir, which
-    # avoids the Ubuntu 26.04 uutils mkdir race and writes the holder PID atomically.
-    while ! (umask 077; set -C; printf '%s\n' "$my_pid" > "$lfile") 2>/dev/null; do
-        if [ -f "$lfile" ]; then
-            if (umask 077; set -C; printf '%s\n' "$my_pid" > "$reclaim") 2>/dev/null; then
-                RECLAIM_FILE="$reclaim"
-                reclaimed=0
-                holder="$(tr -d '[:space:]' 2>/dev/null < "$lfile" || true)"
-                if [[ "$holder" =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
-                    holder2="$(tr -d '[:space:]' 2>/dev/null < "$lfile" || true)"
-                    if [ "$holder2" = "$holder" ] && rm -f "$lfile" 2>/dev/null; then
-                        reclaimed=1
-                    fi
-                fi
-                rm -f "$reclaim" 2>/dev/null || true
-                RECLAIM_FILE=""
-                [ "$reclaimed" -eq 0 ] || continue
-            elif [ -f "$reclaim" ]; then
-                # shortcut: stale-reclaim cleanup is best-effort check-then-rm (only reachable if a waiter crashes mid-reclaim without flock).
-                rholder="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
-                if [[ "$rholder" =~ ^[0-9]+$ ]] && ! kill -0 "$rholder" 2>/dev/null; then
-                    rholder2="$(tr -d '[:space:]' 2>/dev/null < "$reclaim" || true)"
-                    [ "$rholder2" = "$rholder" ] && rm -f "$reclaim" 2>/dev/null || true
-                fi
-            fi
-        fi
-        attempts=$((attempts + 1))
-        if [ "$attempts" -ge 100 ]; then
-            die "timed out waiting for plan lock ${lfile} (remove ${lfile} and ${reclaim} if no vix plan process is running)"
-        fi
-        sleep 0.05
-    done
-    LOCK_FILE="$lfile"
-}
 
 # write_plan <jq args...>: atomically replace the plan with jq's output (-e rejects empty output).
 write_plan() {
-    TMP_FILE="$(mktemp "${PLAN_DIR}/.plan.XXXXXX")"
-    chmod 600 "$TMP_FILE"
-    jq -e "$@" > "$TMP_FILE" || die "plan not updated: ${PLAN_FILE}"
-    mv -f "$TMP_FILE" "$PLAN_FILE"
-    TMP_FILE=""
+    local tmp_file
+    tmp_file="$(mktemp "${PLAN_DIR}/.plan.XXXXXX")"
+    chmod 600 "$tmp_file"
+    if ! jq -e "$@" > "$tmp_file"; then
+        rm -f "$tmp_file"
+        die "plan not updated: ${PLAN_FILE}"
+    fi
+    mv -f "$tmp_file" "$PLAN_FILE"
+}
+
+_update_plan_locked() {
+    [ -f "$PLAN_FILE" ] || die "no active vix plan (run: init <goal>)"
+    write_plan "$@" "$PLAN_FILE"
+}
+
+with_plan_lock() {
+    (umask 077 && mkdir -p "$PLAN_DIR")
+    vix_with_lock "${PLAN_DIR}/.plan" 100 0.05 "$@"
 }
 
 update_plan() {
-    lock_plan
-    [ -f "$PLAN_FILE" ] || die "no active vix plan (run: init <goal>)"
-    write_plan "$@" "$PLAN_FILE"
+    with_plan_lock _update_plan_locked "$@"
 }
 
 # parse_step <allowed flags> <args...>: sets TARGET (title or id) and PATCH (JSON of given flags).
@@ -220,9 +179,8 @@ CMD="${1:-}"
 case "$CMD" in
     init)
         [ "$#" -eq 1 ] && [ -n "$1" ] || die "usage: init <goal>"
-        lock_plan
         # shellcheck disable=SC2016
-        write_plan -n --arg goal "$1" '{goal: $goal, created_at: (now | floor), steps: []}'
+        with_plan_lock write_plan -n --arg goal "$1" '{goal: $goal, created_at: (now | floor), steps: []}'
         ;;
     add)
         parse_step "--id --brief --agent --branch --session --status" "$@"
@@ -265,8 +223,7 @@ case "$CMD" in
     watch)   watch_plan "$@" ;;
     clear)
         [ -f "$PLAN_FILE" ] || exit 0
-        lock_plan
-        rm -f "$PLAN_FILE"
+        with_plan_lock rm -f "$PLAN_FILE"
         ;;
     -h|--help|help) usage ;;
     *) usage >&2; exit 1 ;;

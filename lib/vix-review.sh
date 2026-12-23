@@ -2,13 +2,12 @@
 # vix-review: read-only cross-model /vix-verify runner. Exits 0 only on an explicit VERDICT: PASS.
 set -euo pipefail
 
-CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
-
-AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
+unset CDPATH
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./vix-common.sh
+source "${SCRIPT_DIR}/vix-common.sh"
+vix_load_config
+PLAN_BIN="${SCRIPT_DIR}/vix-plan.sh"
 
 usage() {
     cat <<'USAGE'
@@ -25,10 +24,6 @@ USAGE
 }
 
 die() { echo "Error: $*" >&2; exit 1; }
-
-unset CDPATH
-SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PLAN_BIN="${SCRIPT_DIR}/vix-plan.sh"
 
 by="" base="" step="" note="" work=0 dry_run=0
 while [ "$#" -gt 0 ]; do
@@ -60,22 +55,15 @@ if [ -z "$by" ]; then
 fi
 
 here="$(pwd -P)"
-root="$here" git_dir="" common_dir=""
+root="$here" git_dir=""
 if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
     root="$(cd -P "$top" && pwd)"
     git_dir="$(cd -P "$(git rev-parse --git-dir)" && pwd)"
-    common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
 fi
 
-# A worktree outside AUTO_DIR still holds work code when its main repo is inside, so check all paths.
-auto="$AUTO_DIR"
-[ ! -d "$auto" ] || auto="$(cd -P "$auto" && pwd)"
-auto="${auto%/}"
-for path in "$here" "$root" "$common_dir"; do
-    case "$path" in
-        "$auto"|"$auto"/*) [ -z "$path" ] || work=1 ;;
-    esac
-done
+if vix_in_auto_dir "$AUTO_DIR"; then
+    work=1
+fi
 
 case "$by" in
     claude)

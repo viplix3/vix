@@ -4,18 +4,13 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./vix-common.sh
+source "${SCRIPT_DIR}/vix-common.sh"
 VIX="${VIX_BIN:-$SCRIPT_DIR/../bin/vix}"
 PLAN="$SCRIPT_DIR/vix-plan.sh"
 CONTRACT='You are a dispatched worker; do not run /vix or spawn sub-workers. Follow strict TDD (Red -> Green -> Refactor) and return an Empirical Proof Block.'
 
-# Same config files and precedence as bin/vix.
-CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
-AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
-AUTO_PROFILE="${VIX_AUTO_PROFILE:-${AGENT_CTL_WORK_ACCOUNT:-work}}"
+vix_load_config
 
 usage() {
     cat <<'EOF'
@@ -105,21 +100,8 @@ case "$msg" in
 esac
 
 if [ "$tool" = claude ]; then
-    here="$(pwd -P)"
-    root="" common_dir=""
-    if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
-        root="$(cd -P "$top" && pwd)"
-        common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
-    fi
-    auto="${AUTO_DIR%/}"
-    [ -d "$auto" ] && auto="$(cd -P "$auto" && pwd)"
-    in_work=0
-    for path in "$here" "$root" "$common_dir"; do
-        case "$path" in
-            "$auto"|"$auto"/*) [ -z "$path" ] || in_work=1 ;;
-        esac
-    done
-    if [ "$in_work" -eq 1 ]; then
+    if vix_in_auto_dir "$AUTO_DIR"; then
+        auto="$(vix_resolved_auto_dir "$AUTO_DIR")"
         if [ "$profile" = personal ] && [ "$allow_personal" -eq 0 ]; then
             die "refusing the personal Claude profile inside $auto; use -p $AUTO_PROFILE, or --allow-personal to override."
         fi

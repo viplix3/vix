@@ -315,30 +315,20 @@ case "$found" in
     *) exit 0 ;;
 esac
 
-# Same lookup as bin/vix, so both agree on where the work profile applies.
-CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
-AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
-AUTO_DIR="${AUTO_DIR%/}"
-if [ -d "$AUTO_DIR" ]; then
-    AUTO_DIR="$(cd -P "$AUTO_DIR" && pwd)"
-fi
-here="$(pwd -P)"
-root=""
-common_dir=""
-if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
-    root="$(cd -P "$top" && pwd)"
-    common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
-fi
-for path in "$here" "$root" "$common_dir"; do
-    case "$path" in
-        "$AUTO_DIR"|"$AUTO_DIR"/*)
-            [ -n "$path" ] || continue
-            echo "Blocked by vix tool-guard: the personal Claude profile must not be used inside ${AUTO_DIR}. Use claude-work or 'vix claude' instead." >&2
-            exit 2
-            ;;
-    esac
+# Same lookup as bin/vix via lib/vix-common.sh, so all entry points agree.
+_tg_src="${BASH_SOURCE[0]}"
+while [ -L "$_tg_src" ]; do
+    _tg_dir="$(cd -P "$(dirname "$_tg_src")" && pwd)"
+    _tg_tgt="$(readlink "$_tg_src")"
+    case "$_tg_tgt" in /*) _tg_src="$_tg_tgt" ;; *) _tg_src="${_tg_dir}/${_tg_tgt}" ;; esac
 done
+_tg_hook_dir="$(cd -P "$(dirname "$_tg_src")" && pwd)"
+# shellcheck source=../lib/vix-common.sh
+source "${_tg_hook_dir}/../lib/vix-common.sh"
+
+vix_load_config
+if vix_in_auto_dir "$AUTO_DIR"; then
+    resolved_auto="$(vix_resolved_auto_dir "$AUTO_DIR")"
+    echo "Blocked by vix tool-guard: the personal Claude profile must not be used inside ${resolved_auto}. Use claude-work or 'vix claude' instead." >&2
+    exit 2
+fi

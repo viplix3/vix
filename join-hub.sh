@@ -6,6 +6,16 @@
 #   ./join-hub.sh [--hub user@hub.tailnet.ts.net] [--pubkey /path/to/hub.pub] [machine-name]
 set -euo pipefail
 
+_jh_src="${BASH_SOURCE[0]}"
+while [ -L "$_jh_src" ]; do
+    _jh_dir="$(cd -P "$(dirname "$_jh_src")" && pwd)"
+    _jh_tgt="$(readlink "$_jh_src")"
+    case "$_jh_tgt" in /*) _jh_src="$_jh_tgt" ;; *) _jh_src="${_jh_dir}/${_jh_tgt}" ;; esac
+done
+REPO_DIR="$(cd -P "$(dirname "$_jh_src")" && pwd)"
+# shellcheck source=./lib/vix-common.sh
+source "${REPO_DIR}/lib/vix-common.sh"
+
 CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
 VIX_CFG_DIR="${CFG_BASE}/vix"
 HUB_ENV="${VIX_CFG_DIR}/hub.env"
@@ -59,18 +69,13 @@ if [ -n "$HUB_SSH" ] && [ -n "$SAVED_HUB_SSH" ] && [ "$HUB_SSH" != "$SAVED_HUB_S
     GCP_VM_NAME=""
 fi
 
-TS_BIN="$(command -v tailscale || true)"
-if [ -z "$TS_BIN" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
-    TS_BIN="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-fi
+TS_BIN="$(vix_find_tailscale)"
 [ -n "$TS_BIN" ] || { echo "Error: tailscale is required." >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "Error: jq is required." >&2; exit 1; }
 
 if [ -z "$HUB_SSH" ]; then
-    matches="$("$TS_BIN" status --json 2>/dev/null | jq -r '(.Self.UserID // null) as $uid | select($uid != null) | .Peer // {} | to_entries[].value | select((.UserID // null) == $uid and ((.HostName // "") | startswith("agent-deck-hub"))) | (.DNSName // "" | rtrimstr(".")) | select(. != "")' || true)"
-    match_count="$(printf '%s\n' "$matches" | grep -c '[^[:space:]]' || true)"
-    if [ "$match_count" -eq 1 ]; then
-        HUB_SSH="${VIX_HUB_USER:-$USER}@${matches}"
+    if discovered_host="$(vix_discover_hub_host)" && [ -n "$discovered_host" ]; then
+        HUB_SSH="${VIX_HUB_USER:-$USER}@${discovered_host}"
         echo "==> Auto-discovered hub on Tailscale: $HUB_SSH"
     else
         echo "Error: hub address not configured and could not auto-discover a unique same-user 'agent-deck-hub*' peer on Tailscale." >&2

@@ -32,7 +32,7 @@ done
 
 # Run copies so a stub vix-plan.sh can sit beside them.
 mkdir -p "$TMP/lib" "$TMP/bin"
-cp "$REPO_DIR/lib/vix-dispatch.sh" "$REPO_DIR/lib/vix-fleet.sh" "$TMP/lib/"
+cp "$REPO_DIR/lib/vix-common.sh" "$REPO_DIR/lib/vix-dispatch.sh" "$REPO_DIR/lib/vix-fleet.sh" "$TMP/lib/"
 DISPATCH="$TMP/lib/vix-dispatch.sh"
 FLEET="$TMP/lib/vix-fleet.sh"
 

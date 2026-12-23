@@ -3,6 +3,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./vix-common.sh
+source "${SCRIPT_DIR}/vix-common.sh"
 PLAN="$SCRIPT_DIR/vix-plan.sh"
 # Keepalives end the run when a PC drops off mid-command instead of hanging.
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
@@ -31,31 +33,30 @@ EOF
 
 die() { echo "Error: $*" >&2; exit 1; }
 
-# Hub lookup mirrors bin/vix (hub-token), which cannot be sourced.
 resolve_hub() {
-    local cfg="${XDG_CONFIG_HOME:-$HOME/.config}" ts_bin host
+    local host=""
     HUB="$1"
     if [ -z "$HUB" ]; then
-        # shellcheck disable=SC1090,SC1091
-        [ -f "$cfg/agent-ctl/config.env" ] && source "$cfg/agent-ctl/config.env"
-        # shellcheck disable=SC1090,SC1091
-        [ -f "$cfg/vix/config.env" ] && source "$cfg/vix/config.env"
-        if [ -f "$cfg/vix/hub.env" ]; then
+        vix_load_config
+        local _h_hub="${VIX_HUB_SSH+1}" _v_hub="${VIX_HUB_SSH:-}"
+        local _h_leg="${AGENT_CTL_HUB_SSH+1}" _v_leg="${AGENT_CTL_HUB_SSH:-}"
+        local _h_plain="${HUB_SSH+1}" _v_plain="${HUB_SSH:-}"
+        if [ -f "${CFG_BASE}/vix/hub.env" ]; then
             # shellcheck disable=SC1090,SC1091
-            source "$cfg/vix/hub.env"
-        elif [ -f "$cfg/agent-ctl/hub.env" ]; then
+            source "${CFG_BASE}/vix/hub.env"
+        elif [ -f "${CFG_BASE}/agent-ctl/hub.env" ]; then
             # shellcheck disable=SC1090,SC1091
-            source "$cfg/agent-ctl/hub.env"
+            source "${CFG_BASE}/agent-ctl/hub.env"
         fi
+        [ -n "$_h_hub" ] && VIX_HUB_SSH="$_v_hub"
+        [ -n "$_h_leg" ] && AGENT_CTL_HUB_SSH="$_v_leg"
+        [ -n "$_h_plain" ] && HUB_SSH="$_v_plain"
         HUB="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:-}}}"
     fi
     if [ -z "$HUB" ]; then
-        ts_bin="$(command -v tailscale || true)"
-        [ -n "$ts_bin" ] || ts_bin="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-        host="$("$ts_bin" status --json 2>/dev/null | jq -r '(.Self.UserID // null) as $uid | select($uid != null) | .Peer // {} | to_entries[].value | select((.UserID // null) == $uid and ((.HostName // "") | startswith("agent-deck-hub"))) | (.DNSName // "" | rtrimstr(".")) | select(. != "")' || true)"
-        case "$host" in
-            ""|*$'\n'*) die "hub address not configured. Run join-hub.sh or pass --hub <user@host>." ;;
-        esac
+        if ! host="$(vix_discover_hub_host)" || [ -z "$host" ]; then
+            die "hub address not configured. Run join-hub.sh or pass --hub <user@host>."
+        fi
         HUB="${VIX_HUB_USER:-$USER}@${host}"
     fi
     case "$HUB" in -*|*[[:space:]]*) die "invalid hub address: '$HUB'." ;; esac

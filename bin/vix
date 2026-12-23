@@ -3,32 +3,17 @@
 # Claude Code, and Codex over agent-deck. Run `vix --help` for usage.
 set -euo pipefail
 
-CFG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
-_ENV_VIX_MEM_PROFILES="${VIX_MEMORY_SYNC_PROFILES:-}"
-_ENV_VIX_MEM_DIR="${VIX_MEMORY_DIR:-}"
-_ENV_VIX_MEM_PEERS="${VIX_MEMORY_PEERS:-}"
-_ENV_VIX_HOST_ID="${VIX_HOST_ID:-}"
-_HAS_ENV_VIX_RC="${VIX_REMOTE_CONTROL+1}"
-_ENV_VIX_RC="${VIX_REMOTE_CONTROL:-}"
-_HAS_ENV_VIX_AGY_RC="${VIX_AGY_REMOTE_CONTROL+1}"
-_ENV_VIX_AGY_RC="${VIX_AGY_REMOTE_CONTROL:-}"
-_HAS_ENV_VIX_CLAUDE_RC="${VIX_CLAUDE_REMOTE_CONTROL+1}"
-_ENV_VIX_CLAUDE_RC="${VIX_CLAUDE_REMOTE_CONTROL:-}"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/agent-ctl/config.env" ] && source "${CFG_BASE}/agent-ctl/config.env"
-# shellcheck disable=SC1090,SC1091
-[ -f "${CFG_BASE}/vix/config.env" ] && source "${CFG_BASE}/vix/config.env"
-[ -n "$_ENV_VIX_MEM_PROFILES" ] && VIX_MEMORY_SYNC_PROFILES="$_ENV_VIX_MEM_PROFILES"
-[ -n "$_ENV_VIX_MEM_DIR" ] && VIX_MEMORY_DIR="$_ENV_VIX_MEM_DIR"
-[ -n "$_ENV_VIX_MEM_PEERS" ] && VIX_MEMORY_PEERS="$_ENV_VIX_MEM_PEERS"
-[ -n "$_ENV_VIX_HOST_ID" ] && VIX_HOST_ID="$_ENV_VIX_HOST_ID"
-[ -n "$_HAS_ENV_VIX_RC" ] && VIX_REMOTE_CONTROL="$_ENV_VIX_RC"
-[ -n "$_HAS_ENV_VIX_AGY_RC" ] && VIX_AGY_REMOTE_CONTROL="$_ENV_VIX_AGY_RC"
-[ -n "$_HAS_ENV_VIX_CLAUDE_RC" ] && VIX_CLAUDE_REMOTE_CONTROL="$_ENV_VIX_CLAUDE_RC"
+_vix_src="${BASH_SOURCE[0]}"
+while [ -L "$_vix_src" ]; do
+    _vix_dir="$(cd -P "$(dirname "$_vix_src")" && pwd)"
+    _vix_tgt="$(readlink "$_vix_src")"
+    case "$_vix_tgt" in /*) _vix_src="$_vix_tgt" ;; *) _vix_src="${_vix_dir}/${_vix_tgt}" ;; esac
+done
+VIX_SELF_DIR="$(cd -P "$(dirname "$_vix_src")" && pwd)"
+# shellcheck source=../lib/vix-common.sh
+source "${VIX_SELF_DIR}/../lib/vix-common.sh"
 
-# AGENT_CTL_WORK_* are the legacy names from pre-rename agent-ctl/config.env.
-AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
-AUTO_PROFILE="${VIX_AUTO_PROFILE:-${AGENT_CTL_WORK_ACCOUNT:-work}}"
+vix_load_config
 
 usage() {
     cat <<'EOF'
@@ -135,37 +120,15 @@ list_tool_sessions() {
 }
 
 resolve_self_dir() {
-    local src="${BASH_SOURCE[0]}"
-    while [ -L "$src" ]; do
-        local dir target
-        dir="$(cd -P "$(dirname "$src")" && pwd)"
-        target="$(readlink "$src")"
-        case "$target" in
-            /*) src="$target" ;;
-            *)  src="${dir}/${target}" ;;
-        esac
-    done
-    cd -P "$(dirname "$src")" && pwd
+    printf '%s' "$VIX_SELF_DIR"
 }
 
 find_tailscale() {
-    local ts_bin
-    ts_bin="$(command -v tailscale || true)"
-    if [ -z "$ts_bin" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
-        ts_bin="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-    fi
-    printf '%s' "$ts_bin"
+    vix_find_tailscale
 }
 
 discover_hub_host() {
-    local ts_bin
-    ts_bin="$(find_tailscale)"
-    [ -n "$ts_bin" ] && command -v jq >/dev/null 2>&1 || return 1
-    local matches count
-    matches="$("$ts_bin" status --json 2>/dev/null | jq -r '(.Self.UserID // null) as $uid | select($uid != null) | .Peer // {} | to_entries[].value | select((.UserID // null) == $uid and ((.HostName // "") | startswith("agent-deck-hub"))) | (.DNSName // "" | rtrimstr(".")) | select(. != "")' || true)"
-    count="$(printf '%s\n' "$matches" | grep -c '[^[:space:]]' || true)"
-    [ "$count" -eq 1 ] || return 1
-    printf '%s' "$matches"
+    vix_discover_hub_host
 }
 
 # toml_slot_status <file> <name> <tool>:
@@ -897,24 +860,10 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-resolved_pwd="$(pwd -P)"
-resolved_root=""
-resolved_common=""
-if top_dir="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top_dir" ]; then
-    resolved_root="$(cd -P "$top_dir" && pwd)"
-    resolved_common="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
-fi
-resolved_auto="${AUTO_DIR%/}"
-if [ -d "$resolved_auto" ]; then
-    resolved_auto="$(cd -P "$resolved_auto" && pwd)"
-fi
 in_auto_dir=0
-for check_path in "$resolved_pwd" "$resolved_root" "$resolved_common"; do
-    [ -n "$check_path" ] || continue
-    case "$check_path" in
-        "$resolved_auto"|"$resolved_auto"/*) in_auto_dir=1 ;;
-    esac
-done
+if vix_in_auto_dir "$AUTO_DIR"; then
+    in_auto_dir=1
+fi
 
 base_rc="$(parse_bool_env VIX_REMOTE_CONTROL "${VIX_REMOTE_CONTROL:-}")" || exit 1
 cfg_rc=0
