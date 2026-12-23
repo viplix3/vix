@@ -19,7 +19,7 @@ mkdir -p "$HOME/.config/vix"
 # Minimal PATH (only what countdown.sh needs) so real clipboard tools never leak in; stubs are added per test.
 BASE="$TMP/base" STUBS="$TMP/stubs"
 mkdir -p "$BASE" "$STUBS"
-for t in bash cat sleep dirname env timeout; do ln -s "$(command -v "$t")" "$BASE/$t"; done
+for t in bash cat sleep dirname; do ln -s "$(command -v "$t")" "$BASE/$t"; done
 # stub <name> [shell line run before reading stdin]: records args and stdin under $TMP.
 stub() {
     printf '#!%s\nprintf "%%s\\n" "$*" > "%s/%s.args"\n%s\ncat > "%s/%s.in"\n' \
@@ -76,8 +76,10 @@ run_cd; has "$OUT" "countdown: 0s" "config.env delay"
 VIX_VIXIFY_DELAY=1 run_cd; has "$OUT" "countdown: 1s" "env beats config.env"
 VIX_VIXIFY_DELAY=5 run_cd --wait 0; has "$OUT" "countdown: 0s" "--wait beats env"
 rm "$HOME/.config/vix/config.env"
-RC=0; OUT="$(PATH="$STUBS:$BASE" timeout 1 "$CD" < "$TMP/prompt.txt" 2>&1)" || RC=$?
-has "$OUT" "countdown: 20s" "default countdown"
+stub sleep   # record the default instead of waiting 20s (no GNU timeout on macOS)
+run_cd; has "$OUT" "countdown: 20s" "default countdown"
+[ "$(cat "$TMP/sleep.args")" = "20" ] || fail "default must sleep 20, got: $(cat "$TMP/sleep.args")"
+rm -f "$STUBS/sleep"
 
 # 6. Invalid input fails closed with exit 2
 for args in "--wait abc" "--wait -1" "--wait" "--bogus"; do
@@ -99,8 +101,11 @@ fm="$(awk 'NR==1 && /^---$/ {f=1; next} f && /^---$/ {exit} f' "$SKILL")"
 grep -qx 'name: vixify' <<<"$fm" || fail "frontmatter must have name: vixify"
 grep -qx 'disable-model-invocation: true' <<<"$fm" || fail "/vixify must be user-invoked only"
 # Claude Code: pre-approve only the helper, or the permission prompt stalls the countdown (headless -p denies it outright)
-grep -qx 'allowed-tools: Bash(\*/vixify/countdown.sh \*)' <<<"$fm" || fail "frontmatter must pre-approve only countdown.sh"
-for want in "countdown.sh" "<<'VIXIFY_EOF'" "/vix-workflow" "/vix-verify" "fleet-dispatch" "--wait" "countdown: done" "timeout" "tmux-buffer"; do
+# (both forms: with no args the heredoc is not an argument, so 'countdown.sh *' alone does not match)
+grep -qx '  - Bash(\*/vixify/countdown.sh)' <<<"$fm" || fail "frontmatter must pre-approve bare countdown.sh"
+grep -qx '  - Bash(\*/vixify/countdown.sh \*)' <<<"$fm" || fail "frontmatter must pre-approve countdown.sh with args"
+[ "$(grep -c 'Bash(' <<<"$fm")" -eq 2 ] || fail "frontmatter must pre-approve nothing but countdown.sh"
+for want in "countdown.sh" "<<'VIXIFY_EOF'" "/vix-workflow" "/vix-verify" "fleet-dispatch" "--wait" "countdown: done" "timeout" "tmux-buffer" "VIXIFY_EOF_2"; do
     has "$body" "$want" "SKILL.md must mention $want"
 done
 if grep -qE '`/vix`|vix skill' "$SKILL"; then fail "SKILL.md must not refer to a vix skill (vix is the CLI only)"; fi
