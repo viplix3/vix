@@ -39,10 +39,12 @@ codex login
 Add any number of named profiles (no manual TOML editing required):
 
 ```bash
-vix account add <name>                    # adds claude, agy, and codex slots to config.toml
-vix account add <name> claude agy         # or only selected tools
-vix account ls                            # list configured profile slots
+vix account add <name>                    # adds claude and codex slots to config.toml
+vix account add <name> claude             # or only selected tools
+vix account ls                            # list the slots agent-deck reads
 ```
+
+`vix` never parses `config.toml` itself: `vix account ls` and the "slot already exists" check both ask `agent-deck accounts`, and `vix account add` lets agent-deck read the edited copy before saving it. agy has no slots, since it always uses `~/.gemini` (see below).
 
 This writes `[profiles.<name>.<tool>]` entries into `~/.config/agent-deck/config.toml` (`data_dir` for Antigravity, `config_dir` for Claude and Codex) without overwriting existing slots. Select one with `-p <name>` (e.g. `vix claude -p <name>`) and sign in when the session first opens. Note: agy (1.6.x) ignores `data_dir` and always uses `~/.gemini`, so an Antigravity slot does not isolate its login.
 
