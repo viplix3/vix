@@ -31,6 +31,27 @@ mkdir -p "$STUB_BIN"
 cat > "$STUB_BIN/agent-deck" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "${FAKE_ACCOUNTS_TOML:-}" = 1 ] && [ "${1:-}" = accounts ]; then
+    # Emulate 'agent-deck accounts --harness <h> --json': read $XDG_CONFIG_HOME/agent-deck/config.toml.
+    h=claude; [ "${2:-}" = --harness ] && h="$3"
+    exec "$STUB_PY" -I -c '
+import json, os, sys, tomllib
+path = os.path.join(os.environ["XDG_CONFIG_HOME"], "agent-deck", "config.toml")
+try:
+    data = tomllib.load(open(path, "rb"))
+except FileNotFoundError:
+    data = {}
+except Exception as exc:
+    sys.exit(f"Error: load config: config.toml parse error: {exc}")
+rows = []
+for name, slots in (data.get("profiles") or {}).items():
+    slot = slots.get(sys.argv[1]) if isinstance(slots, dict) else None
+    if isinstance(slot, dict) and slot.get("config_dir"):
+        d = os.path.expanduser(slot["config_dir"])
+        rows.append({"name": name, "config_dir": d, "exists": os.path.isdir(d)})
+print(json.dumps(rows, separators=(",", ":")))
+' "$h"
+fi
 if [ "$*" = "accounts --harness codex --json" ]; then
     [ -z "${FAKE_ACCOUNTS_RC:-}" ] || { echo "Error: load config: parse error" >&2; exit "$FAKE_ACCOUNTS_RC"; }
     printf '%s\n' "${FAKE_CODEX_ACCOUNTS:-[]}"
@@ -311,131 +332,109 @@ chmod +x "$STUB_BIN/fake-claude"
 out="$(CLAUDE_BIN="$STUB_BIN/fake-claude" "$REPO_DIR/bin/claude-work")"
 assert_eq "$out" "CFG=$HOME/custom-work-cfg" "bin/claude-work should load CLAUDE_WORK_CONFIG_DIR from config.env"
 
-# 13. vix account add / ls manages [profiles.<name>.<tool>] slots in agent-deck config.toml
+# 13. vix account add / ls manage claude and codex slots; agent-deck is the only TOML reader.
+# The stub emulates 'agent-deck accounts' with tomllib (STUB_PY keeps it working when python3 is hidden).
+STUB_PY="$(command -v python3)"
+export STUB_PY FAKE_ACCOUNTS_TOML=1
 AD_CFG="$XDG_CONFIG_HOME/agent-deck/config.toml"
 rm -rf "$XDG_CONFIG_HOME/agent-deck"
 assert_eq "$("$VIX_BIN" account ls)" "(no profiles configured)" "vix account ls when config missing"
 
-# 13a. Default add writes claude, antigravity, and codex sections with 600 perms
-add_out="$("$VIX_BIN" account add team)"
-grep -qF "agy ignores data_dir" <<<"$add_out" || fail "account add must warn that agy ignores its slot: $add_out"
+# 13a. Default add writes claude and codex slots with 600 perms; agy cannot be profile-isolated
+"$VIX_BIN" account add team >/dev/null
 [ -f "$AD_CFG" ] || fail "vix account add did not create config.toml"
 case "$(ls -l "$AD_CFG")" in -rw-------*) ;; *) fail "new config.toml must be mode 600: $(ls -l "$AD_CFG")" ;; esac
 grep -qxF '[profiles.team.claude]' "$AD_CFG" || fail "missing [profiles.team.claude]"
 grep -qxF 'config_dir = "~/.claude-team"' "$AD_CFG" || fail "missing claude config_dir"
-grep -qxF '[profiles.team.antigravity]' "$AD_CFG" || fail "missing [profiles.team.antigravity]"
-grep -qxF 'data_dir = "~/.gemini-team"' "$AD_CFG" || fail "missing antigravity data_dir"
 grep -qxF '[profiles.team.codex]' "$AD_CFG" || fail "missing [profiles.team.codex]"
 grep -qxF 'config_dir = "~/.codex-team"' "$AD_CFG" || fail "missing codex config_dir"
+if grep -qF antigravity "$AD_CFG"; then fail "vix account add must not write agy slots (agy ignores them)"; fi
+before_toml="$(cat "$AD_CFG")"
+for agy in agy antigravity; do
+    if out="$("$VIX_BIN" account add team2 "$agy" 2>&1)"; then fail "vix account add $agy must fail: $out"; fi
+    grep -qF "cannot be profile-isolated" <<<"$out" || fail "vix account add $agy must explain why: $out"
+done
+assert_eq "$(cat "$AD_CFG")" "$before_toml" "refused agy add must leave config.toml untouched"
 
-# 13b. Idempotency: second run does not duplicate sections or overwrite custom values; tightens 644 -> 600
+# 13b. Idempotency: second run does not duplicate sections; tightens 644 -> 600
 chmod 644 "$AD_CFG"
-before_count="$(grep -c '^\[profiles\.team\.' "$AD_CFG")"
-assert_eq "$before_count" "3" "expected 3 team sections"
-"$VIX_BIN" account add team >/dev/null
-after_count="$(grep -c '^\[profiles\.team\.' "$AD_CFG")"
-assert_eq "$after_count" "3" "second vix account add duplicated sections"
+out="$("$VIX_BIN" account add team)"
+grep -qF "exists: [profiles.team.codex]" <<<"$out" || fail "second add must report existing slots: $out"
+assert_eq "$(grep -c '^\[profiles\.team\.' "$AD_CFG")" "2" "second vix account add duplicated sections"
 case "$(ls -l "$AD_CFG")" in -rw-------*) ;; *) fail "updated config.toml must be mode 600: $(ls -l "$AD_CFG")" ;; esac
 
 # 13c. Subset of tools + custom --dir + preserves existing content
 printf '\n[web]\nphone_view = true\n' >> "$AD_CFG"
-"$VIX_BIN" account add client claude agy >/dev/null
+"$VIX_BIN" account add client claude >/dev/null
 grep -qxF '[profiles.client.claude]' "$AD_CFG" || fail "missing [profiles.client.claude]"
-grep -qxF '[profiles.client.antigravity]' "$AD_CFG" || fail "missing [profiles.client.antigravity]"
-if grep -qxF '[profiles.client.codex]' "$AD_CFG"; then
-    fail "vix account add client claude agy should not add codex"
-fi
+if grep -qxF '[profiles.client.codex]' "$AD_CFG"; then fail "vix account add client claude should not add codex"; fi
 grep -qxF 'phone_view = true' "$AD_CFG" || fail "vix account add clobbered existing config.toml content"
-
 # shellcheck disable=SC2088
-"$VIX_BIN" account add custom claude --dir '~/.claude-custom' >/dev/null
-grep -qxF '[profiles.custom.claude]' "$AD_CFG" || fail "missing [profiles.custom.claude]"
-grep -qxF 'config_dir = "~/.claude-custom"' "$AD_CFG" || fail "missing custom claude config_dir"
+"$VIX_BIN" account add custom codex --dir '~/.codex-custom' >/dev/null
+grep -qxF '[profiles.custom.codex]' "$AD_CFG" || fail "missing [profiles.custom.codex]"
+grep -qxF 'config_dir = "~/.codex-custom"' "$AD_CFG" || fail "missing custom codex config_dir"
 
-# 13d. vix account ls lists profiles and tools including antigravity and single-quoted TOML syntax (both tomllib & awk fallback)
-printf "\n[profiles.'sq'.claude]\nconfig_dir = '~/.claude-sq'\n" >> "$AD_CFG"
-NO_PY_BIN="$TMP/no-py-bin"
-mkdir -p "$NO_PY_BIN"
-cat > "$NO_PY_BIN/python3" <<'EOF'
-#!/usr/bin/env bash
-exit 1
-EOF
-chmod +x "$NO_PY_BIN/python3"
-for ls_path in "$PATH" "$NO_PY_BIN:$PATH"; do
-    out="$(PATH="$ls_path" "$VIX_BIN" account ls)"
-    grep -q 'team' <<<"$out" || fail "vix account ls missing team: $out"
-    grep -q 'antigravity' <<<"$out" || fail "vix account ls missing antigravity: $out"
-    grep -q 'custom' <<<"$out" || fail "vix account ls missing custom: $out"
-    grep -q 'sq' <<<"$out" || fail "vix account ls missing single-quoted profile: $out"
-    if grep -q "'~/.claude-sq'" <<<"$out"; then
-        fail "vix account ls must strip surrounding single quotes from value: $out"
-    fi
-done
+# 13d. vix account ls renders agent-deck's slots (claude and codex) and fails closed when it cannot read them
+out="$("$VIX_BIN" account ls)"
+grep -qE '^PROFILE +TOOL +DIR$' <<<"$out" || fail "vix account ls header: $out"
+grep -qE "^team +claude +${HOME}/\.claude-team$" <<<"$out" || fail "vix account ls missing team claude: $out"
+grep -qE "^team +codex +${HOME}/\.codex-team$" <<<"$out" || fail "vix account ls missing team codex: $out"
+grep -qE "^custom +codex +${HOME}/\.codex-custom$" <<<"$out" || fail "vix account ls missing custom codex: $out"
+cp "$AD_CFG" "$TMP/ad-good.toml"
+printf '[broken\n' > "$AD_CFG"
+if out="$("$VIX_BIN" account ls 2>&1)"; then fail "vix account ls must fail when agent-deck cannot read config: $out"; fi
+grep -qF "agent-deck accounts" <<<"$out" || fail "vix account ls error must name agent-deck accounts: $out"
 
-# 13d2. Alternate TOML header/key forms must work WITHOUT python3 tomllib too
-
+# 13e0. Any TOML form agent-deck reads as an existing slot is reported, never duplicated
 for alt in \
     $'[profiles.alt1."claude"]\nconfig_dir = "~/.a1"\n' \
-    $'[profiles.\x27alt2\x27.claude]\nconfig_dir = "~/.a2"\n' \
+    $'[profiles.\x27alt2\x27.claude]\nconfig_dir = \x27~/.a2\x27\n' \
     $'[ profiles.alt3.claude ]\nconfig_dir = "~/.a3"\n' \
     $'[profiles.alt4]\nclaude = { config_dir = "~/.a4" }\n' \
-    $'[profiles.alt5]\nclaude.config_dir = "~/.a5"\n'; do
+    $'[profiles.alt5]\nclaude.config_dir = "~/.a5"\n' \
+    $'[profiles]\nalt6 = { claude = { config_dir = "~/.a6" } }\n' \
+    $'profiles.alt7.claude.config_dir = "~/.a7"\n' \
+    $'profiles = { alt8 = { claude = { config_dir = "~/.a8" } } }\n' \
+    $'[profiles."\\u0061lt9".claude]\nconfig_dir = "~/.a9"\n'; do
     printf '%s' "$alt" > "$AD_CFG"
-    pname="$(printf '%s' "$alt" | sed -nE "s/.*(alt[0-9]).*/\1/p" | head -1)"
+    pname="$(printf '%s' "$alt" | sed -nE 's/.*(alt[0-9]).*/\1/p' | head -1)"
+    case "$alt" in *u0061lt9*) pname=alt9 ;; esac   # escaped key: \u0061 decodes to 'a'
     before_toml="$(cat "$AD_CFG")"
-    out="$(PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add "$pname" claude)" || fail "should succeed with exists for $pname without tomllib"
+    out="$("$VIX_BIN" account add "$pname" claude)" || fail "existing slot must not fail for $pname: $out"
     grep -qF "exists: [profiles.${pname}.claude]" <<<"$out" || fail "missing exists notice for $pname: $out"
     assert_eq "$(cat "$AD_CFG")" "$before_toml" "must leave file unchanged for $pname"
 done
 
-# Conflict forms that cannot safely have [profiles.<name>.claude] appended must exit non-zero & preserve file (even without tomllib)
+# 13e1. Forms where an appended table would not parse are refused, leaving the file untouched
 for conflict in \
-    $'[profiles]\nc1 = { claude = { config_dir = "~/.c1" } }\n' \
-    $'[profiles]\nc2 = { codex = { config_dir = "~/.c2" } }\n' \
-    $'profiles.c3.claude.config_dir = "~/.c3"\n' \
-    $'profiles = { c4 = { claude = { config_dir = "~/.c4" } } }\n'; do
+    $'[profiles]\nc1 = { codex = { config_dir = "~/.c1" } }\n' \
+    $'[profiles.c2.claude]\nmodel = "x"\n' \
+    $'[broken c3\n'; do
     printf '%s' "$conflict" > "$AD_CFG"
-    cname="$(printf '%s' "$conflict" | sed -nE "s/.*(c[0-9]).*/\1/p" | head -1)"
+    cname="$(printf '%s' "$conflict" | sed -nE 's/.*(c[0-9]).*/\1/p' | head -1)"
     before_toml="$(cat "$AD_CFG")"
-    if out="$(PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add "$cname" claude 2>&1)"; then
-        fail "vix account add must refuse conflicting TOML form for $cname: $out"
+    if out="$("$VIX_BIN" account add "$cname" claude 2>&1)"; then
+        fail "vix account add must refuse a form it cannot extend ($cname): $out"
     fi
-    if grep -qF "added:" <<<"$out"; then
-        fail "refused write must not print added: $out"
-    fi
-    assert_eq "$(cat "$AD_CFG")" "$before_toml" "conflicting write must leave file untouched for $cname"
+    if grep -qF "added:" <<<"$out"; then fail "refused write must not print added: $out"; fi
+    assert_eq "$(cat "$AD_CFG")" "$before_toml" "refused write must leave file untouched: $conflict"
 done
 
-# Already-invalid TOML must be refused when python3 tomllib is present, leaving original intact and printing no 'added:'
-if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
-    printf '[broken\n' > "$AD_CFG"
-    if out="$("$VIX_BIN" account add invtest claude 2>&1)"; then
-        fail "vix account add must refuse already-invalid TOML: $out"
-    fi
-    if grep -qF "added:" <<<"$out"; then
-        fail "refused invalid TOML must not print added: $out"
-    fi
-    assert_eq "$(cat "$AD_CFG")" "[broken" "invalid TOML refusal must leave original untouched"
-fi
-
-# Escaped quoted key & multiline string handling: tomllib decodes accurately; awk fallback refuses safely
-printf '[profiles."\\u0064emo".claude]\nconfig_dir = "~/.claude-demo"\n' > "$AD_CFG"
-before_toml="$(cat "$AD_CFG")"
-if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
-    out="$("$VIX_BIN" account add demo claude)" || fail "tomllib should recognize escaped key as existing"
-    grep -qF "exists: [profiles.demo.claude]" <<<"$out" || fail "expected exists for escaped key: $out"
-    assert_eq "$(cat "$AD_CFG")" "$before_toml" "escaped key must leave file unchanged"
-fi
-if PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add demo claude >/dev/null 2>&1; then
-    fail "awk fallback must refuse escaped quoted key rather than writing duplicate TOML"
-fi
-assert_eq "$(cat "$AD_CFG")" "$before_toml" "awk fallback refusal must leave escaped key file untouched"
-
+# 13e2. A multiline string that merely looks like a table header does not block adding the real slot
 printf 'note = """\n[profiles.ml.claude]\n"""\n' > "$AD_CFG"
-if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
-    "$VIX_BIN" account add ml claude >/dev/null || fail "tomllib should add ml despite multiline string"
-    grep -qxF '[profiles.ml.claude]' "$AD_CFG" || fail "missing [profiles.ml.claude] after multiline string"
-fi
+"$VIX_BIN" account add ml claude >/dev/null || fail "multiline string must not block add"
+grep -qxF '[profiles.ml.claude]' "$AD_CFG" || fail "missing [profiles.ml.claude] after multiline string"
+
+# 13e3. No python3 needed: agent-deck alone reads and validates
+NO_PY_BIN="$TMP/no-py-bin"
+mkdir -p "$NO_PY_BIN"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$NO_PY_BIN/python3"
+chmod +x "$NO_PY_BIN/python3"
+cp "$TMP/ad-good.toml" "$AD_CFG"
+PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add nopy claude >/dev/null || fail "vix account add must work without python3"
+grep -qxF '[profiles.nopy.claude]' "$AD_CFG" || fail "missing [profiles.nopy.claude] without python3"
+out="$(PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account ls)" || fail "vix account ls must work without python3"
+grep -qE '^nopy +claude ' <<<"$out" || fail "vix account ls without python3: $out"
 
 # Concurrent vix account add calls must both persist without lost updates
 rm -f "$AD_CFG"
@@ -497,6 +496,8 @@ printf '[ui]\nshow_only_installed_tools = true' > "$AD_CFG"
 "$VIX_BIN" account add notrail claude >/dev/null
 grep -qxF 'show_only_installed_tools = true' "$AD_CFG" || fail "corrupted line lacking trailing newline"
 grep -qxF '[profiles.notrail.claude]' "$AD_CFG" || fail "missing [profiles.notrail.claude] after no-newline EOF"
+
+unset FAKE_ACCOUNTS_TOML
 
 # 14. Deterministic workflow subcommand routing (plan, review, dispatch, fleet, update)
 out="$("$VIX_BIN" plan --help)"
@@ -934,7 +935,9 @@ fi
 
 # 18d. [profiles.team.codex] auto-routes codex. agy ignores ANTIGRAVITY_DATA_DIR (it always uses ~/.gemini),
 #      so a [profiles.team.antigravity] slot cannot isolate it: vix agy still fails closed without an opt-in.
-"$VIX_BIN" account add team agy codex >/dev/null
+# (hand-written agy slot: vix account add no longer writes them)
+grep -qxF '[profiles.team.antigravity]' "$AD_CFG" || printf '\n[profiles.team.antigravity]\ndata_dir = "~/.gemini-team"\n' >> "$AD_CFG"
+FAKE_ACCOUNTS_TOML=1 "$VIX_BIN" account add team codex >/dev/null
 export FAKE_CODEX_ACCOUNTS='[{"name":"team","config_dir":"/x/.codex-team","exists":true}]'
 for t in agy antigravity; do
     if err_out="$(cd "$WORK_MEM_REPO" && "$VIX_BIN" "$t" slot-agy 2>&1)"; then
