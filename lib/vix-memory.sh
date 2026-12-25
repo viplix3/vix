@@ -25,6 +25,8 @@ Usage:
   vix memory host-id                                        Print persistent per-machine host ID
   vix memory peers                                          List online same-user Tailscale PCs
   vix memory sync [--peer <user@host> ...] [--dry-run]      P2P rsync across Tailscale PCs
+  vix memory check [--peer <user@host> ...]                 Check each peer is reachable over SSH; print fixes
+  vix memory status                                         Show the last sync result per peer
   vix memory rebuild                                        Recompile PROJECT.md / FEATURE.md
   vix memory enable-sync | disable-sync                     Install/remove 5m P2P sync timer
 
@@ -33,6 +35,7 @@ Settings (~/.config/vix/memory.env, mode 600):
                             only; list additional profiles like 'default,work' on every work PC)
   VIX_MEMORY_DIR            Override memory root (default: ~/.local/state/vix/memory)
   VIX_MEMORY_PEERS          Explicit space/comma-separated peer list (default: Tailscale auto)
+                            Auto-discovered peers use ~/.ssh/config (e.g. 'Host jetson*' + 'User robot')
   VIX_HOST_ID               Explicit per-machine host ID (default: persisted in ~/.config/vix/host-id)
 EOF
 }
@@ -716,13 +719,86 @@ cmd_show() {
     done
 }
 
+SYNC_STATUS_DIR="${STATE_BASE}/vix/memory-sync-status"
+
+# record_peer_status <peer> <result>: keep the last sync result per peer (0700 dir, 0600 files).
+record_peer_status() {
+    local tmp
+    mkdir -p "$SYNC_STATUS_DIR" && chmod 700 "$SYNC_STATUS_DIR" || return 0
+    tmp="$(mktemp "${SYNC_STATUS_DIR}/.tmp.XXXXXX")" || return 0
+    if printf '%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" > "$tmp" && chmod 600 "$tmp"; then
+        mv -f "$tmp" "${SYNC_STATUS_DIR}/$1" || rm -f "$tmp"
+    else
+        rm -f "$tmp"
+    fi
+}
+
+cmd_status() {
+    local f ts res found=0
+    for f in "$SYNC_STATUS_DIR"/*; do
+        [ -f "$f" ] || continue
+        IFS=$'\t' read -r ts res < "$f" || continue
+        printf '%-40s %s  %s\n' "$(basename "$f")" "$ts" "$res"
+        found=1
+    done
+    [ "$found" -eq 1 ] || echo "No sync results yet (run 'vix memory sync' or 'vix memory enable-sync')."
+}
+
+# report_ssh_failure <peer> <ssh exit code> <stderr file>: say why SSH failed and how to fix it.
+# Sets PEER_CLASS. Never suggests weakening host key checks.
+report_ssh_failure() {
+    local peer="$1" rc="$2" err host user last
+    err="$(cat "$3" 2>/dev/null || true)"
+    host="${peer##*@}"
+    last="$(printf '%s\n' "$err" | awk 'NF { l = $0 } END { print l }')"
+    if [ "$rc" -ne 255 ]; then
+        PEER_CLASS="remote-error"
+        echo "warn: peer ${peer}: SSH works, but preparing its vix memory dir failed (exit ${rc}): ${last:-no output}" >&2
+        return 0
+    fi
+    case "$err" in
+        *"REMOTE HOST IDENTIFICATION HAS CHANGED"*)
+            PEER_CLASS="host-key-changed"
+            echo "warn: peer ${peer}: its SSH host key CHANGED since this PC last connected. The PC may have been reinstalled, or someone may be intercepting the connection; vix will not fix this for you." >&2
+            echo "  fix: on ${host} itself run 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'. Only if it matches the fingerprint ssh shows, run 'ssh-keygen -R ${host}', then 'ssh ${peer}' once." >&2
+            ;;
+        *"host key is known"*|*"Host key verification failed"*)
+            PEER_CLASS="host-key-unknown"
+            echo "warn: peer ${peer}: this PC does not trust its SSH host key yet." >&2
+            echo "  fix: run 'ssh ${peer}' once in a terminal and answer yes only if the fingerprint matches 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub' run on ${host}." >&2
+            ;;
+        *"Permission denied"*)
+            PEER_CLASS="auth-denied"
+            user="$(ssh -G "$peer" 2>/dev/null | awk '$1 == "user" { print $2; exit }' || true)"
+            echo "warn: peer ${peer} refused this PC's SSH key (logging in as ${user:-unknown})." >&2
+            echo "  fix: to authorize this PC, run 'ssh-copy-id ${peer}' (asks for that account's password once)." >&2
+            echo "  fix: wrong username? Add 'Host ${host}' and 'User <name>' to ~/.ssh/config, or use --peer <name>@${host}. Use an account only you use: your memory notes are stored in its home." >&2
+            ;;
+        *"Could not resolve hostname"*)
+            PEER_CLASS="dns"
+            echo "warn: peer ${peer}: the name does not resolve." >&2
+            echo "  fix: check that 'tailscale status' lists ${host} and that MagicDNS is on." >&2
+            ;;
+        *"timed out"*|*"Connection refused"*|*"No route to host"*|*"Network is unreachable"*)
+            PEER_CLASS="unreachable"
+            echo "warn: peer ${peer} did not answer on SSH (${last})." >&2
+            echo "  fix: check it is awake and online ('tailscale ping ${host}') and that its SSH server is running." >&2
+            ;;
+        *)
+            PEER_CLASS="ssh-error"
+            echo "warn: peer ${peer}: SSH failed: ${last:-no output}" >&2
+            ;;
+    esac
+}
+
 cmd_sync() {
-    local dry_run=0
+    local dry_run=0 check_only=0
     local peers=()
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --peer) peers+=("${2:?--peer requires user@host or host}"); shift ;;
             --dry-run) dry_run=1 ;;
+            --check) check_only=1 ;;
             -h|--help) usage; return 0 ;;
             *) echo "Unknown option: $1" >&2; return 1 ;;
         esac
@@ -741,11 +817,11 @@ cmd_sync() {
         fi
     fi
     if [ "${#peers[@]}" -eq 0 ]; then
-        local discovered p ssh_user
-        ssh_user="${USER:-$(id -un)}"
+        # Bare hosts, so ~/.ssh/config can set a different User per peer (default: the local user).
+        local discovered p
         discovered="$(discover_peers)" || return 1
         while IFS= read -r p; do
-            [ -n "$p" ] && peers+=("${ssh_user}@${p}")
+            [ -n "$p" ] && peers+=("$p")
         done <<< "$discovered"
     fi
 
@@ -816,8 +892,9 @@ cmd_sync() {
         fi
         # Resolve remote absolute memory path AND peer's effective VIX_MEMORY_SYNC_PROFILES over SSH.
         # Invokes 'sh -s' with script on stdin so remote fish/csh login shells never parse POSIX syntax.
-        local probe_out remote_mem remote_profs_raw
-        if ! probe_out="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" 'sh -s' 2>/dev/null <<'EOF'
+        [ "$check_only" -eq 1 ] || record_peer_status "$peer" "failed (run 'vix memory sync' to see why)"
+        local probe_out remote_mem remote_profs_raw probe_rc=0 probe_err="${SYNC_TMP}/probe-${peer_idx}.err"
+        probe_out="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" 'sh -s' 2>"$probe_err" <<'EOF'
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
 [ -f "$cfg/agent-ctl/config.env" ] && . "$cfg/agent-ctl/config.env"
 [ -f "$cfg/vix/config.env" ] && . "$cfg/vix/config.env"
@@ -825,8 +902,11 @@ cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
 d="${VIX_MEMORY_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/vix/memory}"
 mkdir -p "$d" && chmod 700 "$d" && p="$(cd -P "$d" && pwd)" && printf '%s\t%s\n' "$p" "${VIX_MEMORY_SYNC_PROFILES:-default}"
 EOF
-        )"; then
-            echo "warn: could not reach peer ${peer}; skipping" >&2
+        )" || probe_rc=$?
+        if [ "$probe_rc" -ne 0 ]; then
+            PEER_CLASS=""
+            report_ssh_failure "$peer" "$probe_rc" "$probe_err"
+            [ "$check_only" -eq 1 ] || record_peer_status "$peer" "$PEER_CLASS"
             failed=$((failed + 1))
             continue
         fi
@@ -867,6 +947,12 @@ EOF
         done
         if [ "${#shared_filters[@]}" -eq 0 ]; then
             echo "No shared sync profiles with ${peer}; skipping."
+            [ "$check_only" -eq 1 ] || record_peer_status "$peer" "skipped: no shared sync profiles"
+            continue
+        fi
+        if [ "$check_only" -eq 1 ]; then
+            echo "ready: ${peer}"
+            synced=$((synced + 1))
             continue
         fi
 
@@ -960,8 +1046,10 @@ d="$(mktemp -d "${remote_mem}/.vix-push-stage.XXXXXX")"
 chmod 700 "$d"
 printf '%s\n' "$d"
 EOF
-        } | ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" 'sh -s' 2>/dev/null)"; then
+        } | ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" 'sh -s' 2>"${SYNC_TMP}/stage-${peer_idx}.err")"; then
             echo "warn: failed to create remote push staging dir on ${peer}" >&2
+            PEER_CLASS=""
+            report_ssh_failure "$peer" 1 "${SYNC_TMP}/stage-${peer_idx}.err"
             failed=$((failed + 1))
             continue
         fi
@@ -1178,9 +1266,15 @@ EOF
             continue
         fi
         echo "Synced memory with ${peer}"
+        record_peer_status "$peer" "ok"
         synced=$((synced + 1))
     done
 
+    if [ "$check_only" -eq 1 ]; then
+        [ "$failed" -eq 0 ] && return 0
+        echo "${failed} peer(s) not ready; fix the issues above, then run 'vix memory check' again." >&2
+        return 1
+    fi
     if [ "$dry_run" -eq 0 ]; then
         rebuild_all
         echo "P2P memory sync complete: ${synced} peer(s) synced, ${failed} skipped/failed."
@@ -1315,6 +1409,10 @@ EOF
             echo "Error: neither systemd user daemon nor crontab available." >&2
             return 1
         fi
+        echo "Checking peers..."
+        if ! cmd_sync --check; then
+            echo "warn: some peers are not ready; the timer keeps retrying them. Run 'vix memory status' to see the last result per peer." >&2
+        fi
     else
         if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
             local udir="${CFG_BASE}/systemd/user"
@@ -1352,6 +1450,8 @@ case "$sub" in
     show)         shift; cmd_show "$@" ;;
     peers)        discover_peers ;;
     sync)         shift; cmd_sync "$@" ;;
+    check)        shift; cmd_sync --check "$@" ;;
+    status)       cmd_status ;;
     rebuild)      rebuild_all ;;
     enable-sync)  cmd_timer enable ;;
     disable-sync) cmd_timer disable ;;

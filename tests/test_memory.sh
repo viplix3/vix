@@ -760,6 +760,12 @@ if grep -qF "FEATURE.md" <<<"$main_override"; then
 fi
 
 # 10. enable-sync / disable-sync: refuses unpersisted env-only sync settings; isolated stubs never touch real crontab; embeds XDG paths
+# enable-sync now probes peers: shadow any real tailscale so these tests never reach a real tailnet.
+NOPEER_BIN="$TMP/nopeer-bin"
+mkdir -p "$NOPEER_BIN"
+printf '#!/usr/bin/env bash\necho %s\n' "'{\"Self\":{\"UserID\":42},\"Peer\":{}}'" > "$NOPEER_BIN/tailscale"
+chmod +x "$NOPEER_BIN/tailscale"
+export PATH="$NOPEER_BIN:$PATH"
 SYSD_BIN="$TMP/sysd-bin"
 mkdir -p "$SYSD_BIN"
 cat > "$SYSD_BIN/systemctl" <<'EOF'
@@ -998,3 +1004,96 @@ grep -qF "$legacy_norem_dir/PROJECT.md" "$upg_err" || fail "no-remote upgrade fa
 norem_show="$(cd "$UPG_NOREM" && "$MEM_BIN" show 2>/dev/null)"
 grep -qF "legacy no-remote project note" <<<"$norem_show" || fail "no-remote show missed legacy project note"
 grep -qF "legacy no-remote feature note" <<<"$norem_show" || fail "no-remote show missed legacy feature note"
+
+# 12. SSH failures are explained with a fix, one bad peer never blocks the others, results are kept per peer.
+SSHFAIL_BIN="$TMP/sshfail-bin"
+mkdir -p "$SSHFAIL_BIN"
+cat > "$SSHFAIL_BIN/ssh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+target=""
+i=1
+while [ "$i" -le "$#" ]; do
+    a="${!i}"
+    case "$a" in
+        -o|-p|-i|-l|-F) i=$((i + 2)); continue ;;
+        -*) ;;
+        *) target="$a"; break ;;
+    esac
+    i=$((i + 1))
+done
+host="${target##*@}"
+if [ "${1:-}" = "-G" ]; then
+    host="${2##*@}"
+    echo "hostname $host"
+    case "$2" in *@*) echo "user ${2%%@*}" ;; denied*|mac-c*) echo "user robot" ;; *) echo "user localuser" ;; esac
+    exit 0
+fi
+echo "$*" >> "$TMP/sshfail.log"
+case "$host" in
+    hk-unknown*) printf 'No ED25519 host key is known for %s and you have requested strict checking.\nHost key verification failed.\n' "$host" >&2; exit 255 ;;
+    hk-changed*) printf '@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@\nHost key verification failed.\n' >&2; exit 255 ;;
+    denied*|mac-c*) printf 'robot@%s: Permission denied (publickey).\n' "$host" >&2; exit 255 ;;
+    down*)       printf 'ssh: connect to host %s port 22: Connection timed out\n' "$host" >&2; exit 255 ;;
+    nodns*)      printf 'ssh: Could not resolve hostname %s: Name or service not known\n' "$host" >&2; exit 255 ;;
+    odd*)        printf 'kex_exchange_identification: something weird\n' >&2; exit 255 ;;
+    rfail*)      printf 'mkdir: cannot create directory: Permission denied\n' >&2; exit 1 ;;
+esac
+exec "$STUB_DIR/ssh" "$@"
+EOF
+chmod +x "$SSHFAIL_BIN/ssh"
+s12_out="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
+    "$MEM_BIN" sync --peer "hk-unknown.tailnet.ts.net" --peer "hk-changed.tailnet.ts.net" --peer "denied.tailnet.ts.net" \
+    --peer "down.tailnet.ts.net" --peer "nodns.tailnet.ts.net" --peer "odd.tailnet.ts.net" --peer "rfail.tailnet.ts.net" \
+    --peer "user@pc-b.tailnet.ts.net" 2>&1)" || fail "sync must succeed when at least one peer synced: $s12_out"
+s12_has() { grep -qF -- "$1" <<<"$s12_out" || fail "sync output missing '$1': $s12_out"; }
+s12_has "Synced memory with user@pc-b.tailnet.ts.net"
+s12_has "hk-unknown.tailnet.ts.net: this PC does not trust its SSH host key yet"
+s12_has "run 'ssh hk-unknown.tailnet.ts.net' once in a terminal"
+s12_has "hk-changed.tailnet.ts.net: its SSH host key CHANGED"
+s12_has "ssh-keygen -R hk-changed.tailnet.ts.net"
+s12_has "denied.tailnet.ts.net refused this PC's SSH key (logging in as robot)"
+s12_has "ssh-copy-id denied.tailnet.ts.net"
+s12_has "down.tailnet.ts.net did not answer on SSH"
+s12_has "tailscale ping down.tailnet.ts.net"
+s12_has "nodns.tailnet.ts.net: the name does not resolve"
+s12_has "kex_exchange_identification: something weird"
+s12_has "rfail.tailnet.ts.net: SSH works, but preparing its vix memory dir failed (exit 1)"
+if grep -qiE "StrictHostKeyChecking=(no|accept-new)|UserKnownHostsFile=/dev/null" <<<"$s12_out"; then
+    fail "sync must never suggest weakening host key checks: $s12_out"
+fi
+grep -q "BatchMode=yes" "$TMP/sshfail.log" || fail "probe must keep BatchMode=yes"
+if grep -qv "BatchMode=yes" "$TMP/sshfail.log"; then fail "every ssh call must keep BatchMode=yes: $(cat "$TMP/sshfail.log")"; fi
+
+# 12b. status shows the last result per peer, in private files.
+s12_status="$("$MEM_BIN" status)"
+grep -E "^user@pc-b.tailnet.ts.net +[0-9T:-]+Z +ok$" <<<"$s12_status" >/dev/null || fail "status missing ok for pc-b: $s12_status"
+grep -E "^denied.tailnet.ts.net +.* +auth-denied$" <<<"$s12_status" >/dev/null || fail "status missing auth-denied: $s12_status"
+grep -E "^hk-changed.tailnet.ts.net +.* +host-key-changed$" <<<"$s12_status" >/dev/null || fail "status missing host-key-changed: $s12_status"
+case "$(ls -ld "$XDG_STATE_HOME/vix/memory-sync-status")" in drwx------*) ;; *) fail "status dir must be 0700" ;; esac
+case "$(ls -l "$XDG_STATE_HOME/vix/memory-sync-status/denied.tailnet.ts.net")" in -rw-------*) ;; *) fail "status file must be 0600" ;; esac
+
+# 12c. check probes without syncing and fails when a peer is not ready.
+: > "$TMP/sshfail.log"
+if s12_check="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
+    "$MEM_BIN" check --peer "user@pc-b.tailnet.ts.net" --peer "denied.tailnet.ts.net" 2>&1)"; then
+    fail "check must fail when a peer is not ready: $s12_check"
+fi
+grep -qF "ready: user@pc-b.tailnet.ts.net" <<<"$s12_check" || fail "check missing ready line: $s12_check"
+grep -qF "ssh-copy-id denied.tailnet.ts.net" <<<"$s12_check" || fail "check missing auth fix: $s12_check"
+if grep -qF "Synced memory" <<<"$s12_check"; then fail "check must not sync: $s12_check"; fi
+
+# 12d. Discovered peers are not forced to the local username, so ~/.ssh/config User applies.
+s12_dry="$(USER=localuser PATH="$STUB_BIN:$PATH" "$MEM_BIN" sync --dry-run)"
+grep -qF "DRY-RUN P2P sync: pc-b.tailnet.ts.net " <<<"$s12_dry" || fail "discovered peer must be a bare host: $s12_dry"
+if grep -qF "localuser@" <<<"$s12_dry"; then fail "discovered peer forced the local username: $s12_dry"; fi
+
+# 12e. enable-sync reports peers that are not ready but still enables the timer.
+if ! s12_enable="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SYSD_BIN:$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
+    env -u VIX_AUTO_PROFILE -u VIX_MEMORY_SYNC_PROFILES "$MEM_BIN" enable-sync 2>&1)"; then
+    fail "enable-sync must still enable when a peer is not ready: $s12_enable"
+fi
+grep -qF "mac-c.tailnet.ts.net refused this PC's SSH key" <<<"$s12_enable" || fail "enable-sync did not report the not-ready peer: $s12_enable"
+grep -qF "not ready" <<<"$s12_enable" || fail "enable-sync did not summarize not-ready peers: $s12_enable"
+[ -f "$XDG_CONFIG_HOME/systemd/user/vix-memory-sync.timer" ] || fail "enable-sync did not write the timer"
+TMP="$TMP" PATH="$SYSD_BIN:$PATH" "$MEM_BIN" disable-sync >/dev/null
