@@ -1,3 +1,13 @@
+## [0.5.1] - 2026-12-25
+
+### Bug Fixes
+
+- *(account)* Serialize vix account add without flock; rule 06 for bare flock ([#29](https://github.com/viplix3/vix/pull/29))
+- *(lock)* Name the live lock subshell as owner on Bash 3.2 ([#30](https://github.com/viplix3/vix/pull/30))
+
+### Refactoring
+
+- *(account)* Read slots via agent-deck instead of local TOML parsers ([#28](https://github.com/viplix3/vix/pull/28))
 ## [0.5.0] - 2026-12-23
 
 ### Features
