@@ -458,7 +458,12 @@ has "$out" "u@desk.example" "status row"
 [ "$("$FLEET" status --json | jq -r '.[0].name')" = desk ] || fail "status --json must be raw JSON"
 has "$(NO_JSON=1 "$FLEET" status)" "PLAIN TABLE" "status fallback"
 NO_JSON=1 rejects "status --json on an old hub" "JSON" "$FLEET" status --json
-rejects "unreachable hub" "hub" "$FLEET" status --hub u@nowhere
+rejects "unreachable hub" "could not list PCs" "$FLEET" status --hub u@nowhere
+# The wait for the hub is announced on stderr (it used to sit blank and look hung); --json stays silent.
+"$FLEET" status >/dev/null 2>"$TMP/status.err"
+has "$(cat "$TMP/status.err")" "Asking hub u@hub for its registered PCs" "status progress note"
+"$FLEET" status --json >/dev/null 2>"$TMP/status-json.err"
+[ ! -s "$TMP/status-json.err" ] || fail "status --json must keep stderr quiet: $(cat "$TMP/status-json.err")"
 
 # 12. --dry-run with --pc makes no ssh call at all
 : > "$LOG"
