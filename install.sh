@@ -156,9 +156,27 @@ for l in "$HOME/.local/bin/"*; do
 done
 link_item "$REPO_DIR/claude/statusline-command.sh" "$HOME/.claude/statusline-command.sh"
 
+# Claude config dirs besides ~/.claude that get the vix rules, skills and settings:
+# the work dir plus every Claude account slot agent-deck reports.
+CLAUDE_EXTRA_DIRS=("$WORK_CONFIG_DIR")
+AD_BIN="$(command -v agent-deck 2>/dev/null || echo "$HOME/.local/bin/agent-deck")"
+if [ -x "$AD_BIN" ]; then
+    if ad_json="$("$AD_BIN" accounts --harness claude --json 2>/dev/null)" \
+        && ad_dirs="$(printf '%s\n' "$ad_json" | jq -r '.[].config_dir // empty' 2>/dev/null)"; then
+        while IFS= read -r d; do
+            d="${d%/}"
+            [ -n "$d" ] && [ "$d" != "$HOME/.claude" ] && [ "$d" != "${WORK_CONFIG_DIR%/}" ] || continue
+            case "$d" in /?*) ;; *) echo "  warn: skipping non-absolute agent-deck config_dir: $d" >&2; continue ;; esac
+            CLAUDE_EXTRA_DIRS+=("$d")
+        done <<< "$ad_dirs"
+    else
+        echo "  warn: agent-deck accounts failed; vix rules and skills go only to ~/.claude and $WORK_CONFIG_DIR" >&2
+    fi
+fi
+
 echo "==> Linking shared rules/AGENTS.md, tmux.conf, agent-deck config & skills"
 link_item "$REPO_DIR/rules/AGENTS.md" "$HOME/.claude/CLAUDE.md"
-link_item "$REPO_DIR/rules/AGENTS.md" "$WORK_CONFIG_DIR/CLAUDE.md"
+for d in "${CLAUDE_EXTRA_DIRS[@]}"; do link_item "$REPO_DIR/rules/AGENTS.md" "$d/CLAUDE.md"; done
 link_item "$REPO_DIR/rules/AGENTS.md" "$HOME/.gemini/config/GEMINI.md"
 link_item "$REPO_DIR/rules/AGENTS.md" "$HOME/.codex/AGENTS.md"
 link_item "$REPO_DIR/tmux/tmux.conf" "$HOME/.tmux.conf"
@@ -193,18 +211,18 @@ for skill_dir in "$REPO_DIR/skills/claude/"*; do
     [ -d "$skill_dir" ] || continue
     name="$(basename "$skill_dir")"
     link_item "$skill_dir" "$HOME/.claude/skills/$name"
-    link_item "$skill_dir" "$WORK_CONFIG_DIR/skills/$name"
+    for d in "${CLAUDE_EXTRA_DIRS[@]}"; do link_item "$skill_dir" "$d/skills/$name"; done
 done
 for skill_dir in "$REPO_DIR/skills/shared/"*; do
     [ -d "$skill_dir" ] || continue
     name="$(basename "$skill_dir")"
     link_item "$skill_dir" "$HOME/.gemini/config/skills/$name"
     link_item "$skill_dir" "$HOME/.claude/skills/$name"
-    link_item "$skill_dir" "$WORK_CONFIG_DIR/skills/$name"
+    for d in "${CLAUDE_EXTRA_DIRS[@]}"; do link_item "$skill_dir" "$d/skills/$name"; done
     link_item "$skill_dir" "$HOME/.agents/skills/$name"
 done
 # The `vix` skill was renamed to vix-workflow (vix is the CLI only): drop only our own stale links.
-for d in "$HOME/.gemini/config/skills" "$HOME/.claude/skills" "$WORK_CONFIG_DIR/skills" "$HOME/.agents/skills"; do
+for d in "$HOME/.gemini/config/skills" "$HOME/.claude/skills" "${CLAUDE_EXTRA_DIRS[@]/%//skills}" "$HOME/.agents/skills"; do
     if [ -L "$d/vix" ] && [ "$(readlink "$d/vix")" = "$REPO_DIR/skills/shared/vix" ]; then
         rm -f "$d/vix"
         echo "  removed stale $d/vix"
@@ -225,11 +243,17 @@ done
 echo "==> Merging non-secret base settings"
 merge_json "$REPO_DIR/claude/settings.base.json" "$HOME/.claude/settings.json"
 install_claude_tool_guard_hook "$HOME/.claude/settings.json"
-if [ ! -e "$WORK_CONFIG_DIR/settings.json" ] || [ -L "$WORK_CONFIG_DIR/settings.json" ]; then
-    link_item "$HOME/.claude/settings.json" "$WORK_CONFIG_DIR/settings.json"
-elif [ -f "$WORK_CONFIG_DIR/settings.json" ]; then
-    install_claude_tool_guard_hook "$WORK_CONFIG_DIR/settings.json"
-fi
+for d in "${CLAUDE_EXTRA_DIRS[@]}"; do
+    slot_settings="$d/settings.json"
+    # Missing or dangling -> link ours; a live link elsewhere is someone's managed settings: leave it.
+    if [ ! -e "$slot_settings" ] || [ "$(readlink "$slot_settings" 2>/dev/null)" = "$HOME/.claude/settings.json" ]; then
+        link_item "$HOME/.claude/settings.json" "$slot_settings"
+    elif [ -L "$slot_settings" ]; then
+        echo "  warn: leaving $slot_settings (links to $(readlink "$slot_settings")); add the vix tool-guard hook there yourself" >&2
+    elif [ -f "$slot_settings" ]; then
+        install_claude_tool_guard_hook "$slot_settings"
+    fi
+done
 merge_json "$REPO_DIR/agy/settings.base.json" "$HOME/.gemini/antigravity-cli/settings.json"
 
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -277,8 +301,10 @@ if [ "$INSTALL_PLUGINS" -eq 1 ]; then
             fi
         done
         if [ -d "$HOME/.gemini/config/plugins/agent-discussion/skills/agent-discussion" ]; then
-            link_item "$HOME/.gemini/config/plugins/agent-discussion/skills/agent-discussion" \
-                      "$WORK_CONFIG_DIR/skills/agent-discussion"
+            for d in "${CLAUDE_EXTRA_DIRS[@]}"; do
+                link_item "$HOME/.gemini/config/plugins/agent-discussion/skills/agent-discussion" \
+                          "$d/skills/agent-discussion"
+            done
         fi
     else
         echo "  skip: agy CLI not found on PATH"

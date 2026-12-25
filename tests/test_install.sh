@@ -127,3 +127,49 @@ printf '{"hooks":[]}\n' > "$HOME/.claude-bad-work/settings.json"
 printf 'CLAUDE_WORK_CONFIG_DIR="%s"\n' "$HOME/.claude-env-work" > "$XDG_CONFIG_HOME/vix/config.env"
 "$REPO_DIR/install.sh" --no-plugins >/dev/null
 assert_link "$HOME/.claude-env-work/CLAUDE.md" "$REPO_DIR/rules/AGENTS.md"
+
+# 9. Every Claude account slot agent-deck reports gets the vix rules, skills and settings, not just the work dir.
+ACCT_DIR="$HOME/.claude acct"   # space on purpose: paths must stay quoted
+mkdir -p "$ACCT_DIR/skills" "$TMP/stubbin"
+ln -s "/old/repo/CLAUDE.md" "$ACCT_DIR/CLAUDE.md"
+ln -s "/old/repo/skills/fleet-dispatch" "$ACCT_DIR/skills/fleet-dispatch"
+ln -s "$REPO_DIR/skills/shared/vix" "$ACCT_DIR/skills/vix"
+cat > "$TMP/stubbin/agent-deck" <<STUB
+#!/usr/bin/env bash
+[ "\$*" = "accounts --harness claude --json" ] || exit 1
+printf '[{"name":"a","config_dir":"%s"},{"name":"p","config_dir":"%s/.claude/"},{"name":"m","config_dir":"%s"}]\n' "$ACCT_DIR" "\$HOME" "$HOME/.claude-managed"
+STUB
+# A slot whose settings.json links to a separately managed live file keeps that link.
+mkdir -p "$HOME/.claude-managed"
+printf '{"model":"managed"}\n' > "$TMP/managed-settings.json"
+ln -s "$TMP/managed-settings.json" "$HOME/.claude-managed/settings.json"
+chmod +x "$TMP/stubbin/agent-deck"
+out="$(PATH="$TMP/stubbin:$PATH" "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR")"
+assert_link "$ACCT_DIR/CLAUDE.md" "$REPO_DIR/rules/AGENTS.md"
+for s in vixify vix-workflow vix-verify fleet-dispatch; do
+    assert_link "$ACCT_DIR/skills/$s" "$REPO_DIR/skills/shared/$s"
+done
+assert_link "$ACCT_DIR/skills/handoff-agy" "$REPO_DIR/skills/claude/handoff-agy"
+assert_link "$ACCT_DIR/settings.json" "$HOME/.claude/settings.json"
+[ ! -L "$ACCT_DIR/skills/vix" ] || fail "stale vix skill link left in account slot"
+assert_link "$HOME/.claude-managed/settings.json" "$TMP/managed-settings.json"
+grep -qF '"model":"managed"' "$TMP/managed-settings.json" || fail "install.sh rewrote a managed settings file"
+assert_link "$HOME/.claude-managed/skills/vixify" "$REPO_DIR/skills/shared/vixify"
+[ -f "$HOME/.claude/settings.json" ] && [ ! -L "$HOME/.claude/settings.json" ] || fail "account slot pointing at ~/.claude must not turn its settings.json into a self-link"
+# The slot pointing at ~/.claude/ (trailing slash) is skipped, so ~/.claude is handled once.
+[ "$(printf '%s\n' "$out" | grep -cE "tool-guard hook -> $HOME/\.claude/+settings\.json$")" = 1 ] || fail "the home Claude dir was handled twice via its agent-deck slot"
+
+# 9b. A failing agent-deck warns but does not abort the install.
+printf '#!/usr/bin/env bash\necho "parse error" >&2; exit 1\n' > "$TMP/stubbin/agent-deck"
+out="$(PATH="$TMP/stubbin:$PATH" "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" 2>&1)" || fail "install.sh aborted when agent-deck accounts failed"
+case "$out" in *"warn: agent-deck accounts failed"*) ;; *) fail "install.sh did not warn when agent-deck accounts failed" ;; esac
+
+# 9c. agent-deck output that is not a JSON array also warns, and non-absolute config_dirs are skipped, never created.
+printf '#!/usr/bin/env bash\necho "usage: agent-deck ..."\n' > "$TMP/stubbin/agent-deck"
+out="$(PATH="$TMP/stubbin:$PATH" "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" 2>&1)" || fail "install.sh aborted on non-JSON agent-deck output"
+case "$out" in *"warn: agent-deck accounts failed"*) ;; *) fail "install.sh did not warn on non-JSON agent-deck output" ;; esac
+printf '#!/usr/bin/env bash\necho %s\n' "'[{\"config_dir\":\"~/.claude-x\"},{\"config_dir\":\"//\"}]'" > "$TMP/stubbin/agent-deck"
+mkdir -p "$TMP/cwd"
+out="$(cd "$TMP/cwd" && PATH="$TMP/stubbin:$PATH" "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" 2>&1)" || fail "install.sh aborted on non-absolute agent-deck config_dir"
+[ ! -e "$TMP/cwd/~" ] || fail "install.sh created a relative ~ tree for an unexpanded config_dir"
+[ "$(printf '%s\n' "$out" | grep -c "warn: skipping non-absolute agent-deck config_dir")" = 2 ] || fail "install.sh did not warn for each non-absolute config_dir"
