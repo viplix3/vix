@@ -140,7 +140,7 @@ cat > "$TMP/stubbin/agent-deck" <<STUB
 printf '[{"name":"a","config_dir":"%s"},{"name":"p","config_dir":"%s/.claude/"}]\n' "$ACCT_DIR" "\$HOME"
 STUB
 chmod +x "$TMP/stubbin/agent-deck"
-PATH="$TMP/stubbin:$PATH" "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" >/dev/null
+out="$(PATH="$TMP/stubbin:$PATH" "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR")"
 assert_link "$ACCT_DIR/CLAUDE.md" "$REPO_DIR/rules/AGENTS.md"
 for s in vixify vix-workflow vix-verify fleet-dispatch; do
     assert_link "$ACCT_DIR/skills/$s" "$REPO_DIR/skills/shared/$s"
@@ -149,8 +149,20 @@ assert_link "$ACCT_DIR/skills/handoff-agy" "$REPO_DIR/skills/claude/handoff-agy"
 assert_link "$ACCT_DIR/settings.json" "$HOME/.claude/settings.json"
 [ ! -L "$ACCT_DIR/skills/vix" ] || fail "stale vix skill link left in account slot"
 [ -f "$HOME/.claude/settings.json" ] && [ ! -L "$HOME/.claude/settings.json" ] || fail "account slot pointing at ~/.claude must not turn its settings.json into a self-link"
+# The slot pointing at ~/.claude/ (trailing slash) is skipped, so ~/.claude is handled once.
+[ "$(printf '%s\n' "$out" | grep -cE "tool-guard hook -> $HOME/\.claude/+settings\.json$")" = 1 ] || fail "the home Claude dir was handled twice via its agent-deck slot"
 
 # 9b. A failing agent-deck warns but does not abort the install.
 printf '#!/usr/bin/env bash\necho "parse error" >&2; exit 1\n' > "$TMP/stubbin/agent-deck"
 out="$(PATH="$TMP/stubbin:$PATH" "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" 2>&1)" || fail "install.sh aborted when agent-deck accounts failed"
 case "$out" in *"warn: agent-deck accounts failed"*) ;; *) fail "install.sh did not warn when agent-deck accounts failed" ;; esac
+
+# 9c. agent-deck output that is not a JSON array also warns, and non-absolute config_dirs are skipped, never created.
+printf '#!/usr/bin/env bash\necho "usage: agent-deck ..."\n' > "$TMP/stubbin/agent-deck"
+out="$(PATH="$TMP/stubbin:$PATH" "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" 2>&1)" || fail "install.sh aborted on non-JSON agent-deck output"
+case "$out" in *"warn: agent-deck accounts failed"*) ;; *) fail "install.sh did not warn on non-JSON agent-deck output" ;; esac
+printf '#!/usr/bin/env bash\necho %s\n' "'[{\"config_dir\":\"~/.claude-x\"},{\"config_dir\":\"//\"}]'" > "$TMP/stubbin/agent-deck"
+mkdir -p "$TMP/cwd"
+out="$(cd "$TMP/cwd" && PATH="$TMP/stubbin:$PATH" "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR" 2>&1)" || fail "install.sh aborted on non-absolute agent-deck config_dir"
+[ ! -e "$TMP/cwd/~" ] || fail "install.sh created a relative ~ tree for an unexpanded config_dir"
+[ "$(printf '%s\n' "$out" | grep -c "warn: skipping non-absolute agent-deck config_dir")" = 2 ] || fail "install.sh did not warn for each non-absolute config_dir"

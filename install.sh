@@ -161,12 +161,14 @@ link_item "$REPO_DIR/claude/statusline-command.sh" "$HOME/.claude/statusline-com
 CLAUDE_EXTRA_DIRS=("$WORK_CONFIG_DIR")
 AD_BIN="$(command -v agent-deck 2>/dev/null || echo "$HOME/.local/bin/agent-deck")"
 if [ -x "$AD_BIN" ]; then
-    if ad_json="$("$AD_BIN" accounts --harness claude --json 2>/dev/null)"; then
+    if ad_json="$("$AD_BIN" accounts --harness claude --json 2>/dev/null)" \
+        && ad_dirs="$(printf '%s\n' "$ad_json" | jq -r '.[].config_dir // empty' 2>/dev/null)"; then
         while IFS= read -r d; do
             d="${d%/}"
             [ -n "$d" ] && [ "$d" != "$HOME/.claude" ] && [ "$d" != "${WORK_CONFIG_DIR%/}" ] || continue
+            case "$d" in /?*) ;; *) echo "  warn: skipping non-absolute agent-deck config_dir: $d" >&2; continue ;; esac
             CLAUDE_EXTRA_DIRS+=("$d")
-        done < <(printf '%s\n' "$ad_json" | jq -r '.[].config_dir // empty')
+        done <<< "$ad_dirs"
     else
         echo "  warn: agent-deck accounts failed; vix rules and skills go only to ~/.claude and $WORK_CONFIG_DIR" >&2
     fi
