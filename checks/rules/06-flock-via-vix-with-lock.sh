@@ -21,7 +21,8 @@ while IFS= read -r -d '' f; do
     done < <(awk '
         /vix:allow-flock/ || /^[[:space:]]*#/ { next }
         { line = $0; gsub(/"[^"]*"|\047[^\047]*\047|command -v flock/, "", line) }  # drop quoted text
-        line ~ /(^|[^[:alnum:]_.\/-])flock([[:space:]]|$)/ { print FNR }' "$f")
+        line ~ /(^|[^[:alnum:]_.-])flock([[:space:]]|$)/ { print FNR }' "$f")
+    # shortcut: flock inside quoted text (an ssh or bash -c command string) is not flagged; reviews catch those.
 done < <(find "$ROOT" \( -path "$ROOT/.git" -o -path "$ROOT/.worktrees" \) -prune -o -type f \( -name '*.sh' -o -path "$ROOT/bin/*" -o -path "$ROOT/hooks/*" \) -print0)
 
 if [ "${#violations[@]}" -gt 0 ]; then

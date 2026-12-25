@@ -444,7 +444,8 @@ printf '#!/usr/bin/env bash\n(flock 9; true) 9>x\n' > "$GOOD_FL/tests/fixture.sh
 for bad in \
     '(flock 9; write_it) 9>"$lock"' \
     'if command -v flock >/dev/null; then flock -x "$f" write_it; else write_it; fi' \
-    '    flock 9'; do
+    '    flock 9' \
+    '/usr/bin/flock -n "$f" write_it'; do
     BAD_FL="$TMP/bad-flock"
     rm -rf "$BAD_FL"
     cp -R "$GOOD_FL" "$BAD_FL"
