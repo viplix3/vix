@@ -172,7 +172,7 @@ Phone PWA / Browser
 
 - **`bin/vix` & `lib/vix-*.sh`:** single short CLI for every tool and profile (`vix <tool> [-p <profile>]`, `vix <tool> ls|attach|rm`, `vix account add|ls`, `vix plan`, `vix dispatch`, `vix review`, `vix fleet`, `vix hooks`, `vix memory`, `vix update`, `vix verify`, `vix token`, `vix hub-token`), with optional directory-based profile auto-routing for Claude and Codex (agy requires an opt-in) and legacy `~/.config/agent-ctl/` fallback.
 - **`bin/claude-personal` & `bin/claude-work`:** `CLAUDE_CONFIG_DIR` wrappers kept for existing scripts and cross-agent handoffs.
-- **`rules/AGENTS.md`:** generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
+- **`rules/AGENTS.md`:** generic global agent rules symlinked to `~/.claude/CLAUDE.md`, `$CLAUDE_WORK_CONFIG_DIR/CLAUDE.md`, every Claude account slot `agent-deck accounts` lists (which also get the Claude skills and settings), `~/.gemini/config/GEMINI.md`, and `~/.codex/AGENTS.md`.
 - **`skills/shared/vixify`, `skills/shared/vix-workflow` & `skills/shared/vix-verify`:** Prompt improver, orchestrator & read-only cross-model Verifier skills installed across `agy`, Claude Code, and Codex (`~/.agents/skills`).
 - **`skills/shared/fleet-dispatch`:** cross-PC parallelization skill discovering online PCs on your hub, syncing exact git SHAs, sharding tests/simulations, and aggregating results.
 - **`skills/agy/handoff-claude` & `skills/claude/handoff-agy`:** bidirectional handoff & multi-turn session orchestration skills.
