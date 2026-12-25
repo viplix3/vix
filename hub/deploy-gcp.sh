@@ -133,7 +133,7 @@ acquire_deploy_lock() {
     exec 9>"$HOME/.config/agent-deck/.deploy.lock"
     chmod 600 "$HOME/.config/agent-deck/.deploy.lock"
     if command -v flock >/dev/null 2>&1; then
-        flock 9
+        flock 9  # vix:allow-flock (remote VM helper; python3 fcntl fallback below)
     else
         python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
     fi

@@ -1055,7 +1055,7 @@ with_tier_lock() {
     _wtl_dir="$1"
     shift
     if command -v flock >/dev/null 2>&1; then
-        (flock 9 || exit 1; "$@") 9>"${_wtl_dir}/.mem.lock"
+        (flock 9 || exit 1; "$@") 9>"${_wtl_dir}/.mem.lock"  # vix:allow-flock (remote sh script cannot source vix-common.sh; noclobber fallback below)
         return $?
     fi
     _wtl_lock="${_wtl_dir}/.mem.lock.pid"

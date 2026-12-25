@@ -419,3 +419,44 @@ if [ "$(id -u)" -ne 0 ]; then
     done
 fi
 
+
+# 8. 06-flock-via-vix-with-lock.sh: locking goes through vix_with_lock (it has the no-flock fallback)
+RULE_FLOCK="$REPO_DIR/checks/rules/06-flock-via-vix-with-lock.sh"
+[ -x "$RULE_FLOCK" ] || fail "missing executable $RULE_FLOCK"
+GOOD_FL="$TMP/good-flock"
+mkdir -p "$GOOD_FL/lib" "$GOOD_FL/bin" "$GOOD_FL/tests"
+cat > "$GOOD_FL/lib/vix-common.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+vix_with_lock() { (flock 9 || exit 1; "$@") 9>"$1.lock"; }
+EOF
+cat > "$GOOD_FL/bin/tool" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+# flock alone is not portable (stock macOS lacks it), so use vix_with_lock.
+command -v flock >/dev/null 2>&1 || echo "no flock here"
+log "error: neither flock nor python3 available"; echo 'flock 9 is only text here'
+echo "okay" # flock is documented here
+vix_with_lock "$HOME/.x" 50 0.1 true
+(flock 9; true) 9>/tmp/remote.lock  # vix:allow-flock (remote sh cannot source vix-common.sh)
+EOF
+printf '#!/usr/bin/env bash\n(flock 9; true) 9>x\n' > "$GOOD_FL/tests/fixture.sh"
+"$RULE_FLOCK" "$GOOD_FL" >/dev/null || fail "06-flock-via-vix-with-lock.sh rejected clean fixture"
+for bad in \
+    '(flock 9; write_it) 9>"$lock"' \
+    'if command -v flock >/dev/null; then flock -x "$f" write_it; else write_it; fi' \
+    '    flock 9' \
+    '/usr/bin/flock -n "$f" write_it' \
+    '"/usr/bin/flock" -n 9 write_it' \
+    'x="$(flock -n 9 write_it)"' \
+    'printf "log: \"detail"; flock 9; echo "done"' \
+    'flock 9 # vix:allow-flock' \
+    'echo "vix:allow-flock"; flock 9'; do
+    BAD_FL="$TMP/bad-flock"
+    rm -rf "$BAD_FL"
+    cp -R "$GOOD_FL" "$BAD_FL"
+    printf '#!/usr/bin/env bash\nset -euo pipefail\n%s\n' "$bad" > "$BAD_FL/lib/other.sh"
+    if "$RULE_FLOCK" "$BAD_FL" >/dev/null 2>&1; then
+        fail "06-flock-via-vix-with-lock.sh missed hand-rolled flock: $bad"
+    fi
+done

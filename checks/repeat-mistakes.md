@@ -14,11 +14,11 @@
 | `03-repo-hygiene.sh` | Diverging `CLAUDE.md`/`AGENTS.md`, malformed `SKILL.md` frontmatter, or non-executable rules | `checks/rules/03-repo-hygiene.sh` |
 | `04-no-em-dash.sh` | Unicode em-dashes (U+2014) in repo docs, comments, or code | `checks/rules/04-no-em-dash.sh` |
 | `05-single-secret-pattern.sh` | Copy-pasted secret regexes drifting across hooks, checks, CI, and scripts | `checks/rules/05-single-secret-pattern.sh` |
+| `06-flock-via-vix-with-lock.sh` | Hand-rolled `flock` locking without a working no-flock fallback: racy `mkdir`/ABA reclaim (PR #14), then `vix account add` running unlocked without flock (stock macOS), losing concurrent updates | `checks/rules/06-flock-via-vix-with-lock.sh` (bare `flock` outside `vix_with_lock` fails unless marked `# vix:allow-flock (<reason>)`); `tests/test_checks.sh` section 8; no-flock concurrency test in `tests/test_vix_cli.sh` |
 | (removed at root for routing) | Local awk/`tomllib` re-implementation of agent-deck's `config.toml` slot parsing drifting from agent-deck (4 review rounds in PR #21/#22). Closed in PR #28: `vix account add|ls` also read slots via `agent-deck accounts`; `add` keeps only a strict-syntax check (`tomllib`, else an awk guard for inline tables) | Routing parser deleted: slot lookup goes through `vix_has_account_slot` (`agent-deck accounts --json`); `tests/test_common.sh` fails if `vix_profile_slot_dir` returns and proves a `config.toml` slot agent-deck does not list is ignored; `tests/test_vix_cli.sh` section 13 emulates `agent-deck accounts` (strict and lenient) and proves `add` refuses what strict TOML rejects |
 
 ## Strike-1 Watchlist
 
 | Incident | Failure Class | Guard / Mitigation |
 | --- | --- | --- |
-| No-`flock` lock fallback races (PR #14) | Stale-lock ABA deletion or non-atomic external `mkdir` lock fallback (e.g. Ubuntu 26.04 `uutils` `mkdir`) allowing concurrent writers to interleave | Use shell-builtin `(umask 077; set -C; ...)` noclobber PID locks with ABA PID re-check, covered by concurrency and ABA tests in `tests/test_plan_and_review.sh` and `tests/test_memory.sh` (promote to `checks/rules/` if seen again) |
 | `tool-guard.sh` exited on `VIX_SKIP_HOOKS=1` before reading stdin (CI flake on main after PR #22) | Stdin-fed hooks exiting early make the writer hit EPIPE / SIGPIPE, which fails pipelines under `pipefail` intermittently | Drain stdin first; deterministic slow-writer test in `tests/test_hooks.sh` (promote to `checks/rules/` if seen again) |
