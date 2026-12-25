@@ -22,3 +22,4 @@
 | Incident | Failure Class | Guard / Mitigation |
 | --- | --- | --- |
 | `tool-guard.sh` exited on `VIX_SKIP_HOOKS=1` before reading stdin (CI flake on main after PR #22) | Stdin-fed hooks exiting early make the writer hit EPIPE / SIGPIPE, which fails pipelines under `pipefail` intermittently | Drain stdin first; deterministic slow-writer test in `tests/test_hooks.sh` (promote to `checks/rules/` if seen again) |
+| Paused another session's SIL containers with `docker pause` while pausing my own tests (2026-12-26, about 15 s, then unpaused) | Acting on shared-machine processes or containers without proving they are mine (several agent sessions share one Docker daemon) | Check `docker inspect` mounts and names, or `ps --forest` parents, before pausing or stopping; pause own work by holding the shared heavy lock and SIGSTOP on own process groups (promote to a vix helper that only touches tagged own containers if seen again) |
