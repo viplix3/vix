@@ -82,6 +82,8 @@ cmd_status() {
         shift
     done
     resolve_hub "$hub"
+    # The hub can take several seconds (it may wait on PCs): say so instead of sitting blank.
+    [ "$json" -eq 1 ] || echo "Asking hub ${HUB} for its registered PCs..." >&2
     if ! list="$(remotes_json)"; then
         [ "$json" -eq 0 ] || die "could not get JSON from 'agent-deck remote list' on hub $HUB."
         # shellcheck disable=SC2088
