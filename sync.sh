@@ -19,7 +19,7 @@ if [ "${VIX_SYNC_LOCKED:-0}" != "1" ]; then
     if command -v flock >/dev/null 2>&1; then
         (umask 077; : >> "$LOCK_FILE")
         exec 9>"$LOCK_FILE"
-        if ! flock -n 9; then
+        if ! flock -n 9; then  # vix:allow-flock (whole-script non-blocking lock; python3 fcntl fallback below)
             log "skip: sync lock held ($LOCK_FILE)"
             exit 0
         fi
