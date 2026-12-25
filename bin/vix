@@ -158,10 +158,7 @@ EOF
                 esac
                 shift
             done
-            if [ ! -f "$ad_cfg" ]; then
-                echo "(no profiles configured)"
-                return 0
-            fi
+            command -v agent-deck >/dev/null 2>&1 || { echo "Error: agent-deck is required for vix account (it reads and validates the slots)." >&2; return 1; }
             command -v jq >/dev/null 2>&1 || { echo "Error: jq is required to list accounts." >&2; return 1; }
             local h slots rows=""
             for h in claude codex; do
@@ -250,6 +247,7 @@ EOF
                 esac
             fi
 
+            command -v agent-deck >/dev/null 2>&1 || { echo "Error: agent-deck is required for vix account (it reads and validates the slots)." >&2; return 1; }
             if [ -L "$ad_cfg" ]; then
                 echo "Error: ${ad_cfg} is a symlink; detach it into a regular file or run install.sh first." >&2
                 return 1
@@ -263,7 +261,7 @@ EOF
             chmod 700 "$ad_dir"
 
             _write_account_slots() {
-                # agent-deck reads the candidate copy via XDG_CONFIG_HOME, so it is the only TOML reader.
+                # agent-deck reads the candidate copy via XDG_CONFIG_HOME: it is the only slot reader.
                 _vix_vdir="$(mktemp -d "${ad_dir}/.vix-account.XXXXXX")" || return 1
                 trap '[ -n "${_vix_vdir:-}" ] && rm -rf "$_vix_vdir"' EXIT
                 local cand="${_vix_vdir}/agent-deck/config.toml"
@@ -279,7 +277,7 @@ EOF
                 local notes=()
                 for t in "${tools[@]}"; do
                     slot_rc=0
-                    XDG_CONFIG_HOME="$_vix_vdir" vix_has_account_slot "$name" "$t" 2>/dev/null || slot_rc=$?
+                    XDG_CONFIG_HOME="$_vix_vdir" vix_has_account_slot "$name" "$t" || slot_rc=$?
                     if [ "$slot_rc" -eq 0 ]; then
                         notes+=("  exists: [profiles.${name}.${t}]")
                         continue
@@ -300,11 +298,16 @@ EOF
                 done
 
                 if [ "$added" -gt 0 ]; then
-                    # agent-deck must read the result; strict tomllib (when present) also rejects
-                    # extending an inline table, which agent-deck's lenient parser accepts.
-                    if ! XDG_CONFIG_HOME="$_vix_vdir" agent-deck accounts --json >/dev/null 2>&1 \
-                        || { command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null \
-                             && ! python3 -I -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$cand" 2>/dev/null; }; then
+                    # agent-deck must read the result. Its parser also accepts a table added to an
+                    # inline one, which strict TOML rejects: syntax-check with tomllib when present.
+                    local strict_ok=1
+                    if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
+                        python3 -I -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$cand" 2>/dev/null || strict_ok=0
+                    elif grep -Eq "^[[:space:]]*(profiles|(profiles\.)?${name})[[:space:]]*=[[:space:]]*\{" "$cand"; then
+                        # shortcut: grep sees only bare-key inline forms, not quoted or escaped keys; Python 3.11+ checks them all.
+                        strict_ok=0
+                    fi
+                    if ! XDG_CONFIG_HOME="$_vix_vdir" agent-deck accounts --json >/dev/null || [ "$strict_ok" -eq 0 ]; then
                         echo "Error: adding [profiles.${name}.<tool>] would leave ${ad_cfg} unparseable (profiles.${name} is likely an inline table or a table without config_dir); edit it directly. Original file left unchanged." >&2
                         return 1
                     fi

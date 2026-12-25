@@ -31,18 +31,24 @@ mkdir -p "$STUB_BIN"
 cat > "$STUB_BIN/agent-deck" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "${FAKE_ACCOUNTS_TOML:-}" = 1 ] && [ "${1:-}" = accounts ]; then
-    # Emulate 'agent-deck accounts --harness <h> --json': read $XDG_CONFIG_HOME/agent-deck/config.toml.
+if [ -n "${FAKE_ACCOUNTS_TOML:-}" ] && [ "${1:-}" = accounts ]; then
+    # Emulate 'agent-deck accounts --harness <h> --json': read $XDG_CONFIG_HOME/agent-deck/config.toml,
+    # else the legacy ~/.agent-deck/config.toml. FAKE_ACCOUNTS_TOML=lenient models agent-deck's parser
+    # accepting what strict TOML rejects (e.g. a table added to an inline one).
     h=claude; [ "${2:-}" = --harness ] && h="$3"
     exec "$STUB_PY" -I -c '
 import json, os, sys, tomllib
 path = os.path.join(os.environ["XDG_CONFIG_HOME"], "agent-deck", "config.toml")
+if not os.path.exists(path):
+    path = os.path.join(os.environ["HOME"], ".agent-deck", "config.toml")
 try:
     data = tomllib.load(open(path, "rb"))
 except FileNotFoundError:
     data = {}
 except Exception as exc:
-    sys.exit(f"Error: load config: config.toml parse error: {exc}")
+    if os.environ["FAKE_ACCOUNTS_TOML"] != "lenient":
+        sys.exit(f"Error: load config: config.toml parse error: {exc}")
+    data = {}
 rows = []
 for name, slots in (data.get("profiles") or {}).items():
     slot = slots.get(sys.argv[1]) if isinstance(slots, dict) else None
@@ -332,7 +338,7 @@ chmod +x "$STUB_BIN/fake-claude"
 out="$(CLAUDE_BIN="$STUB_BIN/fake-claude" "$REPO_DIR/bin/claude-work")"
 assert_eq "$out" "CFG=$HOME/custom-work-cfg" "bin/claude-work should load CLAUDE_WORK_CONFIG_DIR from config.env"
 
-# 13. vix account add / ls manage claude and codex slots; agent-deck is the only TOML reader.
+# 13. vix account add / ls manage claude and codex slots; agent-deck is the only slot reader.
 # The stub emulates 'agent-deck accounts' with tomllib (STUB_PY keeps it working when python3 is hidden).
 STUB_PY="$(command -v python3)"
 export STUB_PY FAKE_ACCOUNTS_TOML=1
@@ -417,6 +423,7 @@ for conflict in \
         fail "vix account add must refuse a form it cannot extend ($cname): $out"
     fi
     if grep -qF "added:" <<<"$out"; then fail "refused write must not print added: $out"; fi
+    grep -qF "parse error" <<<"$out" || fail "refused write must show agent-deck's reason ($cname): $out"
     assert_eq "$(cat "$AD_CFG")" "$before_toml" "refused write must leave file untouched: $conflict"
 done
 
@@ -435,6 +442,48 @@ PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add nopy claude >/dev/null || fail "v
 grep -qxF '[profiles.nopy.claude]' "$AD_CFG" || fail "missing [profiles.nopy.claude] without python3"
 out="$(PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account ls)" || fail "vix account ls must work without python3"
 grep -qE '^nopy +claude ' <<<"$out" || fail "vix account ls without python3: $out"
+
+# 13e4. agent-deck's parser accepts adding a table to an inline one, which strict TOML rejects:
+# vix still refuses it, via tomllib when present, else a grep guard (python3 hidden)
+export FAKE_ACCOUNTS_TOML=lenient
+for conflict in \
+    $'[profiles]\nc1 = { codex = { config_dir = "~/.c1" } }\n' \
+    $'profiles.c1 = { codex = { config_dir = "~/.c1" } }\n' \
+    $'profiles = { c1 = { codex = { config_dir = "~/.c1" } } }\n'; do
+    for py_dir in "" "$NO_PY_BIN:"; do
+        printf '%s' "$conflict" > "$AD_CFG"
+        before_toml="$(cat "$AD_CFG")"
+        if out="$(PATH="${py_dir}$PATH" "$VIX_BIN" account add c1 claude 2>&1)"; then
+            fail "vix account add must refuse extending an inline table (python3 hidden: ${py_dir:+yes}): $conflict / $out"
+        fi
+        assert_eq "$(cat "$AD_CFG")" "$before_toml" "refused inline-table write must leave file untouched: $conflict"
+    done
+done
+# An inline table for a different profile does not block a new one
+printf '[profiles]\nother = { codex = { config_dir = "~/.o" } }\n' > "$AD_CFG"
+PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add c1 claude >/dev/null || fail "another profile's inline table must not block add"
+grep -qxF '[profiles.c1.claude]' "$AD_CFG" || fail "missing [profiles.c1.claude] next to another inline profile"
+export FAKE_ACCOUNTS_TOML=1
+
+# 13e5. vix account ls asks agent-deck even without the XDG config (agent-deck falls back to ~/.agent-deck)
+rm -rf "$XDG_CONFIG_HOME/agent-deck"
+mkdir -p "$HOME/.agent-deck"
+printf '[profiles.leg.claude]\nconfig_dir = "~/.claude-leg"\n' > "$HOME/.agent-deck/config.toml"
+out="$("$VIX_BIN" account ls)"
+grep -qE "^leg +claude +${HOME}/\.claude-leg$" <<<"$out" || fail "vix account ls must show slots from agent-deck's legacy config: $out"
+rm -rf "$HOME/.agent-deck"
+
+# 13e6. Without agent-deck on PATH, add and ls fail and say it is required
+NO_AD_PATH=""
+IFS=: read -r -a path_dirs <<<"$PATH"
+for d in "${path_dirs[@]}"; do
+    [ -x "$d/agent-deck" ] || NO_AD_PATH="${NO_AD_PATH:+$NO_AD_PATH:}$d"
+done
+for sub in ls add; do
+    args=(account "$sub"); [ "$sub" = add ] && args+=(noad claude)
+    if out="$(PATH="$NO_AD_PATH" "$VIX_BIN" "${args[@]}" 2>&1)"; then fail "vix account $sub must fail without agent-deck: $out"; fi
+    grep -qF "agent-deck is required" <<<"$out" || fail "vix account $sub must say agent-deck is required: $out"
+done
 
 # Concurrent vix account add calls must both persist without lost updates
 rm -f "$AD_CFG"
