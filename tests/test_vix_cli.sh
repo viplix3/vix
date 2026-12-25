@@ -352,7 +352,7 @@ path_without() {
         if [ -x "$d/$1" ]; then
             n=$((n + 1))
             mkdir -p "$TMP/no-$1-$n"
-            for f in "$d"/*; do [ "${f##*/}" = "$1" ] || ln -sf "$f" "$TMP/no-$1-$n/"; done
+            for f in "$(cd "$d" && pwd)"/*; do [ "${f##*/}" = "$1" ] || ln -sf "$f" "$TMP/no-$1-$n/"; done
             d="$TMP/no-$1-$n"
         fi
         out="${out:+$out:}$d"
