@@ -44,9 +44,9 @@ vix account add <name> claude             # or only selected tools
 vix account ls                            # list the slots agent-deck reads
 ```
 
-`vix` never parses `config.toml` itself: `vix account ls` and the "slot already exists" check both ask `agent-deck accounts`, and `vix account add` lets agent-deck read the edited copy before saving it. agy has no slots, since it always uses `~/.gemini` (see below).
+agent-deck is the only slot reader: `vix account ls` and the "slot already exists" check both ask `agent-deck accounts`, and `vix account add` lets agent-deck read the edited copy before saving it. agent-deck's parser also accepts a table added to an inline one, which strict TOML rejects, so `add` syntax-checks the copy with Python 3.11+ `tomllib` when present (without it, a grep guard catches the common inline forms). agy has no slots, since it always uses `~/.gemini` (see below).
 
-This writes `[profiles.<name>.<tool>]` entries into `~/.config/agent-deck/config.toml` (`data_dir` for Antigravity, `config_dir` for Claude and Codex) without overwriting existing slots. Select one with `-p <name>` (e.g. `vix claude -p <name>`) and sign in when the session first opens. Note: agy (1.6.x) ignores `data_dir` and always uses `~/.gemini`, so an Antigravity slot does not isolate its login.
+This writes `[profiles.<name>.<tool>]` entries (`config_dir` for Claude and Codex) into `~/.config/agent-deck/config.toml` without overwriting existing slots. Select one with `-p <name>` (e.g. `vix claude -p <name>`) and sign in when the session first opens. `vix account ls` lists only Claude and Codex slots: a hand-written Antigravity slot is not shown, because agy (1.6.x) ignores `data_dir` and always uses `~/.gemini`.
 
 To enforce automatic profile routing inside one directory tree (for work or proprietary repos), set both values in `~/.config/vix/config.env`:
 
