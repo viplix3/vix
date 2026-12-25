@@ -244,10 +244,14 @@ echo "==> Merging non-secret base settings"
 merge_json "$REPO_DIR/claude/settings.base.json" "$HOME/.claude/settings.json"
 install_claude_tool_guard_hook "$HOME/.claude/settings.json"
 for d in "${CLAUDE_EXTRA_DIRS[@]}"; do
-    if [ ! -e "$d/settings.json" ] || [ -L "$d/settings.json" ]; then
-        link_item "$HOME/.claude/settings.json" "$d/settings.json"
-    elif [ -f "$d/settings.json" ]; then
-        install_claude_tool_guard_hook "$d/settings.json"
+    slot_settings="$d/settings.json"
+    # Missing or dangling -> link ours; a live link elsewhere is someone's managed settings: leave it.
+    if [ ! -e "$slot_settings" ] || [ "$(readlink "$slot_settings" 2>/dev/null)" = "$HOME/.claude/settings.json" ]; then
+        link_item "$HOME/.claude/settings.json" "$slot_settings"
+    elif [ -L "$slot_settings" ]; then
+        echo "  warn: leaving $slot_settings (links to $(readlink "$slot_settings")); add the vix tool-guard hook there yourself" >&2
+    elif [ -f "$slot_settings" ]; then
+        install_claude_tool_guard_hook "$slot_settings"
     fi
 done
 merge_json "$REPO_DIR/agy/settings.base.json" "$HOME/.gemini/antigravity-cli/settings.json"

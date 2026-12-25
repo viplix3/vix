@@ -137,8 +137,12 @@ ln -s "$REPO_DIR/skills/shared/vix" "$ACCT_DIR/skills/vix"
 cat > "$TMP/stubbin/agent-deck" <<STUB
 #!/usr/bin/env bash
 [ "\$*" = "accounts --harness claude --json" ] || exit 1
-printf '[{"name":"a","config_dir":"%s"},{"name":"p","config_dir":"%s/.claude/"}]\n' "$ACCT_DIR" "\$HOME"
+printf '[{"name":"a","config_dir":"%s"},{"name":"p","config_dir":"%s/.claude/"},{"name":"m","config_dir":"%s"}]\n' "$ACCT_DIR" "\$HOME" "$HOME/.claude-managed"
 STUB
+# A slot whose settings.json links to a separately managed live file keeps that link.
+mkdir -p "$HOME/.claude-managed"
+printf '{"model":"managed"}\n' > "$TMP/managed-settings.json"
+ln -s "$TMP/managed-settings.json" "$HOME/.claude-managed/settings.json"
 chmod +x "$TMP/stubbin/agent-deck"
 out="$(PATH="$TMP/stubbin:$PATH" "$REPO_DIR/install.sh" --no-plugins --work-config-dir "$WORK_DIR")"
 assert_link "$ACCT_DIR/CLAUDE.md" "$REPO_DIR/rules/AGENTS.md"
@@ -148,6 +152,9 @@ done
 assert_link "$ACCT_DIR/skills/handoff-agy" "$REPO_DIR/skills/claude/handoff-agy"
 assert_link "$ACCT_DIR/settings.json" "$HOME/.claude/settings.json"
 [ ! -L "$ACCT_DIR/skills/vix" ] || fail "stale vix skill link left in account slot"
+assert_link "$HOME/.claude-managed/settings.json" "$TMP/managed-settings.json"
+grep -qF '"model":"managed"' "$TMP/managed-settings.json" || fail "install.sh rewrote a managed settings file"
+assert_link "$HOME/.claude-managed/skills/vixify" "$REPO_DIR/skills/shared/vixify"
 [ -f "$HOME/.claude/settings.json" ] && [ ! -L "$HOME/.claude/settings.json" ] || fail "account slot pointing at ~/.claude must not turn its settings.json into a self-link"
 # The slot pointing at ~/.claude/ (trailing slash) is skipped, so ~/.claude is handled once.
 [ "$(printf '%s\n' "$out" | grep -cE "tool-guard hook -> $HOME/\.claude/+settings\.json$")" = 1 ] || fail "the home Claude dir was handled twice via its agent-deck slot"
