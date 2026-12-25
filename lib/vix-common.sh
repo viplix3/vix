@@ -213,7 +213,9 @@ vix_with_lock() {
     (
         local lock_file="${lock_base}.lock.pid"
         local reclaim="${lock_base}.reclaim.pid"
-        local my_pid="${BASHPID:-$$}"
+        local my_pid="${BASHPID:-}"
+        # Bash 3.2 has no BASHPID and $$ names the parent: an exec'd child reports this subshell as its parent.
+        [ -n "$my_pid" ] || my_pid="$(exec sh -c 'echo "$PPID"')"
         local attempts=0 holder="" holder2="" rholder="" rholder2="" reclaimed=0
         local owned_lock="" owned_reclaim=""
         _vix_lock_cleanup() {

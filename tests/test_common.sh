@@ -177,7 +177,7 @@ assert_eq "$(cat "$COUNTER")" "4" "flock vix_with_lock lost updates"
 
 NOFLOCK_BIN="$TMP/noflock"
 mkdir -p "$NOFLOCK_BIN"
-for tool in bash cat mkdir rm sleep tr kill; do
+for tool in bash cat mkdir rm sleep tr kill sh; do
     tpath="$(type -P "$tool" || true)"
     [ -n "$tpath" ] && ln -s "$tpath" "$NOFLOCK_BIN/$tool"
 done
@@ -206,6 +206,29 @@ PATH="$NOFLOCK_BIN" bash -c '
 ' _ "$COMMON" "$LOCK_DIR/.nf-fail" || rc=$?
 assert_eq "$rc" "7" "no-flock vix_with_lock must propagate failing command exit status"
 [ ! -e "$LOCK_DIR/.nf-fail.lock.pid" ] || fail "no-flock vix_with_lock left lock file behind after command failure"
+
+# No BASHPID (Bash 3.2): the lock must name the live lock subshell, not its parent. Killing only the
+# parent while the holder works must not let a waiter reclaim the lock and run concurrently.
+OWN="$LOCK_DIR/own"
+rm -f "$OWN".*
+PATH="$NOFLOCK_BIN" bash -c '
+    unset BASHPID
+    source "$1"
+    slow() { : > "$1.started"; sleep 1; echo first >> "$1.log"; }
+    vix_with_lock "$2" 50 0.05 slow "$2"
+' _ "$COMMON" "$OWN" &
+outer=$!
+for _ in $(seq 1 100); do [ -e "$OWN.started" ] && break; sleep 0.05; done
+[ -e "$OWN.started" ] || fail "no-BASHPID lock holder never started"
+kill -9 "$outer" 2>/dev/null || true
+wait "$outer" 2>/dev/null || true
+PATH="$NOFLOCK_BIN" bash -c '
+    source "$1"
+    second() { echo second >> "$1.log"; }
+    vix_with_lock "$2" 100 0.05 second "$2"
+' _ "$COMMON" "$OWN"
+assert_eq "$(tr '\n' ' ' < "$OWN.log")" "first second " "no-BASHPID lock owner must be the live subshell (waiter ran concurrently)"
+[ ! -e "$OWN.lock.pid" ] || fail "no-BASHPID vix_with_lock left lock file behind"
 
 # 6. vix_discover_hub_host: unique same-user hub only
 STUB_TS="$TMP/ts-bin"
