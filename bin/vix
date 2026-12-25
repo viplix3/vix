@@ -262,8 +262,6 @@ EOF
 
             _write_account_slots() {
                 # agent-deck reads the candidate copy via XDG_CONFIG_HOME: it is the only slot reader.
-                _vix_vdir="$(mktemp -d "${ad_dir}/.vix-account.XXXXXX")" || return 1
-                trap '[ -n "${_vix_vdir:-}" ] && rm -rf "$_vix_vdir"' EXIT
                 local cand="${_vix_vdir}/agent-deck/config.toml"
                 mkdir -p "${_vix_vdir}/agent-deck"
                 if [ -f "$ad_cfg" ]; then
@@ -321,8 +319,6 @@ EOF
                 elif [ -f "$ad_cfg" ]; then
                     chmod 600 "$ad_cfg"
                 fi
-                rm -rf "$_vix_vdir"
-                _vix_vdir=""
                 if [ "${#notes[@]}" -gt 0 ]; then
                     printf '%s\n' "${notes[@]}"
                 fi
@@ -331,15 +327,10 @@ EOF
                 fi
             }
 
-            local lock_file="${ad_dir}/.config.toml.lock"
-            if command -v flock >/dev/null 2>&1; then
-                (
-                    flock 9
-                    _write_account_slots
-                ) 9>"$lock_file"
-            else
-                _write_account_slots
-            fi
+            # The temp dir's EXIT trap stays out here: vix_with_lock's no-flock path sets its own.
+            _vix_vdir="$(mktemp -d "${ad_dir}/.vix-account.XXXXXX")" || return 1
+            trap 'rm -rf "$_vix_vdir"' EXIT
+            vix_with_lock "${ad_dir}/.config.toml" 300 0.1 _write_account_slots
             ;;
         *)
             echo "Unknown account command: ${action} (usage: vix account add|ls)" >&2

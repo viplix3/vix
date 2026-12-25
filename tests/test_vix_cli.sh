@@ -36,6 +36,7 @@ if [ -n "${FAKE_ACCOUNTS_TOML:-}" ] && [ "${1:-}" = accounts ]; then
     # else the legacy ~/.agent-deck/config.toml. FAKE_ACCOUNTS_TOML=lenient models agent-deck's parser
     # accepting what strict TOML rejects (e.g. a table added to an inline one).
     h=claude; [ "${2:-}" = --harness ] && h="$3"
+    [ -z "${FAKE_ACCOUNTS_DELAY:-}" ] || sleep "$FAKE_ACCOUNTS_DELAY"   # widens race windows in lock tests
     exec "$STUB_PY" -I -c '
 import json, os, sys, tomllib
 path = os.path.join(os.environ["XDG_CONFIG_HOME"], "agent-deck", "config.toml")
@@ -342,6 +343,22 @@ assert_eq "$out" "CFG=$HOME/custom-work-cfg" "bin/claude-work should load CLAUDE
 # The stub emulates 'agent-deck accounts' with tomllib (STUB_PY keeps it working when python3 is hidden).
 STUB_PY="$(command -v python3)"
 export STUB_PY FAKE_ACCOUNTS_TOML=1
+# path_without <cmd>: prints $PATH with <cmd> hidden. A dir holding <cmd> is mirrored without it,
+# so its siblings (e.g. bash) stay reachable.
+path_without() {
+    local d f out="" n=0 dirs=()
+    IFS=: read -r -a dirs <<<"$PATH"
+    for d in "${dirs[@]}"; do
+        if [ -x "$d/$1" ]; then
+            n=$((n + 1))
+            mkdir -p "$TMP/no-$1-$n"
+            for f in "$d"/*; do [ "${f##*/}" = "$1" ] || ln -sf "$f" "$TMP/no-$1-$n/"; done
+            d="$TMP/no-$1-$n"
+        fi
+        out="${out:+$out:}$d"
+    done
+    printf '%s' "$out"
+}
 AD_CFG="$XDG_CONFIG_HOME/agent-deck/config.toml"
 rm -rf "$XDG_CONFIG_HOME/agent-deck"
 assert_eq "$("$VIX_BIN" account ls)" "(no profiles configured)" "vix account ls when config missing"
@@ -481,18 +498,7 @@ grep -qE "^leg +claude +${HOME}/\.claude-leg$" <<<"$out" || fail "vix account ls
 rm -rf "$HOME/.agent-deck"
 
 # 13e6. Without agent-deck on PATH, add and ls fail and say it is required.
-# A PATH dir holding agent-deck is mirrored without it, so its siblings (e.g. bash) stay reachable.
-NO_AD_PATH="" mirror_n=0
-IFS=: read -r -a path_dirs <<<"$PATH"
-for d in "${path_dirs[@]}"; do
-    if [ -x "$d/agent-deck" ]; then
-        mirror_n=$((mirror_n + 1))
-        mkdir -p "$TMP/no-ad-$mirror_n"
-        for f in "$d"/*; do [ "${f##*/}" = agent-deck ] || ln -s "$f" "$TMP/no-ad-$mirror_n/"; done
-        d="$TMP/no-ad-$mirror_n"
-    fi
-    NO_AD_PATH="${NO_AD_PATH:+$NO_AD_PATH:}$d"
-done
+NO_AD_PATH="$(path_without agent-deck)"
 PATH="$NO_AD_PATH" command -v agent-deck >/dev/null && fail "test PATH must hide agent-deck"
 for sub in ls add; do
     args=(account "$sub"); [ "$sub" = add ] && args+=(noad claude)
@@ -509,6 +515,22 @@ pid2=$!
 wait "$pid1" "$pid2"
 grep -qxF '[profiles.conc1.claude]' "$AD_CFG" || fail "concurrent add lost conc1"
 grep -qxF '[profiles.conc2.claude]' "$AD_CFG" || fail "concurrent add lost conc2"
+
+# Without flock (e.g. stock macOS), concurrent adds still serialize and leave no lock or temp files
+NO_FLOCK_PATH="$(path_without flock)"
+PATH="$NO_FLOCK_PATH" command -v flock >/dev/null && fail "test PATH must hide flock"
+rm -f "$AD_CFG"
+pids=()
+for i in 1 2 3 4; do
+    FAKE_ACCOUNTS_DELAY=0.3 PATH="$NO_FLOCK_PATH" "$VIX_BIN" account add "nf$i" claude >/dev/null &
+    pids+=("$!")
+done
+wait "${pids[@]}"
+for i in 1 2 3 4; do
+    grep -qxF "[profiles.nf$i.claude]" "$AD_CFG" || fail "no-flock concurrent add lost nf$i: $(cat "$AD_CFG")"
+done
+leftover="$(find "$XDG_CONFIG_HOME/agent-deck" -name '.vix-account.*' -o -name '*.pid')"
+[ -z "$leftover" ] || fail "no-flock add left files behind: $leftover"
 
 # 13e. Validation, TOML-injection, symlink, and legacy-config guards fail closed (clean config state)
 rm -f "$AD_CFG"
