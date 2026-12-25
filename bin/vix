@@ -303,8 +303,14 @@ EOF
                     local strict_ok=1
                     if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import tomllib' 2>/dev/null; then
                         python3 -I -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$cand" 2>/dev/null || strict_ok=0
-                    elif grep -Eq "^[[:space:]]*(profiles|(profiles\.)?${name})[[:space:]]*=[[:space:]]*\{" "$cand"; then
-                        # shortcut: grep sees only bare-key inline forms, not quoted or escaped keys; Python 3.11+ checks them all.
+                    elif awk -v n="$name" '
+                        { line = $0; sub(/#.*/, "", line) }
+                        line ~ /^[[:space:]]*\[/ { hdr = line; gsub(/[[:space:]"\047]/, "", hdr); next }
+                        hdr == "" && line ~ "^[[:space:]]*[\"\047]?profiles[\"\047]?[[:space:]]*(\\.[[:space:]]*[\"\047]?" n "[\"\047]?[[:space:]]*)?=[[:space:]]*\\{" { bad = 1 }
+                        hdr == "[profiles]" && line ~ "^[[:space:]]*[\"\047]?" n "[\"\047]?[[:space:]]*=[[:space:]]*\\{" { bad = 1 }
+                        END { exit !bad }' "$cand"; then
+                        # shortcut: finds profiles.<name> defined inline at the root or under [profiles] (bare or quoted keys);
+                        # misses escaped keys and multiline-string tricks, which Python 3.11+ tomllib checks.
                         strict_ok=0
                     fi
                     if ! XDG_CONFIG_HOME="$_vix_vdir" agent-deck accounts --json >/dev/null || [ "$strict_ok" -eq 0 ]; then

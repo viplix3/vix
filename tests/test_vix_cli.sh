@@ -449,7 +449,9 @@ export FAKE_ACCOUNTS_TOML=lenient
 for conflict in \
     $'[profiles]\nc1 = { codex = { config_dir = "~/.c1" } }\n' \
     $'profiles.c1 = { codex = { config_dir = "~/.c1" } }\n' \
-    $'profiles = { c1 = { codex = { config_dir = "~/.c1" } } }\n'; do
+    $'profiles = { c1 = { codex = { config_dir = "~/.c1" } } }\n' \
+    $'[profiles]\n"c1" = { codex = { config_dir = "~/.c1" } }\n' \
+    $'[ "profiles" ] # slots\n\x27c1\x27 = { codex = { config_dir = "~/.c1" } }\n'; do
     for py_dir in "" "$NO_PY_BIN:"; do
         printf '%s' "$conflict" > "$AD_CFG"
         before_toml="$(cat "$AD_CFG")"
@@ -459,10 +461,15 @@ for conflict in \
         assert_eq "$(cat "$AD_CFG")" "$before_toml" "refused inline-table write must leave file untouched: $conflict"
     done
 done
-# An inline table for a different profile does not block a new one
-printf '[profiles]\nother = { codex = { config_dir = "~/.o" } }\n' > "$AD_CFG"
-PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add c1 claude >/dev/null || fail "another profile's inline table must not block add"
-grep -qxF '[profiles.c1.claude]' "$AD_CFG" || fail "missing [profiles.c1.claude] next to another inline profile"
+# Same-named inline tables outside [profiles] (or another profile's slot) do not block a valid add
+for ok_toml in \
+    $'[profiles]\nother = { codex = { config_dir = "~/.o" } }\n' \
+    $'[groups]\nc1 = { claude = { config_dir = "~/.g" } }\n' \
+    $'[profiles.other]\nc1 = { config_dir = "~/.o" }\n'; do
+    printf '%s' "$ok_toml" > "$AD_CFG"
+    out="$(PATH="$NO_PY_BIN:$PATH" "$VIX_BIN" account add c1 claude 2>&1)" || fail "valid add must not be refused: $ok_toml / $out"
+    grep -qxF '[profiles.c1.claude]' "$AD_CFG" || fail "missing [profiles.c1.claude] after: $ok_toml"
+done
 export FAKE_ACCOUNTS_TOML=1
 
 # 13e5. vix account ls asks agent-deck even without the XDG config (agent-deck falls back to ~/.agent-deck)
@@ -473,12 +480,20 @@ out="$("$VIX_BIN" account ls)"
 grep -qE "^leg +claude +${HOME}/\.claude-leg$" <<<"$out" || fail "vix account ls must show slots from agent-deck's legacy config: $out"
 rm -rf "$HOME/.agent-deck"
 
-# 13e6. Without agent-deck on PATH, add and ls fail and say it is required
-NO_AD_PATH=""
+# 13e6. Without agent-deck on PATH, add and ls fail and say it is required.
+# A PATH dir holding agent-deck is mirrored without it, so its siblings (e.g. bash) stay reachable.
+NO_AD_PATH="" mirror_n=0
 IFS=: read -r -a path_dirs <<<"$PATH"
 for d in "${path_dirs[@]}"; do
-    [ -x "$d/agent-deck" ] || NO_AD_PATH="${NO_AD_PATH:+$NO_AD_PATH:}$d"
+    if [ -x "$d/agent-deck" ]; then
+        mirror_n=$((mirror_n + 1))
+        mkdir -p "$TMP/no-ad-$mirror_n"
+        for f in "$d"/*; do [ "${f##*/}" = agent-deck ] || ln -s "$f" "$TMP/no-ad-$mirror_n/"; done
+        d="$TMP/no-ad-$mirror_n"
+    fi
+    NO_AD_PATH="${NO_AD_PATH:+$NO_AD_PATH:}$d"
 done
+PATH="$NO_AD_PATH" command -v agent-deck >/dev/null && fail "test PATH must hide agent-deck"
 for sub in ls add; do
     args=(account "$sub"); [ "$sub" = add ] && args+=(noad claude)
     if out="$(PATH="$NO_AD_PATH" "$VIX_BIN" "${args[@]}" 2>&1)"; then fail "vix account $sub must fail without agent-deck: $out"; fi
