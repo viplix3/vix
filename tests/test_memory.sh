@@ -1119,6 +1119,18 @@ grep -qF "stagedrop.tailnet.ts.net: SSH failed: Connection closed by stagedrop.t
 grep -qF "ssh-error" "$XDG_STATE_HOME/vix/memory-sync-status/stagedrop.tailnet.ts.net" \
     || fail "staging failure must be recorded with its cause: $(cat "$XDG_STATE_HOME/vix/memory-sync-status/stagedrop.tailnet.ts.net")"
 
+# 12g. Each peer is announced before its SSH work starts, so a slow peer does not look like a hang.
+s12g_out="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" 2>&1)" || fail "12g sync failed: $s12g_out"
+[ "$(grep -n -m1 -F "Syncing with user@pc-b.tailnet.ts.net..." <<<"$s12g_out" | cut -d: -f1)" = 1 ] \
+    || fail "sync must announce the peer before anything else: $s12g_out"
+grep -qF "Synced memory with user@pc-b.tailnet.ts.net" <<<"$s12g_out" || fail "12g: peer did not sync: $s12g_out"
+s12g_check="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
+    "$MEM_BIN" check --peer "user@pc-b.tailnet.ts.net" 2>&1)" || fail "12g check failed: $s12g_check"
+grep -qF "Checking user@pc-b.tailnet.ts.net..." <<<"$s12g_check" || fail "check must announce the peer: $s12g_check"
+s12g_dry="$(PATH="$STUB_BIN:$PATH" "$MEM_BIN" sync --dry-run --peer "user@pc-b.tailnet.ts.net" 2>&1)"
+if grep -qF "Syncing with" <<<"$s12g_dry"; then fail "dry-run must not announce a sync: $s12g_dry"; fi
+
 # 12e. enable-sync reports peers that are not ready but still enables the timer.
 if ! s12_enable="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SYSD_BIN:$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
     env -u VIX_AUTO_PROFILE -u VIX_MEMORY_SYNC_PROFILES "$MEM_BIN" enable-sync 2>&1)"; then
