@@ -1,3 +1,10 @@
+## [0.5.2] - 2026-12-26
+
+### Bug Fixes
+
+- *(install)* Link vix rules and skills into every agent-deck Claude account ([#32](https://github.com/viplix3/vix/pull/32))
+- *(fleet)* Say that status is waiting on the hub instead of sitting blank ([#33](https://github.com/viplix3/vix/pull/33))
+- *(memory)* Explain SSH failures per peer, add check and status, honor ssh_config User ([#34](https://github.com/viplix3/vix/pull/34))
 ## [0.5.1] - 2026-12-25
 
 ### Bug Fixes
