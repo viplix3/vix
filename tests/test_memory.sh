@@ -1030,6 +1030,10 @@ if [ "${1:-}" = "-G" ]; then
     exit 0
 fi
 echo "$*" >> "$TMP/sshfail.log"
+# 12g: record whether the peer was already announced on stderr when real SSH work started.
+if [ -n "${ANNOUNCE_ERR:-}" ]; then
+    if grep -qF "$ANNOUNCE_WANT" "$ANNOUNCE_ERR"; then echo announced; else echo silent; fi >> "$TMP/announce.log"
+fi
 case "$host" in
     hk-unknown*) printf 'No ED25519 host key is known for %s and you have requested strict checking.\nHost key verification failed.\n' "$host" >&2; exit 255 ;;
     hk-changed*) printf '@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@\nThe fingerprint for the ED25519 key sent by the remote host is\nSHA256:AbCdEf0123456789+/xyz.\nHost key verification failed.\n' >&2; exit 255 ;;
@@ -1120,10 +1124,13 @@ grep -qF "ssh-error" "$XDG_STATE_HOME/vix/memory-sync-status/stagedrop.tailnet.t
     || fail "staging failure must be recorded with its cause: $(cat "$XDG_STATE_HOME/vix/memory-sync-status/stagedrop.tailnet.ts.net")"
 
 # 12g. Each peer is announced before its SSH work starts, so a slow peer does not look like a hang.
+s12g_err="$TMP/12g.err"
+rm -f "$TMP/announce.log"
 s12g_out="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
-    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" 2>&1)" || fail "12g sync failed: $s12g_out"
-[ "$(grep -n -m1 -F "Syncing with user@pc-b.tailnet.ts.net..." <<<"$s12g_out" | cut -d: -f1)" = 1 ] \
-    || fail "sync must announce the peer before anything else: $s12g_out"
+    ANNOUNCE_ERR="$s12g_err" ANNOUNCE_WANT="Syncing with user@pc-b.tailnet.ts.net..." \
+    "$MEM_BIN" sync --peer "user@pc-b.tailnet.ts.net" 2>"$s12g_err")" || fail "12g sync failed: $s12g_out $(cat "$s12g_err")"
+[ -s "$TMP/announce.log" ] || fail "12g: the ssh stub never ran"
+if grep -q silent "$TMP/announce.log"; then fail "sync must announce the peer before its first SSH call: $(cat "$TMP/announce.log")"; fi
 grep -qF "Synced memory with user@pc-b.tailnet.ts.net" <<<"$s12g_out" || fail "12g: peer did not sync: $s12g_out"
 s12g_check="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
     "$MEM_BIN" check --peer "user@pc-b.tailnet.ts.net" 2>&1)" || fail "12g check failed: $s12g_check"
