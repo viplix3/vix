@@ -35,7 +35,7 @@ Settings (~/.config/vix/memory.env, mode 600):
                             only; list additional profiles like 'default,work' on every work PC)
   VIX_MEMORY_DIR            Override memory root (default: ~/.local/state/vix/memory)
   VIX_MEMORY_PEERS          Explicit space/comma-separated peer list (default: Tailscale auto)
-                            Auto-discovered peers use ~/.ssh/config (e.g. 'Host jetson*' + 'User robot')
+                            Auto-discovered peers use ~/.ssh/config 'User' (use an account only you use)
   VIX_HOST_ID               Explicit per-machine host ID (default: persisted in ~/.config/vix/host-id)
 EOF
 }
@@ -727,9 +727,9 @@ record_peer_status() {
     mkdir -p "$SYNC_STATUS_DIR" && chmod 700 "$SYNC_STATUS_DIR" || return 0
     tmp="$(mktemp "${SYNC_STATUS_DIR}/.tmp.XXXXXX")" || return 0
     if printf '%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" > "$tmp" && chmod 600 "$tmp"; then
-        mv -f "$tmp" "${SYNC_STATUS_DIR}/$1" || rm -f "$tmp"
+        mv -f "$tmp" "${SYNC_STATUS_DIR}/$1" || rm -f "$tmp" || true
     else
-        rm -f "$tmp"
+        rm -f "$tmp" || true
     fi
 }
 
@@ -753,14 +753,15 @@ report_ssh_failure() {
     last="$(printf '%s\n' "$err" | awk 'NF { l = $0 } END { print l }')"
     if [ "$rc" -ne 255 ]; then
         PEER_CLASS="remote-error"
-        echo "warn: peer ${peer}: SSH works, but preparing its vix memory dir failed (exit ${rc}): ${last:-no output}" >&2
+        echo "warn: peer ${peer}: SSH works, but the remote setup step failed (exit ${rc}): ${last:-no output}" >&2
         return 0
     fi
     case "$err" in
         *"REMOTE HOST IDENTIFICATION HAS CHANGED"*)
             PEER_CLASS="host-key-changed"
             echo "warn: peer ${peer}: its SSH host key CHANGED since this PC last connected. The PC may have been reinstalled, or someone may be intercepting the connection; vix will not fix this for you." >&2
-            echo "  fix: on ${host} itself run 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'. Only if it matches the fingerprint ssh shows, run 'ssh-keygen -R ${host}', then 'ssh ${peer}' once." >&2
+            echo "  fix: on ${host} itself run 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'. Only if it matches the fingerprint below, run 'ssh-keygen -R ${host}', then 'ssh ${peer}' once." >&2
+            grep -m1 -o 'SHA256:[A-Za-z0-9+/=]*' <<<"$err" | sed 's/^/  fingerprint ssh received: /' >&2 || true
             ;;
         *"host key is known"*|*"Host key verification failed"*)
             PEER_CLASS="host-key-unknown"
@@ -1036,7 +1037,8 @@ EOF
         # Push into a private remote staging dir, then install under receiver tier locks with
         # byte-prefix monotonicity verification and immediate remote PROJECT.md/FEATURE.md compile.
         local remote_stage=""
-        if ! remote_stage="$({
+        local stage_rc=0
+        remote_stage="$({
             printf "remote_mem='%s'\n" "$remote_mem"
             cat <<'EOF'
 set -eu
@@ -1046,10 +1048,11 @@ d="$(mktemp -d "${remote_mem}/.vix-push-stage.XXXXXX")"
 chmod 700 "$d"
 printf '%s\n' "$d"
 EOF
-        } | ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" 'sh -s' 2>"${SYNC_TMP}/stage-${peer_idx}.err")"; then
+        } | ssh -o BatchMode=yes -o ConnectTimeout=8 "$peer" 'sh -s' 2>"${SYNC_TMP}/stage-${peer_idx}.err")" || stage_rc=$?
+        if [ "$stage_rc" -ne 0 ]; then
             echo "warn: failed to create remote push staging dir on ${peer}" >&2
             PEER_CLASS=""
-            report_ssh_failure "$peer" 1 "${SYNC_TMP}/stage-${peer_idx}.err"
+            report_ssh_failure "$peer" "$stage_rc" "${SYNC_TMP}/stage-${peer_idx}.err"
             failed=$((failed + 1))
             continue
         fi

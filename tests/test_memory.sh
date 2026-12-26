@@ -1032,12 +1032,19 @@ fi
 echo "$*" >> "$TMP/sshfail.log"
 case "$host" in
     hk-unknown*) printf 'No ED25519 host key is known for %s and you have requested strict checking.\nHost key verification failed.\n' "$host" >&2; exit 255 ;;
-    hk-changed*) printf '@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@\nHost key verification failed.\n' >&2; exit 255 ;;
+    hk-changed*) printf '@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@\nThe fingerprint for the ED25519 key sent by the remote host is\nSHA256:AbCdEf0123456789+/xyz.\nHost key verification failed.\n' >&2; exit 255 ;;
     denied*|mac-c*) printf 'robot@%s: Permission denied (publickey).\n' "$host" >&2; exit 255 ;;
     down*)       printf 'ssh: connect to host %s port 22: Connection timed out\n' "$host" >&2; exit 255 ;;
     nodns*)      printf 'ssh: Could not resolve hostname %s: Name or service not known\n' "$host" >&2; exit 255 ;;
     odd*)        printf 'kex_exchange_identification: something weird\n' >&2; exit 255 ;;
     rfail*)      printf 'mkdir: cannot create directory: Permission denied\n' >&2; exit 1 ;;
+    stagedrop*)
+        # The probe works, then SSH drops while creating the push staging dir.
+        if [ "${!#}" = "sh -s" ]; then
+            script="$(cat)"
+            case "$script" in *vix-push-stage*) printf 'Connection closed by %s port 22\n' "$host" >&2; exit 255 ;; esac
+            printf '%s\n' "$script" | "$STUB_DIR/ssh" "$@"; exit $?
+        fi ;;
 esac
 exec "$STUB_DIR/ssh" "$@"
 EOF
@@ -1052,13 +1059,14 @@ s12_has "hk-unknown.tailnet.ts.net: this PC does not trust its SSH host key yet"
 s12_has "run 'ssh hk-unknown.tailnet.ts.net' once in a terminal"
 s12_has "hk-changed.tailnet.ts.net: its SSH host key CHANGED"
 s12_has "ssh-keygen -R hk-changed.tailnet.ts.net"
+s12_has "fingerprint ssh received: SHA256:AbCdEf0123456789+/xyz"
 s12_has "denied.tailnet.ts.net refused this PC's SSH key (logging in as robot)"
 s12_has "ssh-copy-id denied.tailnet.ts.net"
 s12_has "down.tailnet.ts.net did not answer on SSH"
 s12_has "tailscale ping down.tailnet.ts.net"
 s12_has "nodns.tailnet.ts.net: the name does not resolve"
 s12_has "kex_exchange_identification: something weird"
-s12_has "rfail.tailnet.ts.net: SSH works, but preparing its vix memory dir failed (exit 1)"
+s12_has "rfail.tailnet.ts.net: SSH works, but the remote setup step failed (exit 1)"
 if grep -qiE "StrictHostKeyChecking=(no|accept-new)|UserKnownHostsFile=/dev/null" <<<"$s12_out"; then
     fail "sync must never suggest weakening host key checks: $s12_out"
 fi
@@ -1087,6 +1095,13 @@ if grep -qF "Synced memory" <<<"$s12_check"; then fail "check must not sync: $s1
 s12_dry="$(USER=localuser PATH="$STUB_BIN:$PATH" "$MEM_BIN" sync --dry-run)"
 grep -qF "DRY-RUN P2P sync: pc-b.tailnet.ts.net " <<<"$s12_dry" || fail "discovered peer must be a bare host: $s12_dry"
 if grep -qF "localuser@" <<<"$s12_dry"; then fail "discovered peer forced the local username: $s12_dry"; fi
+
+# 12f. A drop while creating the push staging dir is reported as an SSH failure, with ssh's own line.
+s12f_out="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
+    "$MEM_BIN" sync --peer "stagedrop.tailnet.ts.net" 2>&1)" && fail "sync must fail when the only peer failed: $s12f_out"
+grep -qF "failed to create remote push staging dir on stagedrop.tailnet.ts.net" <<<"$s12f_out" || fail "staging failure not named: $s12f_out"
+grep -qF "stagedrop.tailnet.ts.net: SSH failed: Connection closed by stagedrop.tailnet.ts.net port 22" <<<"$s12f_out" \
+    || fail "staging drop must show ssh's own error, not a remote exit code: $s12f_out"
 
 # 12e. enable-sync reports peers that are not ready but still enables the timer.
 if ! s12_enable="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SYSD_BIN:$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
