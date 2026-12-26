@@ -1048,7 +1048,14 @@ case "$host" in
 esac
 exec "$STUB_DIR/ssh" "$@"
 EOF
-chmod +x "$SSHFAIL_BIN/ssh"
+# Log every transfer so tests can tell whether a command synced anything.
+cat > "$SSHFAIL_BIN/rsync" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "$TMP/sshfail-rsync.log"
+exec "$STUB_DIR/rsync" "$@"
+EOF
+chmod +x "$SSHFAIL_BIN/ssh" "$SSHFAIL_BIN/rsync"
 s12_out="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
     "$MEM_BIN" sync --peer "hk-unknown.tailnet.ts.net" --peer "hk-changed.tailnet.ts.net" --peer "denied.tailnet.ts.net" \
     --peer "down.tailnet.ts.net" --peer "nodns.tailnet.ts.net" --peer "odd.tailnet.ts.net" --peer "rfail.tailnet.ts.net" \
@@ -1071,6 +1078,7 @@ if grep -qiE "StrictHostKeyChecking=(no|accept-new)|UserKnownHostsFile=/dev/null
     fail "sync must never suggest weakening host key checks: $s12_out"
 fi
 grep -q "BatchMode=yes" "$TMP/sshfail.log" || fail "probe must keep BatchMode=yes"
+[ -s "$TMP/sshfail-rsync.log" ] || fail "12a: expected the good peer's transfers in the rsync log"
 if grep -qv "BatchMode=yes" "$TMP/sshfail.log"; then fail "every ssh call must keep BatchMode=yes: $(cat "$TMP/sshfail.log")"; fi
 
 # 12b. status shows the last result per peer, in private files.
@@ -1083,6 +1091,8 @@ case "$(ls -l "$XDG_STATE_HOME/vix/memory-sync-status/denied.tailnet.ts.net")" i
 
 # 12c. check probes without syncing and fails when a peer is not ready.
 : > "$TMP/sshfail.log"
+: > "$TMP/sshfail-rsync.log"
+s12_status_before="$(cd "$XDG_STATE_HOME/vix/memory-sync-status" && ls -la --time-style=full-iso && cat ./*)"
 if s12_check="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
     "$MEM_BIN" check --peer "user@pc-b.tailnet.ts.net" --peer "denied.tailnet.ts.net" 2>&1)"; then
     fail "check must fail when a peer is not ready: $s12_check"
@@ -1090,6 +1100,9 @@ fi
 grep -qF "ready: user@pc-b.tailnet.ts.net" <<<"$s12_check" || fail "check missing ready line: $s12_check"
 grep -qF "ssh-copy-id denied.tailnet.ts.net" <<<"$s12_check" || fail "check missing auth fix: $s12_check"
 if grep -qF "Synced memory" <<<"$s12_check"; then fail "check must not sync: $s12_check"; fi
+[ ! -s "$TMP/sshfail-rsync.log" ] || fail "check must not transfer files: $(cat "$TMP/sshfail-rsync.log")"
+[ "$(cd "$XDG_STATE_HOME/vix/memory-sync-status" && ls -la --time-style=full-iso && cat ./*)" = "$s12_status_before" ] \
+    || fail "check must not write sync status"
 
 # 12d. Discovered peers are not forced to the local username, so ~/.ssh/config User applies.
 s12_dry="$(USER=localuser PATH="$STUB_BIN:$PATH" "$MEM_BIN" sync --dry-run)"
@@ -1102,6 +1115,8 @@ s12f_out="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" 
 grep -qF "failed to create remote push staging dir on stagedrop.tailnet.ts.net" <<<"$s12f_out" || fail "staging failure not named: $s12f_out"
 grep -qF "stagedrop.tailnet.ts.net: SSH failed: Connection closed by stagedrop.tailnet.ts.net port 22" <<<"$s12f_out" \
     || fail "staging drop must show ssh's own error, not a remote exit code: $s12f_out"
+grep -qF "ssh-error" "$XDG_STATE_HOME/vix/memory-sync-status/stagedrop.tailnet.ts.net" \
+    || fail "staging failure must be recorded with its cause: $(cat "$XDG_STATE_HOME/vix/memory-sync-status/stagedrop.tailnet.ts.net")"
 
 # 12e. enable-sync reports peers that are not ready but still enables the timer.
 if ! s12_enable="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SYSD_BIN:$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \

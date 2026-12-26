@@ -1053,6 +1053,7 @@ EOF
             echo "warn: failed to create remote push staging dir on ${peer}" >&2
             PEER_CLASS=""
             report_ssh_failure "$peer" "$stage_rc" "${SYNC_TMP}/stage-${peer_idx}.err"
+            record_peer_status "$peer" "$PEER_CLASS"
             failed=$((failed + 1))
             continue
         fi
