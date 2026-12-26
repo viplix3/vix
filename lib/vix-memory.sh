@@ -891,6 +891,8 @@ cmd_sync() {
             echo "DRY-RUN P2P sync: ${peer} (host_id=${hid}, root=${MEM_ROOT})"
             continue
         fi
+        # A slow peer can take seconds (ConnectTimeout 8 s per SSH step): say who we are waiting on.
+        if [ "$check_only" -eq 1 ]; then echo "Checking ${peer}..." >&2; else echo "Syncing with ${peer}..." >&2; fi
         # Resolve remote absolute memory path AND peer's effective VIX_MEMORY_SYNC_PROFILES over SSH.
         # Invokes 'sh -s' with script on stdin so remote fish/csh login shells never parse POSIX syntax.
         [ "$check_only" -eq 1 ] || record_peer_status "$peer" "failed (run 'vix memory sync' to see why)"
