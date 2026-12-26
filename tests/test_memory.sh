@@ -1092,7 +1092,8 @@ case "$(ls -l "$XDG_STATE_HOME/vix/memory-sync-status/denied.tailnet.ts.net")" i
 # 12c. check probes without syncing and fails when a peer is not ready.
 : > "$TMP/sshfail.log"
 : > "$TMP/sshfail-rsync.log"
-s12_status_before="$(cd "$XDG_STATE_HOME/vix/memory-sync-status" && ls -la --time-style=full-iso && cat ./*)"
+# Inodes catch any rewrite: status writes always mv a fresh temp file into place.
+s12_status_before="$(cd "$XDG_STATE_HOME/vix/memory-sync-status" && ls -lai && cat ./*)"
 if s12_check="$(TMP="$TMP" STUB_DIR="$STUB_BIN" PATH="$SSHFAIL_BIN:$STUB_BIN:$PATH" FAKE_REMOTE_MEM="$PC_B_MEM" \
     "$MEM_BIN" check --peer "user@pc-b.tailnet.ts.net" --peer "denied.tailnet.ts.net" 2>&1)"; then
     fail "check must fail when a peer is not ready: $s12_check"
@@ -1101,7 +1102,7 @@ grep -qF "ready: user@pc-b.tailnet.ts.net" <<<"$s12_check" || fail "check missin
 grep -qF "ssh-copy-id denied.tailnet.ts.net" <<<"$s12_check" || fail "check missing auth fix: $s12_check"
 if grep -qF "Synced memory" <<<"$s12_check"; then fail "check must not sync: $s12_check"; fi
 [ ! -s "$TMP/sshfail-rsync.log" ] || fail "check must not transfer files: $(cat "$TMP/sshfail-rsync.log")"
-[ "$(cd "$XDG_STATE_HOME/vix/memory-sync-status" && ls -la --time-style=full-iso && cat ./*)" = "$s12_status_before" ] \
+[ "$(cd "$XDG_STATE_HOME/vix/memory-sync-status" && ls -lai && cat ./*)" = "$s12_status_before" ] \
     || fail "check must not write sync status"
 
 # 12d. Discovered peers are not forced to the local username, so ~/.ssh/config User applies.
