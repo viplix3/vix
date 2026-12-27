@@ -1,3 +1,9 @@
+## [0.5.3] - 2026-12-27
+
+### Bug Fixes
+
+- *(memory)* Announce each peer before syncing so a slow peer does not look hung ([#36](https://github.com/viplix3/vix/pull/36))
+- *(common)* Expand ~ in the work folder and warn when it does not exist ([#37](https://github.com/viplix3/vix/pull/37))
 ## [0.5.2] - 2026-12-26
 
 ### Bug Fixes
