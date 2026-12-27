@@ -136,7 +136,26 @@ run "$PRE_COMMIT"; expect 0 "renamed file with old em-dashes"
 printf 'x %s\n' "$DASH" >> renamed.md; git add renamed.md
 run "$PRE_COMMIT"; expect 1 "em-dash added to a renamed file"
 has "renamed.md:4" "line number in a renamed file"
+lacks "renamed.md:1" "untouched line reported in a renamed file"
 git reset -q --hard
+# GIT_DIFF_OPTS must not shift the reported line numbers.
+printf 'one %s\ntwo\nthree %s\nfour %s\n' "$DASH" "$DASH" "$DASH" > old.md; git add old.md
+run env GIT_DIFF_OPTS=-u3 "$PRE_COMMIT"; expect 1 "em-dash added under GIT_DIFF_OPTS"
+has "old.md:4" "line number under GIT_DIFF_OPTS"
+lacks "old.md:1" "untouched line reported under GIT_DIFF_OPTS"
+git reset -q --hard
+# A path is not a directory prefix: a new file named like a vacated directory
+# is all new, and a binary file under a new directory is not blamed on a rename.
+mkdir dir; printf 'old %s\n' "$DASH" > dir/old.md; git add dir; git commit -qm dir
+git mv dir/old.md moved.md; cp moved.md dir; git add dir
+run "$PRE_COMMIT"; expect 1 "new file where a directory was"
+# Either copy may be paired with the old file; the other one is new.
+case "$OUT" in *"dir:1"*|*"moved.md:1"*) ;; *) fail "new copy not reported: $OUT" ;; esac
+git reset -q --hard; git rm -rq dir; git commit -qm undir
+printf 'old %s\n' "$DASH" > solo; git add solo; git commit -qm solo
+git mv solo solo.md; mkdir solo; printf 'x %s\n\000' "$DASH" > solo/blob.bin; git add solo/blob.bin
+run "$PRE_COMMIT"; expect 0 "binary file in a new directory named like a renamed file"
+git reset -q --hard; rm -rf solo
 
 # A symlink replaced by a regular file is a type change, not a modification.
 ln -s nowhere swap; git add swap; git commit -qm swap
