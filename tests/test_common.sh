@@ -13,7 +13,7 @@ unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
       VIX_REMOTE_CONTROL VIX_AGY_REMOTE_CONTROL VIX_CLAUDE_REMOTE_CONTROL \
       VIX_ALLOW_DEFAULT_TOOLS \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
-      GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+      GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE _VIX_AUTO_DIR_WARNED
 
 TMP="$(cd -P "$(mktemp -d)" && pwd)"
 trap 'rm -rf "$TMP"' EXIT
@@ -109,6 +109,11 @@ missing_err="$(
 [ "$(grep -c 'does not exist' <<<"$missing_err")" = 1 ] || fail "a missing configured work folder must warn exactly once per process tree: $missing_err"
 grep -qF "$HOME/no-such-work" <<<"$missing_err" || fail "the warning must name the missing folder: $missing_err"
 if grep -q INSIDE <<<"$missing_err"; then fail "a missing work folder must not match: $missing_err"; fi
+
+legacy_err="$(
+    cd "$HOME/oss" && XDG_CONFIG_HOME="$TMP/empty-cfg" AGENT_CTL_WORK_DIR="$HOME/no-such-legacy" bash -c 'source "$1"; vix_load_config; vix_in_auto_dir "$AUTO_DIR" || true' _ "$COMMON" 2>&1
+)"
+grep -qF "$HOME/no-such-legacy does not exist" <<<"$legacy_err" || fail "a missing legacy AGENT_CTL_WORK_DIR must warn too: $legacy_err"
 
 default_err="$(
     cd "$HOME/oss" && XDG_CONFIG_HOME="$TMP/empty-cfg" bash -c 'source "$1"; vix_load_config; vix_in_auto_dir "$AUTO_DIR" || true' _ "$COMMON" 2>&1
