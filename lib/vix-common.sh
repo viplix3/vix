@@ -71,7 +71,10 @@ vix_load_config() {
 
     # AGENT_CTL_WORK_* are the legacy names from pre-rename agent-ctl/config.env.
     # shellcheck disable=SC2034
-    AUTO_DIR="${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}"
+    AUTO_DIR="$(vix_expand_tilde "${VIX_AUTO_PROFILE_DIR:-${AGENT_CTL_WORK_DIR:-$HOME/dev/work}}")"
+    # Only an explicitly configured folder warns when missing; most PCs have no ~/dev/work.
+    AUTO_DIR_CONFIGURED=0
+    [ -z "${VIX_AUTO_PROFILE_DIR:-}${AGENT_CTL_WORK_DIR:-}" ] || AUTO_DIR_CONFIGURED=1
     # shellcheck disable=SC2034
     AUTO_PROFILE="${VIX_AUTO_PROFILE:-${AGENT_CTL_WORK_ACCOUNT:-work}}"
 }
@@ -96,6 +99,10 @@ vix_in_auto_dir() {
     local resolved_auto resolved_pwd top_dir="" resolved_root="" resolved_common="" p
     resolved_auto="$(vix_resolved_auto_dir "${1:-${AUTO_DIR:-$HOME/dev/work}}")"
     [ -n "$resolved_auto" ] || return 1
+    if [ "${AUTO_DIR_CONFIGURED:-0}" = 1 ] && [ ! -d "$resolved_auto" ] && [ -z "${_VIX_AUTO_DIR_WARNED:-}" ]; then
+        echo "warn: the configured work folder ${resolved_auto} does not exist, so no folder gets the work profile. Check VIX_AUTO_PROFILE_DIR in ${CFG_BASE:-$HOME/.config}/vix/config.env." >&2
+        export _VIX_AUTO_DIR_WARNED=1  # once per process tree, not once per check
+    fi
     [ "$resolved_auto" != "/" ] || return 0
     resolved_pwd="$(pwd -P)"
     if top_dir="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top_dir" ]; then
