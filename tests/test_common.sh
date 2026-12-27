@@ -104,7 +104,7 @@ got="$(
 assert_eq "$got" "$HOME/tilde-work" "a quoted ~/ in VIX_AUTO_PROFILE_DIR must expand to \$HOME"
 
 missing_err="$(
-    cd "$HOME/oss" && VIX_AUTO_PROFILE_DIR="$HOME/no-such-work" bash -c 'source "$1"; vix_load_config; vix_in_auto_dir "$AUTO_DIR" && echo INSIDE; vix_in_auto_dir "$AUTO_DIR" && echo INSIDE; bash -c "source \"\$1\"; vix_load_config; vix_in_auto_dir \"\$AUTO_DIR\" || true" _ "$1" || true' _ "$COMMON" 2>&1
+    cd "$HOME/oss" && VIX_AUTO_PROFILE_DIR="$HOME/no-such-work" bash -c 'source "$1"; vix_load_config; vix_in_auto_dir "$AUTO_DIR" && echo INSIDE; vix_in_auto_dir "$AUTO_DIR" && echo INSIDE; bash -c "source \"\$1\"; vix_load_config; vix_in_auto_dir \"\$AUTO_DIR\" || true" _ "$1"' _ "$COMMON" 2>&1
 )"
 [ "$(grep -c 'does not exist' <<<"$missing_err")" = 1 ] || fail "a missing configured work folder must warn exactly once per process tree: $missing_err"
 grep -qF "$HOME/no-such-work" <<<"$missing_err" || fail "the warning must name the missing folder: $missing_err"
