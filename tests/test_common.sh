@@ -13,7 +13,7 @@ unset VIX_AUTO_PROFILE_DIR VIX_AUTO_PROFILE \
       VIX_REMOTE_CONTROL VIX_AGY_REMOTE_CONTROL VIX_CLAUDE_REMOTE_CONTROL \
       VIX_ALLOW_DEFAULT_TOOLS \
       VIX_HUB_SSH VIX_HUB_USER AGENT_CTL_HUB_SSH HUB_SSH \
-      GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+      GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE _VIX_AUTO_DIR_WARNED
 
 TMP="$(cd -P "$(mktemp -d)" && pwd)"
 trap 'rm -rf "$TMP"' EXIT
@@ -94,6 +94,36 @@ done
 # AUTO_DIR=/ protects the entire filesystem
 (cd "$HOME/oss" && vix_in_auto_dir "/") || fail "AUTO_DIR=/ must match any directory"
 assert_eq "$(vix_resolved_auto_dir "/")" "/" "vix_resolved_auto_dir must preserve /"
+
+# 2b. A configured work folder: a quoted "~/..." in config.env is expanded, and a configured
+#     folder that does not exist warns once per vix command (child processes included) instead of silently routing nothing.
+printf 'VIX_AUTO_PROFILE_DIR="~/tilde-work"\n' > "$TMP/tilde.env"
+got="$(
+    XDG_CONFIG_HOME="$TMP/tilde-cfg" bash -c 'mkdir -p "$XDG_CONFIG_HOME/vix"; cp "$2" "$XDG_CONFIG_HOME/vix/config.env"; source "$1"; vix_load_config; printf "%s" "$AUTO_DIR"' _ "$COMMON" "$TMP/tilde.env"
+)"
+assert_eq "$got" "$HOME/tilde-work" "a quoted ~/ in VIX_AUTO_PROFILE_DIR must expand to \$HOME"
+
+got="$(
+    VIX_AUTO_PROFILE_DIR=$'/srv/work\n' bash -c 'source "$1"; vix_load_config; printf "%s|" "$AUTO_DIR"' _ "$COMMON"
+)"
+assert_eq "$got" $'/srv/work\n|' "the configured work folder must reach AUTO_DIR byte for byte (no command substitution)"
+
+missing_err="$(
+    cd "$HOME/oss" && VIX_AUTO_PROFILE_DIR="$HOME/no-such-work" bash -c 'source "$1"; vix_load_config; vix_in_auto_dir "$AUTO_DIR" && echo INSIDE; vix_in_auto_dir "$AUTO_DIR" && echo INSIDE; bash -c "source \"\$1\"; vix_load_config; vix_in_auto_dir \"\$AUTO_DIR\" || true" _ "$1"' _ "$COMMON" 2>&1
+)"
+[ "$(grep -c 'does not exist' <<<"$missing_err")" = 1 ] || fail "a missing configured work folder must warn exactly once per vix command: $missing_err"
+grep -qF "$HOME/no-such-work" <<<"$missing_err" || fail "the warning must name the missing folder: $missing_err"
+if grep -q INSIDE <<<"$missing_err"; then fail "a missing work folder must not match: $missing_err"; fi
+
+legacy_err="$(
+    cd "$HOME/oss" && XDG_CONFIG_HOME="$TMP/empty-cfg" AGENT_CTL_WORK_DIR="$HOME/no-such-legacy" bash -c 'source "$1"; vix_load_config; vix_in_auto_dir "$AUTO_DIR" || true' _ "$COMMON" 2>&1
+)"
+grep -qF "$HOME/no-such-legacy does not exist" <<<"$legacy_err" || fail "a missing legacy AGENT_CTL_WORK_DIR must warn too: $legacy_err"
+
+default_err="$(
+    cd "$HOME/oss" && XDG_CONFIG_HOME="$TMP/empty-cfg" bash -c 'source "$1"; vix_load_config; vix_in_auto_dir "$AUTO_DIR" || true' _ "$COMMON" 2>&1
+)"
+assert_eq "$default_err" "" "the unconfigured default ~/dev/work must stay silent when it does not exist"
 
 # 3. vix_has_account_slot asks agent-deck (the parser that routes --account), never parses config.toml itself
 AD_STUB="$TMP/ad-stub"
