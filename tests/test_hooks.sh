@@ -151,12 +151,12 @@ rm -f "$(git rev-parse HEAD:old.md)"
 git reset -q --hard
 # A path is not a directory prefix: a new file named like a vacated directory
 # is all new, and a binary file under a new directory is not blamed on a rename.
-mkdir dir; printf 'old %s\n' "$DASH" > dir/old.md; git add dir; git commit -qm dir
-git mv dir/old.md moved.md; [ ! -d dir ] || rmdir dir; cp moved.md dir; git add dir
+mkdir dir; printf 'one\ntwo\nold %s\n' "$DASH" > dir/old.md; git add dir; git commit -qm dir
+# moved.md is an exact rename; dir is new (one extra line keeps it from pairing).
+git mv dir/old.md moved.md; [ ! -d dir ] || rmdir dir; { cat moved.md; echo four; } > dir; git add dir
 [ -f dir ] || fail "fixture: dir is not a regular file"
 run "$PRE_COMMIT"; expect 1 "new file where a directory was"
-# Either copy may be paired with the old file; the other one is new.
-case "$OUT" in *"  - dir:1"*|*"  - moved.md:1"*) ;; *) fail "new copy not reported: $OUT" ;; esac
+has "  - dir:3" "em-dash in the new file"
 git reset -q --hard; git rm -rq dir; git commit -qm undir
 printf 'old %s\n' "$DASH" > solo; git add solo; git commit -qm solo
 git mv solo solo.md; mkdir solo; printf 'x %s\n\000' "$DASH" > solo/blob.bin; git add solo/blob.bin
