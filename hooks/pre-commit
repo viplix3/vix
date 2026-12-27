@@ -46,7 +46,7 @@ matches() {
 # that contain an em-dash. Blob ids, not paths: a path would also match a
 # directory of that name.
 added_dash_lines() {
-    git diff -U0 --inter-hunk-context=0 --text --no-color --no-ext-diff --no-textconv "$1" "$2" \
+    git diff -U0 --inter-hunk-context=0 --text --no-color --no-ext-diff --no-textconv "$1" "$2" -- \
         | LC_ALL=C awk -v d="$EM_DASH" '
             /^@@ / { inh = 1; split($3, a, ","); n = substr(a[1], 2) + 0; next }
             !inh { next }
