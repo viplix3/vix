@@ -121,6 +121,23 @@ git mv blob.bin moved.bin; git rm -q "a b.txt"
 run "$PRE_COMMIT"; expect 0 "rename plus delete"
 git commit -qm moved
 
+# Em-dashes count only on lines the commit adds, so a file that already has
+# them (someone else's doc) can still be edited or renamed.
+printf 'one %s\ntwo\nthree %s\n' "$DASH" "$DASH" > old.md; git add old.md; git commit -qm old
+printf 'one %s\ntwo edited\nthree %s\nfour\n' "$DASH" "$DASH" > old.md; git add old.md
+run "$PRE_COMMIT"; expect 0 "em-dashes only on untouched lines"
+printf 'one %s\ntwo edited\nthree %s\nfour %s\n' "$DASH" "$DASH" "$DASH" > old.md; git add old.md
+run "$PRE_COMMIT"; expect 1 "em-dash on an added line"
+has "old.md:4" "added line number"
+lacks "old.md:1" "untouched line reported"
+git reset -q --hard
+git mv old.md renamed.md
+run "$PRE_COMMIT"; expect 0 "renamed file with old em-dashes"
+printf 'x %s\n' "$DASH" >> renamed.md; git add renamed.md
+run "$PRE_COMMIT"; expect 1 "em-dash added to a renamed file"
+has "renamed.md:4" "line number in a renamed file"
+git reset -q --hard
+
 # A symlink replaced by a regular file is a type change, not a modification.
 ln -s nowhere swap; git add swap; git commit -qm swap
 git rm -q swap; printf '%s\n' "$TOKEN" > swap; git add swap

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Git pre-commit hook: scan STAGED content for secrets and em-dashes (U+2014),
-# then run the repo's ./checks/run.sh --fast if it has one.
+# Git pre-commit hook: scan STAGED content for secrets (whole files) and
+# em-dashes (U+2014, only on lines the commit adds), then run the repo's
+# ./checks/run.sh --fast if it has one.
 # Bypass: VIX_SKIP_HOOKS=1
 set -euo pipefail
 
@@ -41,22 +42,38 @@ matches() {
     return "$rc"
 }
 
+# added_dash_lines <path...>: new-file line numbers of staged added lines that
+# contain an em-dash. A rename passes its old path too, so moved lines are not new.
+added_dash_lines() {
+    git --literal-pathspecs diff --cached -M -U0 --inter-hunk-context=0 --text --no-color --no-ext-diff --no-textconv -- "$@" \
+        | LC_ALL=C awk -v d="$EM_DASH" '
+            /^diff --git / { inh = 0; next }
+            /^@@ / { inh = 1; split($3, a, ","); n = substr(a[1], 2) + 0; next }
+            !inh { next }
+            /^\+/ { if (index($0, d)) print n; n++ }'
+}
+
 # T (type change) catches a symlink replaced by a regular file. Submodule
 # entries have no blob to scan.
-git diff --cached --name-only -z --diff-filter=ACMRT --ignore-submodules=all > "$list" \
+git diff --cached --name-status -z -M --diff-filter=ACMRT --ignore-submodules=all > "$list" \
     || die "cannot list staged files"
 
 secrets=()
 dashes=()
-while IFS= read -r -d '' rel; do
+while IFS= read -r -d '' status; do
+    old=""
+    case "$status" in R*|C*) IFS= read -r -d '' old || die "bad staged file list" ;; esac
+    IFS= read -r -d '' rel || die "bad staged file list"
     # ":0:" pins the stage, so a path like "1:foo" is not read as stage 1.
     git show ":0:$rel" > "$tmp" || die "cannot read staged content of $rel"
     if matches -q -a -E -e "$SECRET_PATTERN"; then
         secrets+=("$rel")
     fi
     nul_count="$(LC_ALL=C tr -cd '\000' < "$tmp" | wc -c)"
-    if [ "$nul_count" -eq 0 ] && matches -n -a -F -e "$EM_DASH" > "$work/hits"; then
-        while IFS=: read -r lineno _; do
+    if [ "$nul_count" -eq 0 ] && matches -q -a -F -e "$EM_DASH"; then
+        case "$status" in R*) set -- "$old" "$rel" ;; *) set -- "$rel" ;; esac
+        added_dash_lines "$@" > "$work/hits" || die "cannot diff staged content of $rel"
+        while IFS= read -r lineno; do
             dashes+=("$rel:$lineno")
         done < "$work/hits"
     fi
