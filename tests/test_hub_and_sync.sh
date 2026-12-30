@@ -42,15 +42,17 @@ set -euo pipefail
 # SSH_MODE=check: the hub's login back into this machine waits on a Tailscale SSH check.
 # SSH_MODE=check-approve: like a person, approve the check only once its link has
 #   reached the terminal (join-hub's stderr, captured in $STUB_ERRLOG).
+# SSH_MODE=check-approve-fail: the same, but agent-deck is then missing (exit 1).
 # STUB_RUN_REMOTE=1: run the registration script locally instead of faking it.
 case "$*" in
     *"' version"*)
-        case "${SSH_MODE:-}" in check|check-approve)
+        case "${SSH_MODE:-}" in check|check-approve|check-approve-fail)
             echo "# Tailscale SSH requires an additional check." >&2
             echo "# To authenticate, visit: https://login.tailscale.com/a/test" >&2
-            if [ "$SSH_MODE" = check-approve ]; then
+            if [ "$SSH_MODE" != check ]; then
                 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
                     if [ -n "${STUB_ERRLOG:-}" ] && grep -qF "login.tailscale.com/a/test" "$STUB_ERRLOG" 2>/dev/null; then
+                        [ "$SSH_MODE" = check-approve ] || exit 1
                         echo "Agent Deck v0.0.0-test"
                         exit 0
                     fi
@@ -210,6 +212,10 @@ if grep -qF "could not log in to the hub" <<<"$err"; then
 fi
 grep -qF '"action": "accept"' <<<"$err" || fail "Tailscale SSH check failure lacks the accept-rule fix: $err"
 grep -qF "autogroup:nonroot" <<<"$err" || fail "Tailscale SSH check failure lacks autogroup:nonroot: $err"
+grep -qF "can only log in" <<<"$err" || fail "an unapproved Tailscale SSH check is not reported as one: $err"
+if grep -qF "Warning:" <<<"$err" || grep -qF "could not run" <<<"$err"; then
+    fail "an unapproved Tailscale SSH check is reported as an approved one: $err"
+fi
 if grep -q "^remote add" "$HOME_REMOTE/agent-deck.calls" 2>/dev/null; then
     fail "join-hub.sh registered the machine although the hub cannot log in to it"
 fi
@@ -226,6 +232,22 @@ grep -q "^remote add laptop " "$HOME_REMOTE/agent-deck.calls" 2>/dev/null \
     || fail "an approved Tailscale SSH check did not register the machine"
 grep -qF "stale" "$errlog" && grep -qF '"action": "accept"' "$errlog" \
     || fail "an approved Tailscale SSH check lacks the warning and accept-rule fix: $(cat "$errlog")"
+# Approved, but agent-deck is missing there: say that, apart from the check-mode warning.
+rm -f "$HOME_REMOTE/agent-deck.calls"
+errlog="$TMP/check-approve-fail.err"
+rc=0
+HOME="$HOME_REMOTE" XDG_CONFIG_HOME="$HOME_REMOTE/.config" PATH="$STUB_BIN:$PATH" \
+    STUB_RUN_REMOTE=1 SSH_MODE=check-approve-fail STUB_ERRLOG="$errlog" \
+    "$REPO_DIR/join-hub.sh" >/dev/null 2>"$errlog" || rc=$?
+[ "$rc" -eq 1 ] || fail "an approved check with agent-deck missing must exit 1, got $rc: $(cat "$errlog")"
+grep -qF "could not run" "$errlog" || fail "an approved check with agent-deck missing does not name the failed command: $(cat "$errlog")"
+grep -qF "Warning:" "$errlog" || fail "an approved check with agent-deck missing drops the check-mode warning: $(cat "$errlog")"
+if grep -qF "can only log in" "$errlog"; then
+    fail "an approved check with agent-deck missing is reported as an unapproved check: $(cat "$errlog")"
+fi
+if grep -q "^remote add" "$HOME_REMOTE/agent-deck.calls" 2>/dev/null; then
+    fail "join-hub.sh registered the machine although agent-deck is missing there"
+fi
 rm -f "$HOME_REMOTE/agent-deck.calls"
 err="$(HOME="$HOME_REMOTE" XDG_CONFIG_HOME="$HOME_REMOTE/.config" PATH="$STUB_BIN:$PATH" \
     STUB_RUN_REMOTE=1 "$REPO_DIR/join-hub.sh" 2>&1 >/dev/null)" \

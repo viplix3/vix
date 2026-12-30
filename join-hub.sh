@@ -167,20 +167,30 @@ accept_rule_fix() {
 errf="$(mktemp)"
 trap 'rm -f "$errf"' EXIT
 # Shown live (a check link can be approved while ssh waits) and kept for the checks below.
-if ! with_timeout ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 "$TARGET" \
-    "test -x '$AD_PATH' && '$AD_PATH' version" 2>&1 | tee "$errf" >&2; then
-    if grep -qF "$ts_check" "$errf"; then
+# pipefail makes probe_rc ssh's status: 255 (or 124 from timeout) means the login itself
+# failed; anything else non-zero means the login worked and the command did not.
+probe_rc=0
+with_timeout ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 "$TARGET" \
+    "test -x '$AD_PATH' && '$AD_PATH' version" 2>&1 | tee "$errf" >&2 || probe_rc=$?
+checked=""
+grep -qF "$ts_check" "$errf" && checked=1
+if [ "$probe_rc" -eq 255 ] || [ "$probe_rc" -eq 124 ]; then
+    if [ -n "$checked" ]; then
         echo "Error: the hub can only log in to $TARGET after a browser approval (Tailscale SSH 'check' mode)." >&2
         accept_rule_fix
         echo "       Then rerun join-hub.sh." >&2
     else
-        echo "Error: the hub could not run $AD_PATH on $TARGET over SSH." >&2
+        echo "Error: the hub could not log in to $TARGET over SSH." >&2
     fi
     exit 1
 fi
-if grep -qF "$ts_check" "$errf"; then
+if [ -n "$checked" ]; then
     echo "Warning: the hub reached $TARGET only after a browser approval (Tailscale SSH 'check' mode)." >&2
     accept_rule_fix
+fi
+if [ "$probe_rc" -ne 0 ]; then
+    echo "Error: the hub logged in to $TARGET but could not run $AD_PATH (exit $probe_rc). Is agent-deck installed there?" >&2
+    exit 1
 fi
 
 "$HOME/.local/bin/agent-deck" remote rm "$NAME" </dev/null >/dev/null 2>&1 || true
