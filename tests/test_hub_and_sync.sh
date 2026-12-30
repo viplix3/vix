@@ -40,14 +40,26 @@ cat > "$STUB_BIN/ssh" <<'EOF'
 set -euo pipefail
 # SSH_MODE=denied: the hub rejects this machine's login (ssh exits 255).
 # SSH_MODE=check: the hub's login back into this machine waits on a Tailscale SSH check.
+# SSH_MODE=check-approve: like a person, approve the check only once its link has
+#   reached the terminal (join-hub's stderr, captured in $STUB_ERRLOG).
 # STUB_RUN_REMOTE=1: run the registration script locally instead of faking it.
 case "$*" in
     *"' version"*)
-        if [ "${SSH_MODE:-}" = check ]; then
+        case "${SSH_MODE:-}" in check|check-approve)
             echo "# Tailscale SSH requires an additional check." >&2
             echo "# To authenticate, visit: https://login.tailscale.com/a/test" >&2
+            if [ "$SSH_MODE" = check-approve ]; then
+                for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                    if [ -n "${STUB_ERRLOG:-}" ] && grep -qF "login.tailscale.com/a/test" "$STUB_ERRLOG" 2>/dev/null; then
+                        echo "Agent Deck v0.0.0-test"
+                        exit 0
+                    fi
+                    sleep 0.25
+                done
+            fi
             exit 255
-        fi
+            ;;
+        esac
         echo "Agent Deck v0.0.0-test"
         exit 0
         ;;
@@ -168,6 +180,16 @@ err="$(HOME="$HOME_DENIED" XDG_CONFIG_HOME="$HOME_DENIED/.config" PATH="$STUB_BI
 grep -qF -- "--hub <hub-user>@agent-deck-hub.tailnet.ts.net" <<<"$err" \
     || fail "rejected registration login lacks the --hub hint: $err"
 [ ! -f "$HOME_DENIED/.config/vix/hub.env" ] || fail "join-hub.sh saved hub.env after a rejected login"
+# VIX_HUB_USER only shapes an auto-discovered address, so an explicit --hub gets only the --hub advice.
+rc=0
+err="$(HOME="$HOME_DENIED" XDG_CONFIG_HOME="$HOME_DENIED/.config" PATH="$STUB_BIN:$PATH" SSH_MODE=denied \
+    "$REPO_DIR/join-hub.sh" --hub wrong@agent-deck-hub.tailnet.ts.net 2>&1 >/dev/null)" || rc=$?
+[ "$rc" -ne 0 ] || fail "join-hub.sh must fail when the hub rejects an explicit --hub login"
+grep -qF -- "--hub <hub-user>@agent-deck-hub.tailnet.ts.net" <<<"$err" \
+    || fail "rejected explicit --hub login lacks the --hub hint: $err"
+if grep -qF "VIX_HUB_USER" <<<"$err"; then
+    fail "rejected explicit --hub login suggests VIX_HUB_USER, which does not change that address: $err"
+fi
 
 # The registration script itself: the hub's login back into this machine must not need a
 # Tailscale SSH browser check, because the hub polls unattended and would show it as stale.
@@ -192,9 +214,25 @@ if grep -q "^remote add" "$HOME_REMOTE/agent-deck.calls" 2>/dev/null; then
     fail "join-hub.sh registered the machine although the hub cannot log in to it"
 fi
 [ ! -f "$HOME_REMOTE/.config/vix/hub.env" ] || fail "join-hub.sh saved hub.env after a failed registration"
+# The check link must reach the terminal while ssh waits, so it can be approved in time;
+# an approved check still registers, with a warning that the hub loses access later.
+errlog="$TMP/check-approve.err"
+rc=0
 HOME="$HOME_REMOTE" XDG_CONFIG_HOME="$HOME_REMOTE/.config" PATH="$STUB_BIN:$PATH" \
-    STUB_RUN_REMOTE=1 "$REPO_DIR/join-hub.sh" >/dev/null 2>&1 \
-    || fail "join-hub.sh registration script failed without a Tailscale SSH check"
+    STUB_RUN_REMOTE=1 SSH_MODE=check-approve STUB_ERRLOG="$errlog" \
+    "$REPO_DIR/join-hub.sh" >/dev/null 2>"$errlog" || rc=$?
+[ "$rc" -eq 0 ] || fail "the check link was not shown while ssh waited, so it could not be approved (rc=$rc): $(cat "$errlog")"
+grep -q "^remote add laptop " "$HOME_REMOTE/agent-deck.calls" 2>/dev/null \
+    || fail "an approved Tailscale SSH check did not register the machine"
+grep -qF "stale" "$errlog" && grep -qF '"action": "accept"' "$errlog" \
+    || fail "an approved Tailscale SSH check lacks the warning and accept-rule fix: $(cat "$errlog")"
+rm -f "$HOME_REMOTE/agent-deck.calls"
+err="$(HOME="$HOME_REMOTE" XDG_CONFIG_HOME="$HOME_REMOTE/.config" PATH="$STUB_BIN:$PATH" \
+    STUB_RUN_REMOTE=1 "$REPO_DIR/join-hub.sh" 2>&1 >/dev/null)" \
+    || fail "join-hub.sh registration script failed without a Tailscale SSH check: $err"
+if grep -qF "Warning:" <<<"$err"; then
+    fail "a registration without a Tailscale SSH check printed a warning: $err"
+fi
 grep -q "^remote add laptop " "$HOME_REMOTE/agent-deck.calls" 2>/dev/null \
     || fail "registration script did not add the remote: $(cat "$HOME_REMOTE/agent-deck.calls" 2>/dev/null)"
 

@@ -34,6 +34,7 @@ SAVED_HUB_SSH="${HUB_SSH:-}"
 HUB_SSH="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:-}}}"
 HUB_PUBKEY="${VIX_HUB_PUBKEY:-${AGENT_CTL_HUB_PUBKEY:-${HUB_PUBKEY:-}}}"
 EXPLICIT_HUB=""
+HUB_DISCOVERED=""
 PUBKEY_FILE=""
 REMOTE_NAME=""
 
@@ -73,8 +74,12 @@ fi
 # ssh exits 255 when it cannot log in at all (as opposed to a remote command failing).
 hub_login_hint() {
     echo "Error: could not log in to the hub as ${HUB_SSH}." >&2
-    echo "       If your username on the hub differs from this machine's ('${USER}')," >&2
-    echo "       pass --hub <hub-user>@${HUB_SSH#*@} or set VIX_HUB_USER=<hub-user>." >&2
+    if [ -n "$HUB_DISCOVERED" ]; then
+        echo "       If your username on the hub differs from this machine's ('${USER}')," >&2
+        echo "       pass --hub <hub-user>@${HUB_SSH#*@} or set VIX_HUB_USER=<hub-user>." >&2
+    else
+        echo "       If that is the wrong user or host, pass the right one: --hub <hub-user>@${HUB_SSH#*@}" >&2
+    fi
     echo "       The hub must also accept this machine's SSH key: add your public key" >&2
     echo "       (e.g. ~/.ssh/id_ed25519.pub) to ~/.ssh/authorized_keys of that user on the hub." >&2
 }
@@ -86,6 +91,7 @@ command -v jq >/dev/null 2>&1 || { echo "Error: jq is required." >&2; exit 1; }
 if [ -z "$HUB_SSH" ]; then
     if discovered_host="$(vix_discover_hub_host)" && [ -n "$discovered_host" ]; then
         HUB_SSH="${VIX_HUB_USER:-$USER}@${discovered_host}"
+        HUB_DISCOVERED=1
         echo "==> Auto-discovered hub on Tailscale: $HUB_SSH"
     else
         echo "Error: hub address not configured and could not auto-discover a unique same-user 'agent-deck-hub*' peer on Tailscale." >&2
@@ -149,25 +155,33 @@ NAME="$1"
 TARGET="$2"
 AD_PATH="$3"
 
-# Bounded: a Tailscale SSH check waits for a browser approval that never comes.
+# Bounded: a Tailscale SSH check waits for a browser approval that may never come.
 with_timeout() { if command -v timeout >/dev/null 2>&1; then timeout 30 "$@"; else "$@"; fi; }
+ts_check='Tailscale SSH requires an additional check'
+accept_rule_fix() {
+    echo "       The hub polls unattended, so this machine shows as stale once no approval is" >&2
+    echo "       current. In the Tailscale admin console (Access controls), give non-root logins" >&2
+    echo "       an ssh rule with \"action\": \"accept\" (keep \"check\" for root):" >&2
+    echo '         {"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot"]}' >&2
+}
 errf="$(mktemp)"
 trap 'rm -f "$errf"' EXIT
+# Shown live (a check link can be approved while ssh waits) and kept for the checks below.
 if ! with_timeout ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 "$TARGET" \
-    "test -x '$AD_PATH' && '$AD_PATH' version" 2>"$errf"; then
-    cat "$errf" >&2
-    if grep -q 'Tailscale SSH requires an additional check' "$errf"; then
+    "test -x '$AD_PATH' && '$AD_PATH' version" 2>&1 | tee "$errf" >&2; then
+    if grep -qF "$ts_check" "$errf"; then
         echo "Error: the hub can only log in to $TARGET after a browser approval (Tailscale SSH 'check' mode)." >&2
-        echo "       The hub polls unattended, so this machine would show as stale. In the Tailscale admin" >&2
-        echo "       console (Access controls), give non-root logins an ssh rule with \"action\": \"accept\":" >&2
-        echo '         {"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot"]}' >&2
-        echo "       (keep \"check\" for root), then rerun join-hub.sh." >&2
+        accept_rule_fix
+        echo "       Then rerun join-hub.sh." >&2
     else
         echo "Error: the hub could not run $AD_PATH on $TARGET over SSH." >&2
     fi
     exit 1
 fi
-cat "$errf" >&2
+if grep -qF "$ts_check" "$errf"; then
+    echo "Warning: the hub reached $TARGET only after a browser approval (Tailscale SSH 'check' mode)." >&2
+    accept_rule_fix
+fi
 
 "$HOME/.local/bin/agent-deck" remote rm "$NAME" </dev/null >/dev/null 2>&1 || true
 "$HOME/.local/bin/agent-deck" remote add "$NAME" "$TARGET" --agent-deck-path "$AD_PATH" </dev/null
