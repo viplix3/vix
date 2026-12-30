@@ -66,7 +66,8 @@ case "$*" in
         ;;
     *"bash -s"*)
         if [ "${STUB_RUN_REMOTE:-}" = 1 ]; then
-            while [ "$1" != "--" ]; do shift; done
+            while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+            [ "$#" -gt 0 ] || { echo "stub ssh: no -- before the registration arguments" >&2; exit 1; }
             exec bash -s "$@"
         fi
         cat >/dev/null
@@ -180,7 +181,11 @@ chmod +x "$HOME_REMOTE/.local/bin/agent-deck"
 rc=0
 err="$(HOME="$HOME_REMOTE" XDG_CONFIG_HOME="$HOME_REMOTE/.config" PATH="$STUB_BIN:$PATH" \
     STUB_RUN_REMOTE=1 SSH_MODE=check "$REPO_DIR/join-hub.sh" 2>&1 >/dev/null)" || rc=$?
-[ "$rc" -ne 0 ] || fail "join-hub.sh must fail when the hub's login back needs a Tailscale SSH check"
+[ "$rc" -eq 1 ] || fail "join-hub.sh must exit 1 (not a hub login failure) when the hub's login back needs a Tailscale SSH check, got $rc"
+grep -qF "https://login.tailscale.com/a/test" <<<"$err" || fail "Tailscale SSH check failure hides the raw check output: $err"
+if grep -qF "could not log in to the hub" <<<"$err"; then
+    fail "a Tailscale SSH check on this machine was reported as a failed login to the hub: $err"
+fi
 grep -qF '"action": "accept"' <<<"$err" || fail "Tailscale SSH check failure lacks the accept-rule fix: $err"
 grep -qF "autogroup:nonroot" <<<"$err" || fail "Tailscale SSH check failure lacks autogroup:nonroot: $err"
 if grep -q "^remote add" "$HOME_REMOTE/agent-deck.calls" 2>/dev/null; then
