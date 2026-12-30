@@ -38,6 +38,25 @@ EOF
 cat > "$STUB_BIN/ssh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+# SSH_MODE=denied: the hub rejects this machine's login (ssh exits 255).
+# SSH_MODE=check: the hub's login back into this machine waits on a Tailscale SSH check.
+# STUB_RUN_REMOTE=1: run the registration script locally instead of faking it.
+case "$*" in
+    *"' version"*)
+        if [ "${SSH_MODE:-}" = check ]; then
+            echo "# Tailscale SSH requires an additional check." >&2
+            echo "# To authenticate, visit: https://login.tailscale.com/a/test" >&2
+            exit 255
+        fi
+        echo "Agent Deck v0.0.0-test"
+        exit 0
+        ;;
+esac
+if [ "${SSH_MODE:-}" = denied ]; then
+    case "$*" in *"bash -s"*) cat >/dev/null ;; esac
+    echo "hub: Permission denied (publickey)." >&2
+    exit 255
+fi
 case "$*" in
     *"new-hub.tailnet.ts.net"*"cat ~/.ssh/id_ed25519.pub"*)
         echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINEWHUBKEY newhub@test"
@@ -46,6 +65,10 @@ case "$*" in
         echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTHUBKEY hub@test"
         ;;
     *"bash -s"*)
+        if [ "${STUB_RUN_REMOTE:-}" = 1 ]; then
+            while [ "$1" != "--" ]; do shift; done
+            exec bash -s "$@"
+        fi
         cat >/dev/null
         echo "registered remote"
         ;;
@@ -124,6 +147,27 @@ HOME="$HOME_JOIN" XDG_CONFIG_HOME="$HOME_JOIN/.config" PATH="$STUB_BIN:$PATH" \
 if grep -qF "stale-legacy-proj" "$HOME_JOIN/.config/vix/hub.env"; then
     fail "join-hub.sh leaked GCP_PROJECT from legacy hub.env when current hub.env exists"
 fi
+
+# A rejected hub login says how to name the hub user, which can differ from this machine's.
+HOME_DENIED="$TMP/home-denied"
+mkdir -p "$HOME_DENIED"
+rc=0
+err="$(HOME="$HOME_DENIED" XDG_CONFIG_HOME="$HOME_DENIED/.config" PATH="$STUB_BIN:$PATH" SSH_MODE=denied \
+    "$REPO_DIR/join-hub.sh" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" -ne 0 ] || fail "join-hub.sh must fail when the hub rejects the login"
+grep -qF -- "--hub <hub-user>@agent-deck-hub.tailnet.ts.net" <<<"$err" \
+    || fail "rejected hub key fetch lacks the --hub hint: $err"
+grep -qF "VIX_HUB_USER" <<<"$err" || fail "rejected hub key fetch lacks the VIX_HUB_USER hint: $err"
+# Same hint when the hub key is already known and only the registration login is rejected.
+printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTHUBKEY hub@test\n' > "$TMP/hub.pub"
+rc=0
+err="$(HOME="$HOME_DENIED" XDG_CONFIG_HOME="$HOME_DENIED/.config" PATH="$STUB_BIN:$PATH" SSH_MODE=denied \
+    "$REPO_DIR/join-hub.sh" --pubkey "$TMP/hub.pub" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" -ne 0 ] || fail "join-hub.sh must fail when the hub rejects the registration login"
+grep -qF -- "--hub <hub-user>@agent-deck-hub.tailnet.ts.net" <<<"$err" \
+    || fail "rejected registration login lacks the --hub hint: $err"
+[ ! -f "$HOME_DENIED/.config/vix/hub.env" ] || fail "join-hub.sh saved hub.env after a rejected login"
+
 
 # --- 2. sync.sh is strictly pull-only on clean main ---
 ORIGIN="$TMP/origin.git"

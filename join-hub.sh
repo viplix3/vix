@@ -70,6 +70,15 @@ if [ -n "$HUB_SSH" ] && [ -n "$SAVED_HUB_SSH" ] && [ "$HUB_SSH" != "$SAVED_HUB_S
     GCP_VM_NAME=""
 fi
 
+# ssh exits 255 when it cannot log in at all (as opposed to a remote command failing).
+hub_login_hint() {
+    echo "Error: could not log in to the hub as ${HUB_SSH}." >&2
+    echo "       If your username on the hub differs from this machine's ('${USER}')," >&2
+    echo "       pass --hub <hub-user>@${HUB_SSH#*@} or set VIX_HUB_USER=<hub-user>." >&2
+    echo "       The hub must also accept this machine's SSH key: add your public key" >&2
+    echo "       (e.g. ~/.ssh/id_ed25519.pub) to ~/.ssh/authorized_keys of that user on the hub." >&2
+}
+
 TS_BIN="$(vix_find_tailscale)"
 [ -n "$TS_BIN" ] || { echo "Error: tailscale is required." >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "Error: jq is required." >&2; exit 1; }
@@ -90,7 +99,15 @@ if [ -n "$PUBKEY_FILE" ]; then
     HUB_PUBKEY="$(tr -d '\r\n' < "$PUBKEY_FILE")"
 elif [ -z "$HUB_PUBKEY" ]; then
     echo "==> Fetching hub public SSH key from $HUB_SSH"
-    HUB_PUBKEY="$(ssh -o StrictHostKeyChecking=accept-new "$HUB_SSH" 'cat ~/.ssh/id_ed25519.pub' | tr -d '\r\n')"
+    fetch_rc=0
+    HUB_PUBKEY="$(ssh -o StrictHostKeyChecking=accept-new "$HUB_SSH" 'cat ~/.ssh/id_ed25519.pub' | tr -d '\r\n')" || fetch_rc=$?
+    if [ "$fetch_rc" -eq 255 ]; then
+        hub_login_hint
+        exit 1
+    elif [ "$fetch_rc" -ne 0 ]; then
+        echo "Error: could not read ~/.ssh/id_ed25519.pub on the hub (exit $fetch_rc)." >&2
+        exit 1
+    fi
 fi
 
 if [[ "$HUB_PUBKEY" == *$'\n'* ]] || [[ "$HUB_PUBKEY" == *$'\r'* ]] \
@@ -125,7 +142,8 @@ fi
 
 echo "==> Registering '$REMOTE_NAME' ($REMOTE_TARGET) on $HUB_SSH"
 echo "    (If Tailscale SSH prints a check link, click it once in your browser.)"
-ssh -o StrictHostKeyChecking=accept-new "$HUB_SSH" bash -s -- "$REMOTE_NAME" "$REMOTE_TARGET" "$AGENT_DECK_PATH" <<'REMOTE_EOF'
+reg_rc=0
+ssh -o StrictHostKeyChecking=accept-new "$HUB_SSH" bash -s -- "$REMOTE_NAME" "$REMOTE_TARGET" "$AGENT_DECK_PATH" <<'REMOTE_EOF' || reg_rc=$?
 set -euo pipefail
 NAME="$1"
 TARGET="$2"
@@ -153,6 +171,10 @@ if [ -f "$UNIT" ]; then
 fi
 "$HOME/.local/bin/agent-deck" remote list
 REMOTE_EOF
+if [ "$reg_rc" -ne 0 ]; then
+    [ "$reg_rc" -ne 255 ] || hub_login_hint
+    exit "$reg_rc"
+fi
 
 HUB_HOST="${HUB_SSH#*@}"
 (umask 077; mkdir -p "$VIX_CFG_DIR")
