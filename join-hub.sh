@@ -149,8 +149,25 @@ NAME="$1"
 TARGET="$2"
 AD_PATH="$3"
 
-ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 "$TARGET" \
-    "test -x '$AD_PATH' && '$AD_PATH' version"
+# Bounded: a Tailscale SSH check waits for a browser approval that never comes.
+with_timeout() { if command -v timeout >/dev/null 2>&1; then timeout 30 "$@"; else "$@"; fi; }
+errf="$(mktemp)"
+trap 'rm -f "$errf"' EXIT
+if ! with_timeout ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 "$TARGET" \
+    "test -x '$AD_PATH' && '$AD_PATH' version" 2>"$errf"; then
+    cat "$errf" >&2
+    if grep -q 'Tailscale SSH requires an additional check' "$errf"; then
+        echo "Error: the hub can only log in to $TARGET after a browser approval (Tailscale SSH 'check' mode)." >&2
+        echo "       The hub polls unattended, so this machine would show as stale. In the Tailscale admin" >&2
+        echo "       console (Access controls), give non-root logins an ssh rule with \"action\": \"accept\":" >&2
+        echo '         {"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot"]}' >&2
+        echo "       (keep \"check\" for root), then rerun join-hub.sh." >&2
+    else
+        echo "Error: the hub could not run $AD_PATH on $TARGET over SSH." >&2
+    fi
+    exit 1
+fi
+cat "$errf" >&2
 
 "$HOME/.local/bin/agent-deck" remote rm "$NAME" </dev/null >/dev/null 2>&1 || true
 "$HOME/.local/bin/agent-deck" remote add "$NAME" "$TARGET" --agent-deck-path "$AD_PATH" </dev/null

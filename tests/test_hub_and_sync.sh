@@ -168,6 +168,30 @@ grep -qF -- "--hub <hub-user>@agent-deck-hub.tailnet.ts.net" <<<"$err" \
     || fail "rejected registration login lacks the --hub hint: $err"
 [ ! -f "$HOME_DENIED/.config/vix/hub.env" ] || fail "join-hub.sh saved hub.env after a rejected login"
 
+# The registration script itself: the hub's login back into this machine must not need a
+# Tailscale SSH browser check, because the hub polls unattended and would show it as stale.
+HOME_REMOTE="$TMP/home-remote"
+mkdir -p "$HOME_REMOTE/.local/bin"
+cat > "$HOME_REMOTE/.local/bin/agent-deck" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$HOME/agent-deck.calls"
+EOF
+chmod +x "$HOME_REMOTE/.local/bin/agent-deck"
+rc=0
+err="$(HOME="$HOME_REMOTE" XDG_CONFIG_HOME="$HOME_REMOTE/.config" PATH="$STUB_BIN:$PATH" \
+    STUB_RUN_REMOTE=1 SSH_MODE=check "$REPO_DIR/join-hub.sh" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" -ne 0 ] || fail "join-hub.sh must fail when the hub's login back needs a Tailscale SSH check"
+grep -qF '"action": "accept"' <<<"$err" || fail "Tailscale SSH check failure lacks the accept-rule fix: $err"
+grep -qF "autogroup:nonroot" <<<"$err" || fail "Tailscale SSH check failure lacks autogroup:nonroot: $err"
+if grep -q "^remote add" "$HOME_REMOTE/agent-deck.calls" 2>/dev/null; then
+    fail "join-hub.sh registered the machine although the hub cannot log in to it"
+fi
+[ ! -f "$HOME_REMOTE/.config/vix/hub.env" ] || fail "join-hub.sh saved hub.env after a failed registration"
+HOME="$HOME_REMOTE" XDG_CONFIG_HOME="$HOME_REMOTE/.config" PATH="$STUB_BIN:$PATH" \
+    STUB_RUN_REMOTE=1 "$REPO_DIR/join-hub.sh" >/dev/null 2>&1 \
+    || fail "join-hub.sh registration script failed without a Tailscale SSH check"
+grep -q "^remote add laptop " "$HOME_REMOTE/agent-deck.calls" 2>/dev/null \
+    || fail "registration script did not add the remote: $(cat "$HOME_REMOTE/agent-deck.calls" 2>/dev/null)"
 
 # --- 2. sync.sh is strictly pull-only on clean main ---
 ORIGIN="$TMP/origin.git"
