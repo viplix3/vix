@@ -34,6 +34,7 @@ SAVED_HUB_SSH="${HUB_SSH:-}"
 HUB_SSH="${VIX_HUB_SSH:-${AGENT_CTL_HUB_SSH:-${HUB_SSH:-}}}"
 HUB_PUBKEY="${VIX_HUB_PUBKEY:-${AGENT_CTL_HUB_PUBKEY:-${HUB_PUBKEY:-}}}"
 EXPLICIT_HUB=""
+HUB_DISCOVERED=""
 PUBKEY_FILE=""
 REMOTE_NAME=""
 
@@ -70,6 +71,19 @@ if [ -n "$HUB_SSH" ] && [ -n "$SAVED_HUB_SSH" ] && [ "$HUB_SSH" != "$SAVED_HUB_S
     GCP_VM_NAME=""
 fi
 
+# ssh exits 255 when it cannot log in at all (as opposed to a remote command failing).
+hub_login_hint() {
+    echo "Error: could not log in to the hub as ${HUB_SSH}." >&2
+    if [ -n "$HUB_DISCOVERED" ]; then
+        echo "       If your username on the hub differs from this machine's ('${USER}')," >&2
+        echo "       pass --hub <hub-user>@${HUB_SSH#*@} or set VIX_HUB_USER=<hub-user>." >&2
+    else
+        echo "       If that is the wrong user or host, pass the right one: --hub <hub-user>@${HUB_SSH#*@}" >&2
+    fi
+    echo "       The hub must also accept this machine's SSH key: add your public key" >&2
+    echo "       (e.g. ~/.ssh/id_ed25519.pub) to ~/.ssh/authorized_keys of that user on the hub." >&2
+}
+
 TS_BIN="$(vix_find_tailscale)"
 [ -n "$TS_BIN" ] || { echo "Error: tailscale is required." >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "Error: jq is required." >&2; exit 1; }
@@ -77,6 +91,7 @@ command -v jq >/dev/null 2>&1 || { echo "Error: jq is required." >&2; exit 1; }
 if [ -z "$HUB_SSH" ]; then
     if discovered_host="$(vix_discover_hub_host)" && [ -n "$discovered_host" ]; then
         HUB_SSH="${VIX_HUB_USER:-$USER}@${discovered_host}"
+        HUB_DISCOVERED=1
         echo "==> Auto-discovered hub on Tailscale: $HUB_SSH"
     else
         echo "Error: hub address not configured and could not auto-discover a unique same-user 'agent-deck-hub*' peer on Tailscale." >&2
@@ -90,7 +105,15 @@ if [ -n "$PUBKEY_FILE" ]; then
     HUB_PUBKEY="$(tr -d '\r\n' < "$PUBKEY_FILE")"
 elif [ -z "$HUB_PUBKEY" ]; then
     echo "==> Fetching hub public SSH key from $HUB_SSH"
-    HUB_PUBKEY="$(ssh -o StrictHostKeyChecking=accept-new "$HUB_SSH" 'cat ~/.ssh/id_ed25519.pub' | tr -d '\r\n')"
+    fetch_rc=0
+    HUB_PUBKEY="$(ssh -o StrictHostKeyChecking=accept-new "$HUB_SSH" 'cat ~/.ssh/id_ed25519.pub' | tr -d '\r\n')" || fetch_rc=$?
+    if [ "$fetch_rc" -eq 255 ]; then
+        hub_login_hint
+        exit 1
+    elif [ "$fetch_rc" -ne 0 ]; then
+        echo "Error: could not read ~/.ssh/id_ed25519.pub on the hub (exit $fetch_rc)." >&2
+        exit 1
+    fi
 fi
 
 if [[ "$HUB_PUBKEY" == *$'\n'* ]] || [[ "$HUB_PUBKEY" == *$'\r'* ]] \
@@ -125,14 +148,50 @@ fi
 
 echo "==> Registering '$REMOTE_NAME' ($REMOTE_TARGET) on $HUB_SSH"
 echo "    (If Tailscale SSH prints a check link, click it once in your browser.)"
-ssh -o StrictHostKeyChecking=accept-new "$HUB_SSH" bash -s -- "$REMOTE_NAME" "$REMOTE_TARGET" "$AGENT_DECK_PATH" <<'REMOTE_EOF'
+reg_rc=0
+ssh -o StrictHostKeyChecking=accept-new "$HUB_SSH" bash -s -- "$REMOTE_NAME" "$REMOTE_TARGET" "$AGENT_DECK_PATH" <<'REMOTE_EOF' || reg_rc=$?
 set -euo pipefail
 NAME="$1"
 TARGET="$2"
 AD_PATH="$3"
 
-ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 "$TARGET" \
-    "test -x '$AD_PATH' && '$AD_PATH' version"
+# Bounded: a Tailscale SSH check waits for a browser approval that may never come.
+with_timeout() { if command -v timeout >/dev/null 2>&1; then timeout 30 "$@"; else "$@"; fi; }
+ts_check='Tailscale SSH requires an additional check'
+accept_rule_fix() {
+    echo "       The hub polls unattended, so this machine shows as stale once no approval is" >&2
+    echo "       current. In the Tailscale admin console (Access controls), give non-root logins" >&2
+    echo "       an ssh rule with \"action\": \"accept\" (keep \"check\" for root):" >&2
+    echo '         {"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot"]}' >&2
+}
+errf="$(mktemp)"
+trap 'rm -f "$errf"' EXIT
+# Shown live (a check link can be approved while ssh waits) and kept for the checks below.
+# pipefail makes probe_rc ssh's status: 255 (or 124 from timeout) means the login itself
+# failed; anything else non-zero means the login worked and the command did not.
+probe_rc=0
+with_timeout ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 "$TARGET" \
+    "test -x '$AD_PATH' && '$AD_PATH' version" 2>&1 | tee "$errf" >&2 || probe_rc=$?
+checked=""
+grep -qF "$ts_check" "$errf" && checked=1
+if [ "$probe_rc" -eq 255 ] || [ "$probe_rc" -eq 124 ]; then
+    if [ -n "$checked" ]; then
+        echo "Error: the hub can only log in to $TARGET after a browser approval (Tailscale SSH 'check' mode)." >&2
+        accept_rule_fix
+        echo "       Then rerun join-hub.sh." >&2
+    else
+        echo "Error: the hub could not log in to $TARGET over SSH." >&2
+    fi
+    exit 1
+fi
+if [ -n "$checked" ]; then
+    echo "Warning: the hub reached $TARGET only after a browser approval (Tailscale SSH 'check' mode)." >&2
+    accept_rule_fix
+fi
+if [ "$probe_rc" -ne 0 ]; then
+    echo "Error: the hub logged in to $TARGET but could not run $AD_PATH (exit $probe_rc). Is agent-deck installed there?" >&2
+    exit 1
+fi
 
 "$HOME/.local/bin/agent-deck" remote rm "$NAME" </dev/null >/dev/null 2>&1 || true
 "$HOME/.local/bin/agent-deck" remote add "$NAME" "$TARGET" --agent-deck-path "$AD_PATH" </dev/null
@@ -153,6 +212,10 @@ if [ -f "$UNIT" ]; then
 fi
 "$HOME/.local/bin/agent-deck" remote list
 REMOTE_EOF
+if [ "$reg_rc" -ne 0 ]; then
+    [ "$reg_rc" -ne 255 ] || hub_login_hint
+    exit "$reg_rc"
+fi
 
 HUB_HOST="${HUB_SSH#*@}"
 (umask 077; mkdir -p "$VIX_CFG_DIR")
